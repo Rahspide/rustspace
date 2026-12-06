@@ -23,6 +23,8 @@ services:
       # manual `evolve --admit/--apply` runs and by the container, so the
       # whole directory is mounted (WAL/SHM live beside the databases).
       - /data/rustspace:/data/store
+      # Built SPA from the retired Python repo; the Rust dashboard serves it as-is.
+      - /data/dashboard-dist:/dashboard:ro
       - /home/user/.agents/skills:/home/user/.agents/skills:ro
       - /data/skills-cache:/home/user/.config/opencode/skills:ro
       - /home/user/.claude/skills:/home/user/.claude/skills:ro
@@ -37,6 +39,7 @@ services:
       SKILLROUTER_EVOLUTION_EVIDENCE_DB_PATH: /data/store/evidence.db
       SKILLROUTER_MCP_ADDR: 0.0.0.0:8081
       SKILLROUTER_DASHBOARD_ADDR: 0.0.0.0:7788
+      SKILLROUTER_DASHBOARD_DIST: /dashboard
       SKILLROUTER_LLM_URL: http://host.docker.internal:PORT/v1
       # Live model on the gateway; llm.rs requires a plain string `content`, so
       # thinking-block models (model-name, model-name) are not usable.
