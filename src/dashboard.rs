@@ -4486,482 +4486,625 @@ fn conversation_events(
         let Some(record_map) = record.as_object() else {
             continue;
         };
-        let record_type = record_map
-            .get("type")
-            .map(value_text)
-            .filter(|text| !text.is_empty())
-            .unwrap_or_else(|| "record".into());
-        let timestamp = record_map
-            .get("timestamp")
-            .map(value_text)
-            .filter(|text| !text.is_empty())
-            .unwrap_or_else(|| start_time.to_string());
-        let agent_name = as_str(record_map, "agent_name");
-        let line = record_map.get("_line_no").cloned().unwrap_or(Value::Null);
-
-        if record_type == "setup" {
-            let messages: Vec<Value> = record_map
-                .get("messages")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default();
-            let tools: Vec<Value> = record_map
-                .get("tools")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default();
-            let prompt_roles: Vec<String> = messages
-                .iter()
-                .map(|message| {
-                    message
-                        .get("role")
-                        .map(value_text)
-                        .filter(|role| !role.is_empty())
-                        .unwrap_or_else(|| "message".into())
-                })
-                .collect();
-            push_event(
-                events,
-                TraceEvent {
-                    harness: "input".into(),
-                    source: "conversations.jsonl".into(),
-                    title: format!(
-                        "{} prompt setup",
-                        if agent_name.is_empty() {
-                            "Agent".to_string()
-                        } else {
-                            agent_name.clone()
-                        }
-                    ),
-                    summary: format!(
-                        "{} prompt message(s), {} tool schema(s).",
-                        messages.len(),
-                        tools.len()
-                    ),
-                    timestamp: timestamp.clone(),
-                    agent_name: agent_label(&agent_name),
-                    based_on: vec![
-                        "system prompts".into(),
-                        "user instruction".into(),
-                        "available tool schemas".into(),
-                    ],
-                    decision: "Constructed the initial model-call context.".into(),
-                    impact: "This is the base context the first model decision is conditioned on."
-                        .into(),
-                    inputs: vec![
-                        trace_item("Prompt message roles", &json!(prompt_roles)),
-                        trace_item("Tool schema count", &json!(tools.len())),
-                    ],
-                    outputs: vec![trace_item(
-                        "Prompt context",
-                        &json!({"messages": messages.len(), "tools": tools.len()}),
-                    )],
-                    metadata: {
-                        let mut map = Map::new();
-                        map.insert("line".into(), line.clone());
-                        map.insert("message_count".into(), json!(messages.len()));
-                        map.insert("tool_count".into(), json!(tools.len()));
-                        map
-                    },
-                    raw: record.clone(),
-                    ..TraceEvent::default()
-                },
-            );
-
-            for (index, message) in messages.iter().enumerate() {
-                let role = message
-                    .get("role")
-                    .map(value_text)
-                    .filter(|role| !role.is_empty())
-                    .unwrap_or_else(|| "message".into());
-                let text = message_text(message);
-                if role == "user" && trace_text_overlaps(&json!(text), &instruction, 160) {
-                    continue;
-                }
-                push_event(events, TraceEvent {
-                    harness: message_harness(message).into(),
-                    source: "conversation.setup.messages".into(),
-                    title: format!("Setup {role} message"),
-                    summary: text.clone(),
-                    timestamp: timestamp.clone(),
-                    agent_name: agent_label(&agent_name),
-                    based_on: vec![format!("setup message #{}", index + 1), meta_label(message)],
-                    decision: "Included this context in the model prompt.".into(),
-                    impact: "Influences the first model response and any later reconstructed conversation context.".into(),
-                    inputs: vec![
-                        trace_item("Role", &json!(role)),
-                        trace_item("Message metadata", &message_meta(message)),
-                    ],
-                    outputs: vec![trace_item("Prompt contribution", &json!(text))],
-                    metadata: {
-                        let mut map = Map::new();
-                        map.insert("line".into(), line.clone());
-                        map.insert("message_index".into(), json!(index + 1));
-                        map.insert("role".into(), json!(role));
-                        map
-                    },
-                    raw: message.clone(),
-                    ..TraceEvent::default()
-                });
-            }
-
-            if !tools.is_empty() {
-                let labels: Vec<String> = tools.iter().map(tool_schema_label).collect();
-                push_event(events, TraceEvent {
-                    harness: "capability".into(),
-                    source: "conversation.setup.tools".into(),
-                    title: "Tool schema exposed to model".into(),
-                    summary: labels.iter().take(32).cloned().collect::<Vec<_>>().join(", "),
-                    timestamp: timestamp.clone(),
-                    agent_name: agent_label(&agent_name),
-                    based_on: vec![format!("{} recorded schema(s)", tools.len())],
-                    decision: "Exposed callable tool schemas to the model.".into(),
-                    impact: "Tool-call decisions can only reference tools present in this schema set."
-                        .into(),
-                    inputs: vec![trace_item("Schema count", &json!(tools.len()))],
-                    outputs: vec![trace_item("Callable tool names", &json!(labels))],
-                    metadata: {
-                        let mut map = Map::new();
-                        map.insert("line".into(), line.clone());
-                        map.insert("tool_count".into(), json!(tools.len()));
-                        map
-                    },
-                    raw: json!({"tools": tools}),
-                    ..TraceEvent::default()
-                });
-            }
+        let labels = RecordLabels::of(record_map, start_time);
+        if labels.record_type == "setup" {
+            push_setup_events(events, record_map, record, &labels, &instruction);
             continue;
         }
-
-        if record_type != "iteration" {
-            push_event(
-                events,
-                TraceEvent {
-                    harness: "state".into(),
-                    source: "conversations.jsonl".into(),
-                    title: format!("Conversation {record_type}"),
-                    summary: compact_json(record, 420),
-                    timestamp: timestamp.clone(),
-                    agent_name: agent_label(&agent_name),
-                    decision: "Recorded conversation-side state.".into(),
-                    impact: "This state may affect replay and trace reconstruction.".into(),
-                    inputs: vec![trace_item("Conversation record", record)],
-                    outputs: vec![trace_item(
-                        "State record",
-                        &json!({"type": record_type, "line": line}),
-                    )],
-                    raw: record.clone(),
-                    ..TraceEvent::default()
-                },
-            );
+        if labels.record_type != "iteration" {
+            push_state_event(events, record, &labels);
             continue;
         }
-
-        let iteration = safe_int(record_map.get("iteration"));
-        let response_metadata = record_map
-            .get("response_metadata")
-            .and_then(Value::as_object)
-            .cloned()
-            .unwrap_or_default();
-        let response_value = Value::Object(response_metadata.clone());
-        let delta_messages = record_map
-            .get("delta_messages")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
-        push_event(events, TraceEvent {
-            harness: "state".into(),
-            source: "conversation.iteration".into(),
-            title: format!("Iteration {} boundary", iteration_label(iteration)),
-            summary: compact_json(&response_value, 420),
-            timestamp: timestamp.clone(),
-            iteration,
-            agent_name: agent_label(&agent_name),
-            based_on: vec!["conversation context before this iteration".into()],
-            decision: iteration_decision(&response_metadata),
-            impact: "Groups the model response, tool calls, tool results, and any injected follow-up context for this turn.".into(),
-            inputs: vec![
-                trace_item("Response metadata", &response_value),
-                trace_item("Delta message count", &json!(delta_messages.len())),
-            ],
-            outputs: vec![trace_item(
-                "Iteration group",
-                &json!({"iteration": iteration, "delta_messages": delta_messages.len()}),
-            )],
-            metadata: {
-                let mut map = response_metadata.clone();
-                map.insert("line".into(), line.clone());
-                map
-            },
-            raw: record.clone(),
-            ..TraceEvent::default()
-        });
-
-        for (message_index, message) in delta_messages.iter().enumerate() {
-            if !message.is_object() {
-                continue;
-            }
-            let role = as_str(message.as_object().unwrap(), "role");
-            if role == "assistant" {
-                let tool_calls: Vec<Value> = message
-                    .get("tool_calls")
-                    .and_then(Value::as_array)
-                    .cloned()
-                    .unwrap_or_default();
-                let content = message_text(message);
-                let call_names: Vec<String> = tool_calls.iter().map(tool_call_name).collect();
-                let has_calls = !call_names.is_empty();
-                push_event(
-                    events,
-                    TraceEvent {
-                        harness: "model".into(),
-                        source: "conversation.delta.assistant".into(),
-                        title: format!("Model response {}", iteration_label(iteration)),
-                        summary: if content.is_empty() {
-                            format!("{} tool call(s), no assistant text.", tool_calls.len())
-                        } else {
-                            content.clone()
-                        },
-                        timestamp: timestamp.clone(),
-                        iteration,
-                        agent_name: agent_label(&agent_name),
-                        based_on: vec![
-                            "setup context and previous deltas".into(),
-                            format!("response metadata: {}", compact_json(&response_value, 180)),
-                        ],
-                        decision: if has_calls {
-                            format!("Requested tool(s): {}", call_names.join(", "))
-                        } else {
-                            "Produced assistant output without tool calls.".into()
-                        },
-                        impact: if has_calls {
-                            "Triggers tool execution before the next model iteration.".into()
-                        } else {
-                            "May complete the task or trigger stop/budget hooks.".into()
-                        },
-                        inputs: vec![
-                            trace_item(
-                                "Context basis",
-                                &json!(["setup context", "previous deltas"]),
-                            ),
-                            trace_item("Response metadata", &response_value),
-                        ],
-                        outputs: vec![
-                            trace_item("Assistant content", &json!(content)),
-                            trace_item("Tool calls", &json!(tool_calls)),
-                        ],
-                        metadata: {
-                            let mut map = Map::new();
-                            map.insert("message_index".into(), json!(message_index + 1));
-                            map.insert("tool_calls_count".into(), json!(tool_calls.len()));
-                            map
-                        },
-                        raw: message.clone(),
-                        ..TraceEvent::default()
-                    },
-                );
-
-                for (tool_index, tool_call) in tool_calls.iter().enumerate() {
-                    let name = tool_call_name(tool_call);
-                    let call_id = tool_call_id(tool_call);
-                    let arguments = tool_call_arguments(tool_call);
-                    push_event(events, TraceEvent {
-                        harness: "tool_call".into(),
-                        source: "assistant.tool_calls".into(),
-                        title: format!("Tool call: {name}"),
-                        summary: compact_json(&arguments, 420),
-                        timestamp: timestamp.clone(),
-                        iteration,
-                        agent_name: agent_label(&agent_name),
-                        tool_name: Some(name.clone()),
-                        based_on: vec![
-                            if content.is_empty() {
-                                "tool-call-only model response".into()
-                            } else {
-                                content.clone()
-                            },
-                            if call_id.is_empty() {
-                                String::new()
-                            } else {
-                                format!("tool_call_id: {call_id}")
-                            },
-                        ],
-                        decision: format!("Call {name} with the recorded arguments."),
-                        impact: "Transfers control from model reasoning to the selected tool harness."
-                            .into(),
-                        inputs: if content.is_empty() {
-                            Vec::new()
-                        } else {
-                            vec![trace_item("Model response text", &json!(content))]
-                        },
-                        outputs: vec![
-                            trace_item("Tool", &json!({"name": name, "id": call_id})),
-                            trace_item("Arguments", &arguments),
-                        ],
-                        metadata: {
-                            let mut map = Map::new();
-                            map.insert("tool_call_id".into(), json!(call_id));
-                            map.insert("tool_index".into(), json!(tool_index + 1));
-                            map
-                        },
-                        raw: tool_call.clone(),
-                        ..TraceEvent::default()
-                    });
-
-                    if !call_id.is_empty()
-                        && let Some(steps) = by_call_id.get(&call_id)
-                    {
-                        for step in steps {
-                            let stamp = step
-                                .get("timestamp")
-                                .map(value_text)
-                                .filter(|text| !text.is_empty())
-                                .unwrap_or_else(|| timestamp.clone());
-                            push_tool_execution(
-                                events,
-                                &mut emitted,
-                                step,
-                                &stamp,
-                                iteration,
-                                &[format!("tool_call_id: {call_id}")],
-                            );
-                        }
-                    }
-                }
-                continue;
-            }
-
-            let meta = tool_result_metadata(message);
-            if role == "tool" || truthy(message.get("tool_call_id")) || truthy(Some(&meta)) {
-                let tool_name = message
-                    .get("name")
-                    .map(value_text)
-                    .or_else(|| meta.get("tool").map(value_text))
-                    .or_else(|| meta.get("tool_name").map(value_text))
-                    .filter(|name| !name.is_empty())
-                    .unwrap_or_else(|| "tool".into());
-                let status = meta.get("status").map(value_text).unwrap_or_default();
-                let call_ref = message
-                    .get("tool_call_id")
-                    .or_else(|| meta.get("tool_call_id"))
-                    .or_else(|| meta.get("tool_use_id"))
-                    .map(value_text)
-                    .unwrap_or_default();
-                let text = message_text(message);
-                push_event(events, TraceEvent {
-                    harness: "tool_result".into(),
-                    source: "conversation.delta.tool_result".into(),
-                    title: format!("Tool result: {tool_name}"),
-                    summary: text.clone(),
-                    timestamp: timestamp.clone(),
-                    iteration,
-                    agent_name: agent_label(&agent_name),
-                    tool_name: Some(tool_name.clone()),
-                    status: status_label(&status),
-                    based_on: vec![
-                        format!("tool_call_id: {call_ref}"),
-                        compact_json(&meta, 220),
-                    ],
-                    decision: "Returned an observation to the conversation.".into(),
-                    impact: "This result becomes input for the next model decision and can change the plan.".into(),
-                    inputs: vec![
-                        trace_item(
-                            "Tool identity",
-                            &json!({"name": tool_name, "tool_call_id": call_ref}),
-                        ),
-                        trace_item("Tool result metadata", &meta),
-                    ],
-                    outputs: vec![trace_item("Tool result content", &json!(text))],
-                    metadata: meta.as_object().cloned().unwrap_or_default(),
-                    raw: message.clone(),
-                    ..TraceEvent::default()
-                });
-                continue;
-            }
-
-            let harness = message_harness(message);
-            let text = message_text(message);
-            push_event(events, TraceEvent {
-                harness: harness.into(),
-                source: "conversation.delta.message".into(),
-                title: format!("{} context update", human_title(harness)),
-                summary: text.clone(),
-                timestamp: timestamp.clone(),
-                iteration,
-                agent_name: agent_label(&agent_name),
-                based_on: vec![
-                    meta_label(message),
-                    format!(
-                        "role: {}",
-                        if role.is_empty() { "unknown" } else { role.as_str() }
-                    ),
-                ],
-                decision: "Injected a non-tool message into the conversation.".into(),
-                impact: "This message is visible to later model calls and can redirect the next decision.".into(),
-                inputs: vec![trace_item("Injected message", message)],
-                outputs: vec![trace_item("Conversation update", &json!(text))],
-                metadata: {
-                    let mut map = Map::new();
-                    map.insert("message_index".into(), json!(message_index + 1));
-                    map.insert("role".into(), json!(role));
-                    map.insert("meta".into(), message_meta(message));
-                    map
-                },
-                raw: message.clone(),
-                ..TraceEvent::default()
-            });
-        }
+        push_iteration_events(
+            events,
+            record_map,
+            record,
+            &labels,
+            &by_call_id,
+            &mut emitted,
+        );
     }
     emitted
 }
 
-fn build_trace(
-    workflow_id: &str,
-    dir: &FsPath,
-    session: &Session,
-    artifacts: &Value,
-    identity: &TaskIdentity,
-) -> Value {
-    let metadata = &session.metadata;
-    let start_time = as_str(metadata, "start_time");
-    let mut events = Vec::new();
+/// The per-record fields every conversation-record handler needs, normalised once.
+struct RecordLabels {
+    record_type: String,
+    timestamp: String,
+    agent_name: String,
+    line: Value,
+}
 
-    if !identity.instruction.is_empty() {
-        push_event(&mut events, TraceEvent {
+impl RecordLabels {
+    fn of(record_map: &Map<String, Value>, start_time: &str) -> Self {
+        Self {
+            record_type: record_map
+                .get("type")
+                .map(value_text)
+                .filter(|text| !text.is_empty())
+                .unwrap_or_else(|| "record".into()),
+            timestamp: record_map
+                .get("timestamp")
+                .map(value_text)
+                .filter(|text| !text.is_empty())
+                .unwrap_or_else(|| start_time.to_string()),
+            agent_name: as_str(record_map, "agent_name"),
+            line: record_map.get("_line_no").cloned().unwrap_or(Value::Null),
+        }
+    }
+}
+
+fn push_setup_events(
+    events: &mut Vec<Value>,
+    record_map: &Map<String, Value>,
+    record: &Value,
+    labels: &RecordLabels,
+    instruction: &Value,
+) {
+    let RecordLabels {
+        agent_name,
+        timestamp,
+        line,
+        ..
+    } = labels;
+    let messages: Vec<Value> = record_map
+        .get("messages")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let tools: Vec<Value> = record_map
+        .get("tools")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let prompt_roles: Vec<String> = messages
+        .iter()
+        .map(|message| {
+            message
+                .get("role")
+                .map(value_text)
+                .filter(|role| !role.is_empty())
+                .unwrap_or_else(|| "message".into())
+        })
+        .collect();
+    push_event(
+        events,
+        TraceEvent {
             harness: "input".into(),
-            source: "metadata.json".into(),
-            title: format!("Task: {}", identity.task_name),
-            summary: identity.instruction.clone(),
-            timestamp: start_time.clone(),
+            source: "conversations.jsonl".into(),
+            title: format!(
+                "{} prompt setup",
+                if agent_name.is_empty() {
+                    "Agent".to_string()
+                } else {
+                    agent_name.clone()
+                }
+            ),
+            summary: format!(
+                "{} prompt message(s), {} tool schema(s).",
+                messages.len(),
+                tools.len()
+            ),
+            timestamp: timestamp.clone(),
+            agent_name: agent_label(agent_name),
             based_on: vec![
-                format!("recording_task_id: {}", identity.recording_task_id),
-                format!(
-                    "benchmark_task_id: {}",
-                    identity.benchmark_task_id.clone().unwrap_or_else(|| "unknown".into())
-                ),
+                "system prompts".into(),
+                "user instruction".into(),
+                "available tool schemas".into(),
             ],
-            decision: "Accepted the task as the execution objective.".into(),
-            impact: "Every later tool selection, skill selection, model prompt, and stop decision is scoped to this instruction.".into(),
+            decision: "Constructed the initial model-call context.".into(),
+            impact: "This is the base context the first model decision is conditioned on.".into(),
             inputs: vec![
-                trace_item("Task", &json!(identity.task_name)),
-                trace_item("Recording id", &json!(identity.recording_task_id)),
-                trace_item("Task prompt", &json!(identity.instruction)),
+                trace_item("Prompt message roles", &json!(prompt_roles)),
+                trace_item("Tool schema count", &json!(tools.len())),
+            ],
+            outputs: vec![trace_item(
+                "Prompt context",
+                &json!({"messages": messages.len(), "tools": tools.len()}),
+            )],
+            metadata: {
+                let mut map = Map::new();
+                map.insert("line".into(), line.clone());
+                map.insert("message_count".into(), json!(messages.len()));
+                map.insert("tool_count".into(), json!(tools.len()));
+                map
+            },
+            raw: record.clone(),
+            ..TraceEvent::default()
+        },
+    );
+
+    for (index, message) in messages.iter().enumerate() {
+        let role = message
+            .get("role")
+            .map(value_text)
+            .filter(|role| !role.is_empty())
+            .unwrap_or_else(|| "message".into());
+        let text = message_text(message);
+        if role == "user" && trace_text_overlaps(&json!(text), instruction, 160) {
+            continue;
+        }
+        push_event(events, TraceEvent {
+            harness: message_harness(message).into(),
+            source: "conversation.setup.messages".into(),
+            title: format!("Setup {role} message"),
+            summary: text.clone(),
+            timestamp: timestamp.clone(),
+            agent_name: agent_label(agent_name),
+            based_on: vec![format!("setup message #{}", index + 1), meta_label(message)],
+            decision: "Included this context in the model prompt.".into(),
+            impact: "Influences the first model response and any later reconstructed conversation context.".into(),
+            inputs: vec![
+                trace_item("Role", &json!(role)),
+                trace_item("Message metadata", &message_meta(message)),
+            ],
+            outputs: vec![trace_item("Prompt contribution", &json!(text))],
+            metadata: {
+                let mut map = Map::new();
+                map.insert("line".into(), line.clone());
+                map.insert("message_index".into(), json!(index + 1));
+                map.insert("role".into(), json!(role));
+                map
+            },
+            raw: message.clone(),
+            ..TraceEvent::default()
+        });
+    }
+
+    if !tools.is_empty() {
+        let labels: Vec<String> = tools.iter().map(tool_schema_label).collect();
+        push_event(
+            events,
+            TraceEvent {
+                harness: "capability".into(),
+                source: "conversation.setup.tools".into(),
+                title: "Tool schema exposed to model".into(),
+                summary: labels
+                    .iter()
+                    .take(32)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                timestamp: timestamp.clone(),
+                agent_name: agent_label(agent_name),
+                based_on: vec![format!("{} recorded schema(s)", tools.len())],
+                decision: "Exposed callable tool schemas to the model.".into(),
+                impact: "Tool-call decisions can only reference tools present in this schema set."
+                    .into(),
+                inputs: vec![trace_item("Schema count", &json!(tools.len()))],
+                outputs: vec![trace_item("Callable tool names", &json!(labels))],
+                metadata: {
+                    let mut map = Map::new();
+                    map.insert("line".into(), line.clone());
+                    map.insert("tool_count".into(), json!(tools.len()));
+                    map
+                },
+                raw: json!({"tools": tools}),
+                ..TraceEvent::default()
+            },
+        );
+    }
+}
+
+fn push_state_event(events: &mut Vec<Value>, record: &Value, labels: &RecordLabels) {
+    let RecordLabels {
+        record_type,
+        timestamp,
+        agent_name,
+        line,
+    } = labels;
+    push_event(
+        events,
+        TraceEvent {
+            harness: "state".into(),
+            source: "conversations.jsonl".into(),
+            title: format!("Conversation {record_type}"),
+            summary: compact_json(record, 420),
+            timestamp: timestamp.clone(),
+            agent_name: agent_label(agent_name),
+            decision: "Recorded conversation-side state.".into(),
+            impact: "This state may affect replay and trace reconstruction.".into(),
+            inputs: vec![trace_item("Conversation record", record)],
+            outputs: vec![trace_item(
+                "State record",
+                &json!({"type": record_type, "line": line}),
+            )],
+            raw: record.clone(),
+            ..TraceEvent::default()
+        },
+    );
+}
+
+fn push_iteration_events(
+    events: &mut Vec<Value>,
+    record_map: &Map<String, Value>,
+    record: &Value,
+    labels: &RecordLabels,
+    by_call_id: &HashMap<String, Vec<&Value>>,
+    emitted: &mut std::collections::HashSet<i64>,
+) {
+    let RecordLabels {
+        timestamp,
+        agent_name,
+        line,
+        ..
+    } = labels;
+    let iteration = safe_int(record_map.get("iteration"));
+    let response_metadata = record_map
+        .get("response_metadata")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    let response_value = Value::Object(response_metadata.clone());
+    let delta_messages = record_map
+        .get("delta_messages")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    push_event(events, TraceEvent {
+        harness: "state".into(),
+        source: "conversation.iteration".into(),
+        title: format!("Iteration {} boundary", iteration_label(iteration)),
+        summary: compact_json(&response_value, 420),
+        timestamp: timestamp.clone(),
+        iteration,
+        agent_name: agent_label(agent_name),
+        based_on: vec!["conversation context before this iteration".into()],
+        decision: iteration_decision(&response_metadata),
+        impact: "Groups the model response, tool calls, tool results, and any injected follow-up context for this turn.".into(),
+        inputs: vec![
+            trace_item("Response metadata", &response_value),
+            trace_item("Delta message count", &json!(delta_messages.len())),
+        ],
+        outputs: vec![trace_item(
+            "Iteration group",
+            &json!({"iteration": iteration, "delta_messages": delta_messages.len()}),
+        )],
+        metadata: {
+            let mut map = response_metadata.clone();
+            map.insert("line".into(), line.clone());
+            map
+        },
+        raw: record.clone(),
+        ..TraceEvent::default()
+    });
+
+    let ctx = DeltaCtx {
+        agent_name,
+        timestamp,
+        iteration,
+        response_value: &response_value,
+        by_call_id,
+    };
+    for (message_index, message) in delta_messages.iter().enumerate() {
+        if !message.is_object() {
+            continue;
+        }
+        let role = as_str(message.as_object().unwrap(), "role");
+        if role == "assistant" {
+            push_assistant_delta(events, message, message_index, emitted, &ctx);
+            continue;
+        }
+
+        let meta = tool_result_metadata(message);
+        if role == "tool" || truthy(message.get("tool_call_id")) || truthy(Some(&meta)) {
+            push_tool_result_delta(events, message, &meta, &ctx);
+            continue;
+        }
+
+        push_injected_delta(events, message, message_index, &role, &ctx);
+    }
+}
+
+/// Context shared by the delta-message handlers of one iteration record.
+struct DeltaCtx<'a> {
+    agent_name: &'a String,
+    timestamp: &'a String,
+    iteration: Option<i64>,
+    response_value: &'a Value,
+    by_call_id: &'a HashMap<String, Vec<&'a Value>>,
+}
+
+fn push_assistant_delta(
+    events: &mut Vec<Value>,
+    message: &Value,
+    message_index: usize,
+    emitted: &mut std::collections::HashSet<i64>,
+    ctx: &DeltaCtx<'_>,
+) {
+    let DeltaCtx {
+        agent_name,
+        timestamp,
+        iteration,
+        response_value,
+        by_call_id,
+    } = *ctx;
+    let tool_calls: Vec<Value> = message
+        .get("tool_calls")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let content = message_text(message);
+    let call_names: Vec<String> = tool_calls.iter().map(tool_call_name).collect();
+    let has_calls = !call_names.is_empty();
+    push_event(
+        events,
+        TraceEvent {
+            harness: "model".into(),
+            source: "conversation.delta.assistant".into(),
+            title: format!("Model response {}", iteration_label(iteration)),
+            summary: if content.is_empty() {
+                format!("{} tool call(s), no assistant text.", tool_calls.len())
+            } else {
+                content.clone()
+            },
+            timestamp: timestamp.clone(),
+            iteration,
+            agent_name: agent_label(agent_name),
+            based_on: vec![
+                "setup context and previous deltas".into(),
+                format!("response metadata: {}", compact_json(response_value, 180)),
+            ],
+            decision: if has_calls {
+                format!("Requested tool(s): {}", call_names.join(", "))
+            } else {
+                "Produced assistant output without tool calls.".into()
+            },
+            impact: if has_calls {
+                "Triggers tool execution before the next model iteration.".into()
+            } else {
+                "May complete the task or trigger stop/budget hooks.".into()
+            },
+            inputs: vec![
+                trace_item(
+                    "Context basis",
+                    &json!(["setup context", "previous deltas"]),
+                ),
+                trace_item("Response metadata", response_value),
+            ],
+            outputs: vec![
+                trace_item("Assistant content", &json!(content)),
+                trace_item("Tool calls", &json!(tool_calls)),
             ],
             metadata: {
                 let mut map = Map::new();
-                map.insert("recording_task_id".into(), json!(identity.recording_task_id));
-                map.insert("benchmark_task_id".into(), identity.benchmark_task_id.clone().map(Value::String).unwrap_or(Value::Null));
-                map.insert("benchmark_task_run_id".into(), identity.benchmark_task_run_id.clone().map(Value::String).unwrap_or(Value::Null));
-                map.insert("instruction_source".into(), json!(identity.instruction_source));
+                map.insert("message_index".into(), json!(message_index + 1));
+                map.insert("tool_calls_count".into(), json!(tool_calls.len()));
                 map
             },
-            raw: json!({
-                "instruction": identity.full_instruction,
-                "task_prompt": identity.instruction,
-                "task_id": metadata.get("task_id").cloned().unwrap_or(Value::Null),
-            }),
+            raw: message.clone(),
             ..TraceEvent::default()
-        });
+        },
+    );
+
+    for (tool_index, tool_call) in tool_calls.iter().enumerate() {
+        let name = tool_call_name(tool_call);
+        let call_id = tool_call_id(tool_call);
+        let arguments = tool_call_arguments(tool_call);
+        push_event(
+            events,
+            TraceEvent {
+                harness: "tool_call".into(),
+                source: "assistant.tool_calls".into(),
+                title: format!("Tool call: {name}"),
+                summary: compact_json(&arguments, 420),
+                timestamp: timestamp.clone(),
+                iteration,
+                agent_name: agent_label(agent_name),
+                tool_name: Some(name.clone()),
+                based_on: vec![
+                    if content.is_empty() {
+                        "tool-call-only model response".into()
+                    } else {
+                        content.clone()
+                    },
+                    if call_id.is_empty() {
+                        String::new()
+                    } else {
+                        format!("tool_call_id: {call_id}")
+                    },
+                ],
+                decision: format!("Call {name} with the recorded arguments."),
+                impact: "Transfers control from model reasoning to the selected tool harness."
+                    .into(),
+                inputs: if content.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![trace_item("Model response text", &json!(content))]
+                },
+                outputs: vec![
+                    trace_item("Tool", &json!({"name": name, "id": call_id})),
+                    trace_item("Arguments", &arguments),
+                ],
+                metadata: {
+                    let mut map = Map::new();
+                    map.insert("tool_call_id".into(), json!(call_id));
+                    map.insert("tool_index".into(), json!(tool_index + 1));
+                    map
+                },
+                raw: tool_call.clone(),
+                ..TraceEvent::default()
+            },
+        );
+
+        if !call_id.is_empty()
+            && let Some(steps) = by_call_id.get(&call_id)
+        {
+            for step in steps {
+                let stamp = step
+                    .get("timestamp")
+                    .map(value_text)
+                    .filter(|text| !text.is_empty())
+                    .unwrap_or_else(|| timestamp.clone());
+                push_tool_execution(
+                    events,
+                    emitted,
+                    step,
+                    &stamp,
+                    iteration,
+                    &[format!("tool_call_id: {call_id}")],
+                );
+            }
+        }
+    }
+}
+
+fn push_tool_result_delta(
+    events: &mut Vec<Value>,
+    message: &Value,
+    meta: &Value,
+    ctx: &DeltaCtx<'_>,
+) {
+    let DeltaCtx {
+        agent_name,
+        timestamp,
+        iteration,
+        ..
+    } = *ctx;
+    let tool_name = message
+        .get("name")
+        .map(value_text)
+        .or_else(|| meta.get("tool").map(value_text))
+        .or_else(|| meta.get("tool_name").map(value_text))
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "tool".into());
+    let status = meta.get("status").map(value_text).unwrap_or_default();
+    let call_ref = message
+        .get("tool_call_id")
+        .or_else(|| meta.get("tool_call_id"))
+        .or_else(|| meta.get("tool_use_id"))
+        .map(value_text)
+        .unwrap_or_default();
+    let text = message_text(message);
+    push_event(
+        events,
+        TraceEvent {
+            harness: "tool_result".into(),
+            source: "conversation.delta.tool_result".into(),
+            title: format!("Tool result: {tool_name}"),
+            summary: text.clone(),
+            timestamp: timestamp.clone(),
+            iteration,
+            agent_name: agent_label(agent_name),
+            tool_name: Some(tool_name.clone()),
+            status: status_label(&status),
+            based_on: vec![format!("tool_call_id: {call_ref}"), compact_json(meta, 220)],
+            decision: "Returned an observation to the conversation.".into(),
+            impact:
+                "This result becomes input for the next model decision and can change the plan."
+                    .into(),
+            inputs: vec![
+                trace_item(
+                    "Tool identity",
+                    &json!({"name": tool_name, "tool_call_id": call_ref}),
+                ),
+                trace_item("Tool result metadata", meta),
+            ],
+            outputs: vec![trace_item("Tool result content", &json!(text))],
+            metadata: meta.as_object().cloned().unwrap_or_default(),
+            raw: message.clone(),
+            ..TraceEvent::default()
+        },
+    );
+}
+
+fn push_injected_delta(
+    events: &mut Vec<Value>,
+    message: &Value,
+    message_index: usize,
+    role: &String,
+    ctx: &DeltaCtx<'_>,
+) {
+    let DeltaCtx {
+        agent_name,
+        timestamp,
+        iteration,
+        ..
+    } = *ctx;
+    let harness = message_harness(message);
+    let text = message_text(message);
+    push_event(
+        events,
+        TraceEvent {
+            harness: harness.into(),
+            source: "conversation.delta.message".into(),
+            title: format!("{} context update", human_title(harness)),
+            summary: text.clone(),
+            timestamp: timestamp.clone(),
+            iteration,
+            agent_name: agent_label(agent_name),
+            based_on: vec![
+                meta_label(message),
+                format!(
+                    "role: {}",
+                    if role.is_empty() {
+                        "unknown"
+                    } else {
+                        role.as_str()
+                    }
+                ),
+            ],
+            decision: "Injected a non-tool message into the conversation.".into(),
+            impact:
+                "This message is visible to later model calls and can redirect the next decision."
+                    .into(),
+            inputs: vec![trace_item("Injected message", message)],
+            outputs: vec![trace_item("Conversation update", &json!(text))],
+            metadata: {
+                let mut map = Map::new();
+                map.insert("message_index".into(), json!(message_index + 1));
+                map.insert("role".into(), json!(role));
+                map.insert("meta".into(), message_meta(message));
+                map
+            },
+            raw: message.clone(),
+            ..TraceEvent::default()
+        },
+    );
+}
+
+fn push_metadata_events(
+    events: &mut Vec<Value>,
+    metadata: &Map<String, Value>,
+    start_time: &str,
+    identity: &TaskIdentity,
+) {
+    if !identity.instruction.is_empty() {
+        push_event(events, TraceEvent {
+        harness: "input".into(),
+        source: "metadata.json".into(),
+        title: format!("Task: {}", identity.task_name),
+        summary: identity.instruction.clone(),
+        timestamp: start_time.to_string(),
+        based_on: vec![
+            format!("recording_task_id: {}", identity.recording_task_id),
+            format!(
+                "benchmark_task_id: {}",
+                identity.benchmark_task_id.clone().unwrap_or_else(|| "unknown".into())
+            ),
+        ],
+        decision: "Accepted the task as the execution objective.".into(),
+        impact: "Every later tool selection, skill selection, model prompt, and stop decision is scoped to this instruction.".into(),
+        inputs: vec![
+            trace_item("Task", &json!(identity.task_name)),
+            trace_item("Recording id", &json!(identity.recording_task_id)),
+            trace_item("Task prompt", &json!(identity.instruction)),
+        ],
+        metadata: {
+            let mut map = Map::new();
+            map.insert("recording_task_id".into(), json!(identity.recording_task_id));
+            map.insert("benchmark_task_id".into(), identity.benchmark_task_id.clone().map(Value::String).unwrap_or(Value::Null));
+            map.insert("benchmark_task_run_id".into(), identity.benchmark_task_run_id.clone().map(Value::String).unwrap_or(Value::Null));
+            map.insert("instruction_source".into(), json!(identity.instruction_source));
+            map
+        },
+        raw: json!({
+            "instruction": identity.full_instruction,
+            "task_prompt": identity.instruction,
+            "task_id": metadata.get("task_id").cloned().unwrap_or(Value::Null),
+        }),
+        ..TraceEvent::default()
+    });
     }
 
     if let Some(backends) = metadata
@@ -4970,19 +5113,19 @@ fn build_trace(
         .filter(|items| !items.is_empty())
     {
         let names: Vec<String> = backends.iter().map(value_text).collect();
-        push_event(&mut events, TraceEvent {
-            harness: "capability".into(),
-            source: "metadata.json".into(),
-            title: "Enabled harness backends".into(),
-            summary: names.join(", "),
-            timestamp: start_time.clone(),
-            decision: format!("Enabled {} backend channel(s).", names.len()),
-            impact: "Only tools from these backend harnesses can be recorded as executable trajectory steps.".into(),
-            inputs: vec![trace_item("Recording config", &json!({"backends": backends}))],
-            outputs: vec![trace_item("Enabled backends", &Value::Array(backends.clone()))],
-            raw: json!({"backends": backends}),
-            ..TraceEvent::default()
-        });
+        push_event(events, TraceEvent {
+        harness: "capability".into(),
+        source: "metadata.json".into(),
+        title: "Enabled harness backends".into(),
+        summary: names.join(", "),
+        timestamp: start_time.to_string(),
+        decision: format!("Enabled {} backend channel(s).", names.len()),
+        impact: "Only tools from these backend harnesses can be recorded as executable trajectory steps.".into(),
+        inputs: vec![trace_item("Recording config", &json!({"backends": backends}))],
+        outputs: vec![trace_item("Enabled backends", &Value::Array(backends.clone()))],
+        raw: json!({"backends": backends}),
+        ..TraceEvent::default()
+    });
     }
 
     if let Some(retrieved) = metadata.get("retrieved_tools").and_then(Value::as_object) {
@@ -5016,33 +5159,33 @@ fn build_trace(
                 }
             }
         }
-        push_event(&mut events, TraceEvent {
-            harness: "capability".into(),
-            source: "metadata.retrieved_tools".into(),
-            title: "Retrieved tool inventory".into(),
-            summary: if tool_names.is_empty() {
-                "No retrieved tools recorded.".into()
-            } else {
-                tool_names.iter().take(24).cloned().collect::<Vec<_>>().join(", ")
-            },
-            timestamp: start_time.clone(),
-            based_on,
-            decision: format!("Retrieved {} tool definition(s) for the model context.", tools.len()),
-            impact: "This establishes the concrete tool-use surface before model decisions are made.".into(),
-            inputs: vec![trace_item(
-                "Preselection debug",
-                retrieved.get("preselection_debug").unwrap_or(&json!({})),
-            )],
-            outputs: vec![trace_item("Retrieved tool names", &json!(tool_names))],
-            metadata: {
-                let mut map = Map::new();
-                map.insert("tool_count".into(), json!(tools.len()));
-                map.insert("retrieval_instruction_matches_task".into(), json!(false));
-                map
-            },
-            raw: Value::Object(retrieved.clone()),
-            ..TraceEvent::default()
-        });
+        push_event(events, TraceEvent {
+        harness: "capability".into(),
+        source: "metadata.retrieved_tools".into(),
+        title: "Retrieved tool inventory".into(),
+        summary: if tool_names.is_empty() {
+            "No retrieved tools recorded.".into()
+        } else {
+            tool_names.iter().take(24).cloned().collect::<Vec<_>>().join(", ")
+        },
+        timestamp: start_time.to_string(),
+        based_on,
+        decision: format!("Retrieved {} tool definition(s) for the model context.", tools.len()),
+        impact: "This establishes the concrete tool-use surface before model decisions are made.".into(),
+        inputs: vec![trace_item(
+            "Preselection debug",
+            retrieved.get("preselection_debug").unwrap_or(&json!({})),
+        )],
+        outputs: vec![trace_item("Retrieved tool names", &json!(tool_names))],
+        metadata: {
+            let mut map = Map::new();
+            map.insert("tool_count".into(), json!(tools.len()));
+            map.insert("retrieval_instruction_matches_task".into(), json!(false));
+            map
+        },
+        raw: Value::Object(retrieved.clone()),
+        ..TraceEvent::default()
+    });
     }
 
     if let Some(selection) = metadata.get("skill_selection").and_then(Value::as_object) {
@@ -5067,54 +5210,48 @@ fn build_trace(
             .map(value_text)
             .filter(|text| !text.is_empty())
             .unwrap_or_else(|| "unknown".into());
-        push_event(&mut events, TraceEvent {
-            harness: "skill".into(),
-            source: "metadata.skill_selection".into(),
-            title: "Skill selection".into(),
-            summary: if selected.is_empty() {
-                "No skills selected.".into()
-            } else {
-                selected.join(", ")
-            },
-            timestamp: start_time.clone(),
-            based_on: vec![
-                format!("method: {method}"),
-                format!("available skills: {available}"),
-                compact_text(selection.get("prompt").unwrap_or(&json!("")), 220),
-            ],
-            decision: if selected.is_empty() {
-                "Continued without selected skills.".into()
-            } else {
-                format!("Selected {} skill(s).", selected.len())
-            },
-            impact: "Selected skills can inject task-specific guidance, while unselected skills stay out of the prompt.".into(),
-            inputs: vec![
-                trace_item("Available skills", &json!(available)),
-                trace_item("Selection prompt", selection.get("prompt").unwrap_or(&json!(""))),
-                trace_item("Selection method", &json!(method)),
-            ],
-            outputs: vec![trace_item("Selected skills", &json!(selected))],
-            metadata: {
-                let mut map = Map::new();
-                map.insert("method".into(), json!(method));
-                map.insert("selected_count".into(), json!(selected.len()));
-                map.insert("available_count".into(), json!(available));
-                map
-            },
-            raw: Value::Object(selection.clone()),
-            ..TraceEvent::default()
-        });
+        push_event(events, TraceEvent {
+        harness: "skill".into(),
+        source: "metadata.skill_selection".into(),
+        title: "Skill selection".into(),
+        summary: if selected.is_empty() {
+            "No skills selected.".into()
+        } else {
+            selected.join(", ")
+        },
+        timestamp: start_time.to_string(),
+        based_on: vec![
+            format!("method: {method}"),
+            format!("available skills: {available}"),
+            compact_text(selection.get("prompt").unwrap_or(&json!("")), 220),
+        ],
+        decision: if selected.is_empty() {
+            "Continued without selected skills.".into()
+        } else {
+            format!("Selected {} skill(s).", selected.len())
+        },
+        impact: "Selected skills can inject task-specific guidance, while unselected skills stay out of the prompt.".into(),
+        inputs: vec![
+            trace_item("Available skills", &json!(available)),
+            trace_item("Selection prompt", selection.get("prompt").unwrap_or(&json!(""))),
+            trace_item("Selection method", &json!(method)),
+        ],
+        outputs: vec![trace_item("Selected skills", &json!(selected))],
+        metadata: {
+            let mut map = Map::new();
+            map.insert("method".into(), json!(method));
+            map.insert("selected_count".into(), json!(selected.len()));
+            map.insert("available_count".into(), json!(available));
+            map
+        },
+        raw: Value::Object(selection.clone()),
+        ..TraceEvent::default()
+    });
     }
+}
 
-    let emitted_steps = conversation_events(
-        &mut events,
-        &session.conversation,
-        &session.trajectory,
-        &start_time,
-        &identity.full_instruction,
-    );
-
-    for action in &session.agent_actions {
+fn push_agent_action_events(events: &mut Vec<Value>, actions: &[Value], start_time: &str) {
+    for action in actions {
         if !action.is_object() {
             continue;
         }
@@ -5124,7 +5261,7 @@ fn build_trace(
             .map(|items| items.iter().map(value_text).collect::<Vec<_>>())
             .unwrap_or_default();
         push_event(
-            &mut events,
+            events,
             TraceEvent {
                 harness: "agent_action".into(),
                 source: "agent_actions.jsonl".into(),
@@ -5146,7 +5283,7 @@ fn build_trace(
                 timestamp: action
                     .get("timestamp")
                     .map(value_text)
-                    .unwrap_or_else(|| start_time.clone()),
+                    .unwrap_or_else(|| start_time.to_string()),
                 agent_name: action
                     .get("agent_name")
                     .map(value_text)
@@ -5189,17 +5326,13 @@ fn build_trace(
             },
         );
     }
+}
 
-    for step in &session.trajectory {
-        if safe_int(step.get("step")).is_some_and(|number| emitted_steps.contains(&number)) {
-            continue;
-        }
-        push_event(
-            &mut events,
-            tool_execution_event(step, &start_time, None, &[]),
-        );
-    }
-
+fn push_artifact_and_outcome_events(
+    events: &mut Vec<Value>,
+    artifacts: &Value,
+    metadata: &Map<String, Value>,
+) {
     let screenshot_count = artifacts
         .get("screenshots")
         .and_then(Value::as_array)
@@ -5211,7 +5344,7 @@ fn build_trace(
         .unwrap_or(false);
     if screenshot_count > 0 || has_video {
         push_event(
-            &mut events,
+            events,
             TraceEvent {
                 harness: "artifact".into(),
                 source: "workflow artifacts".into(),
@@ -5250,31 +5383,67 @@ fn build_trace(
 
     if let Some(outcome) = metadata.get("execution_outcome").and_then(Value::as_object) {
         let outcome_value = Value::Object(outcome.clone());
-        push_event(&mut events, TraceEvent {
-            harness: "outcome".into(),
-            source: "metadata.execution_outcome".into(),
-            title: "Execution outcome".into(),
-            summary: compact_json(&outcome_value, 420),
-            timestamp: as_str(metadata, "end_time"),
-            status: outcome.get("status").map(value_text).filter(|text| !text.is_empty()),
-            based_on: vec![
-                format!("iterations: {}", outcome.get("iterations").map(value_text).unwrap_or_default()),
-                format!("execution_time: {}", outcome.get("execution_time").map(value_text).unwrap_or_default()),
-            ],
-            decision: format!(
-                "Finished with status {}.",
-                outcome.get("status").map(value_text).unwrap_or_else(|| "unknown".into())
-            ),
-            impact: "Closes the trace and provides the task-level result used by workflow summaries.".into(),
-            inputs: vec![
-                trace_item("Iterations", outcome.get("iterations").unwrap_or(&Value::Null)),
-                trace_item("Execution time", outcome.get("execution_time").unwrap_or(&Value::Null)),
-            ],
-            outputs: vec![trace_item("Final status", outcome.get("status").unwrap_or(&json!("unknown")))],
-            raw: outcome_value,
-            ..TraceEvent::default()
-        });
+        push_event(events, TraceEvent {
+        harness: "outcome".into(),
+        source: "metadata.execution_outcome".into(),
+        title: "Execution outcome".into(),
+        summary: compact_json(&outcome_value, 420),
+        timestamp: as_str(metadata, "end_time"),
+        status: outcome.get("status").map(value_text).filter(|text| !text.is_empty()),
+        based_on: vec![
+            format!("iterations: {}", outcome.get("iterations").map(value_text).unwrap_or_default()),
+            format!("execution_time: {}", outcome.get("execution_time").map(value_text).unwrap_or_default()),
+        ],
+        decision: format!(
+            "Finished with status {}.",
+            outcome.get("status").map(value_text).unwrap_or_else(|| "unknown".into())
+        ),
+        impact: "Closes the trace and provides the task-level result used by workflow summaries.".into(),
+        inputs: vec![
+            trace_item("Iterations", outcome.get("iterations").unwrap_or(&Value::Null)),
+            trace_item("Execution time", outcome.get("execution_time").unwrap_or(&Value::Null)),
+        ],
+        outputs: vec![trace_item("Final status", outcome.get("status").unwrap_or(&json!("unknown")))],
+        raw: outcome_value,
+        ..TraceEvent::default()
+    });
     }
+}
+
+fn build_trace(
+    workflow_id: &str,
+    dir: &FsPath,
+    session: &Session,
+    artifacts: &Value,
+    identity: &TaskIdentity,
+) -> Value {
+    let metadata = &session.metadata;
+    let start_time = as_str(metadata, "start_time");
+    let mut events = Vec::new();
+
+    push_metadata_events(&mut events, metadata, &start_time, identity);
+
+    let emitted_steps = conversation_events(
+        &mut events,
+        &session.conversation,
+        &session.trajectory,
+        &start_time,
+        &identity.full_instruction,
+    );
+
+    push_agent_action_events(&mut events, &session.agent_actions, &start_time);
+
+    for step in &session.trajectory {
+        if safe_int(step.get("step")).is_some_and(|number| emitted_steps.contains(&number)) {
+            continue;
+        }
+        push_event(
+            &mut events,
+            tool_execution_event(step, &start_time, None, &[]),
+        );
+    }
+
+    push_artifact_and_outcome_events(&mut events, artifacts, metadata);
 
     let mut harness_counts = Map::new();
     let mut tools: Vec<String> = Vec::new();
