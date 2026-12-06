@@ -2,6 +2,8 @@
 //! path, dashboard API and MCP surface.
 //!
 //! Subcommands:
+//!   init [--store PATH] [--evidence PATH]   create `skillrouter.db` and
+//!                              `evidence.db` (idempotent; prints the paths)
 //!   index [--quiet]            scan skill dirs, refresh FTS5 + embeddings;
 //!                              --quiet prints nothing unless something changed,
 //!                              then one line (for the index timer's journal)
@@ -22,7 +24,10 @@
 use anyhow::{Context, Result, bail};
 use skillrouter::config::Config;
 use skillrouter::store::Store;
-use skillrouter::{dashboard, evolution, evolution_triage, index, mcp, metrics, model, search};
+use skillrouter::{
+    dashboard, evolution, evolution_triage, index, mcp, metrics, model, schema, search,
+};
+use std::path::PathBuf;
 
 fn main() -> Result<()> {
     tracing_subscriber::fmt()
@@ -36,6 +41,30 @@ fn main() -> Result<()> {
     let cfg = Config::from_env();
 
     match cmd {
+        "init" => {
+            let mut store = cfg.legacy_store.clone();
+            let mut evidence = cfg.evidence_db.clone();
+            let mut it = args.iter().skip(1);
+            while let Some(arg) = it.next() {
+                match arg.as_str() {
+                    "--store" => {
+                        store = Some(PathBuf::from(it.next().context("--store needs a path")?))
+                    }
+                    "--evidence" => {
+                        evidence = PathBuf::from(it.next().context("--evidence needs a path")?)
+                    }
+                    other => bail!("unknown init flag {other}"),
+                }
+            }
+            let store = store.context("init: no store path")?;
+            schema::init_store(&store)
+                .with_context(|| format!("create store schema in {}", store.display()))?;
+            schema::init_evidence(&evidence)
+                .with_context(|| format!("create evidence schema in {}", evidence.display()))?;
+            println!("store:    {}", store.display());
+            println!("evidence: {}", evidence.display());
+            Ok(())
+        }
         "index" => {
             let quiet = args.iter().skip(1).any(|a| a == "--quiet");
             if let Some(parent) = cfg.index_db.parent() {
@@ -97,6 +126,7 @@ fn main() -> Result<()> {
             Ok(())
         }
         "serve" => {
+            provision(&cfg);
             let runtime = tokio::runtime::Runtime::new()?;
             runtime.block_on(async move {
                 let db = cfg.index_db.clone();
@@ -124,11 +154,13 @@ fn main() -> Result<()> {
             })
         }
         "serve-mcp" => {
+            provision(&cfg);
             let runtime = tokio::runtime::Runtime::new()?;
             runtime.block_on(mcp::serve(cfg.clone(), cfg.index_db.clone()))?;
             Ok(())
         }
         "serve-dashboard" => {
+            provision(&cfg);
             let runtime = tokio::runtime::Runtime::new()?;
             runtime.block_on(async move {
                 let app = dashboard::router(cfg.clone(), cfg.index_db.clone());
@@ -152,25 +184,14 @@ fn main() -> Result<()> {
                     other => bail!("unknown evolution flag {other}"),
                 }
             }
-            let engine = Store::new(cfg.legacy_store.clone());
-            if engine.path().is_none() {
-                bail!("evolution: no openspace store (SKILLROUTER_LEGACY_STORE)");
-            }
-            if !cfg.evidence_db.is_file() {
-                bail!(
-                    "evolution: no evidence store at {}",
-                    cfg.evidence_db.display()
-                );
-            }
+            let (engine, evidence) = engine_stores(&cfg)?;
             if dry_run {
-                let evidence = Store::new(Some(cfg.evidence_db.clone()));
                 let pending = evolution::pending_tasks(&engine, &evidence, limit)
                     .map_err(|e| anyhow::anyhow!("evolution: {e}"))?;
                 println!("evolution --dry-run: {pending} task(s) would drain (nothing written)");
                 return Ok(());
             }
-            let report =
-                evolution::drain(&engine, &Store::new(Some(cfg.evidence_db.clone())), limit);
+            let report = evolution::drain(&engine, &evidence, limit);
             println!(
                 "evolution: tasks={} jobs={} packets={} candidates={} merged={} rejected={} skipped={}",
                 report.tasks,
@@ -208,14 +229,7 @@ fn main() -> Result<()> {
                     other => bail!("unknown evolve flag {other}"),
                 }
             }
-            let engine = Store::new(cfg.legacy_store.clone());
-            if engine.path().is_none() {
-                bail!("evolve: no openspace store (SKILLROUTER_LEGACY_STORE)");
-            }
-            let evidence = Store::new(Some(cfg.evidence_db.clone()));
-            if !cfg.evidence_db.is_file() {
-                bail!("evolve: no evidence store at {}", cfg.evidence_db.display());
-            }
+            let (engine, evidence) = engine_stores(&cfg)?;
             match (drain, apply, admit) {
                 (false, None, None) if source_validated => {
                     bail!("evolve: --source-validated only applies to --admit")
@@ -297,8 +311,46 @@ fn main() -> Result<()> {
         }
         other => {
             bail!(
-                "unknown command {other}; expected index|search|serve|serve-mcp|serve-dashboard|metrics|evolution|evolve"
+                "unknown command {other}; expected init|index|search|serve|serve-mcp|serve-dashboard|metrics|evolution|evolve"
             )
         }
+    }
+}
+
+/// Both stores for the commands whose whole job is to write. Unlike `provision`
+/// a failure here is fatal: `evolve` with no schema would only report zero work.
+fn engine_stores(cfg: &Config) -> Result<(Store, Store)> {
+    let store = cfg
+        .legacy_store
+        .clone()
+        .context("no openspace store (SKILLROUTER_LEGACY_STORE)")?;
+    schema::init_store(&store)
+        .with_context(|| format!("create store schema in {}", store.display()))?;
+    schema::init_evidence(&cfg.evidence_db)
+        .with_context(|| format!("create evidence schema in {}", cfg.evidence_db.display()))?;
+    Ok((
+        Store::new(Some(store)),
+        Store::new(Some(cfg.evidence_db.clone())),
+    ))
+}
+
+/// Best effort on purpose: the engine's whole policy is that an unwritable
+/// store degrades a write to a warning, so a server must not refuse to start
+/// over it. The `init` and `evolve` paths, where the write is the point, fail
+/// instead.
+fn provision(cfg: &Config) {
+    if let Some(store) = cfg.legacy_store.as_deref()
+        && let Err(error) = schema::init_store(store)
+    {
+        tracing::warn!(
+            "store schema not provisioned ({}): {error}",
+            store.display()
+        );
+    }
+    if let Err(error) = schema::init_evidence(&cfg.evidence_db) {
+        tracing::warn!(
+            "evidence schema not provisioned ({}): {error}",
+            cfg.evidence_db.display()
+        );
     }
 }
