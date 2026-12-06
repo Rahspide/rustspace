@@ -3,26 +3,6 @@
 
 use serde::{Deserialize, Serialize};
 
-/// One skill as stored in the index.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SkillDoc {
-    pub skill_id: String,
-    pub name: String,
-    pub description: String,
-    pub path: String,
-    /// local category from the legacy classification store, may be empty
-    pub category: String,
-    pub local_category_path: String,
-    pub tags: Vec<String>,
-    pub total_selections: i64,
-    pub completion_rate: f64,
-    pub effective_rate: f64,
-    pub is_active: bool,
-    pub enabled: bool,
-    /// sha256 of the raw SKILL.md, used to skip re-embedding unchanged files
-    pub content_hash: String,
-}
-
 /// One search result, exactly the fields `search_skills` returns today:
 /// `{"skill_id","name","description","source","score"}`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

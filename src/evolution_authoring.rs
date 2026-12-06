@@ -88,11 +88,11 @@ pub struct Applied {
 
 /// The FIX prompt is optional-review; the semantic reviewer and behavior eval
 /// are opt-in flags and both default off.
-pub fn semantic_enabled() -> bool {
+fn semantic_enabled() -> bool {
     flag("SKILLROUTER_EVOLUTION_SEMANTIC")
 }
 
-pub fn behavior_eval_enabled() -> bool {
+fn behavior_eval_enabled() -> bool {
     flag("SKILLROUTER_EVOLUTION_BEHAVIOR_EVAL")
 }
 
@@ -961,7 +961,7 @@ pub fn deterministic(target: &Target, staged: &str, intent: &Value, eval: &Value
 /// not apply. What does apply: readable frontmatter, a sanitised new name, a
 /// description, a body, no fence, no secret, and the §13.1 contract fields the
 /// action type needs.
-pub fn deterministic_new(
+fn deterministic_new(
     action: ActionType,
     parent: Option<&Target>,
     staged: &str,
@@ -1290,7 +1290,7 @@ skill. You answer with one JSON object and nothing else. You have no tools.";
 
 /// One review call plus one recovery on unreadable output (§12.2). A transport
 /// or auth error is `Unavailable` at once: `llm::chat` already retried 429/5xx.
-pub fn capture_review(chat: &dyn Chat, staged: &str, contract: &Value, context: &str) -> Review {
+fn capture_review(chat: &dyn Chat, staged: &str, contract: &Value, context: &str) -> Review {
     let prompt = format!(
         "A new skill is proposed from one successful task. Approve it only if all hold:\n\
          1. Every claim is supported by the capture contract below; nothing is added that \
@@ -2471,7 +2471,7 @@ Rules:
 /// its markdown and JSON shape. Two things changed, both recorded in the module
 /// docs: the patch format is gone (a full file is what a single turn can apply
 /// here) and no sentence invites tool use.
-pub fn fix_prompt(base: &str, direction: &str, failure_context: &str) -> String {
+fn fix_prompt(base: &str, direction: &str, failure_context: &str) -> String {
     FIX_TEMPLATE
         .replace("{current_content}", base)
         .replace("{direction}", direction)
@@ -2525,7 +2525,7 @@ described below.
 
 /// The engine's DERIVED prompt (`_EVOLUTION_DERIVED_TEMPLATE`, §18): a variant
 /// skill built from the parent, with its own identity.
-pub fn derived_prompt(parent: &Target, direction: &str, failure_context: &str) -> String {
+fn derived_prompt(parent: &Target, direction: &str, failure_context: &str) -> String {
     DERIVED_TEMPLATE
         .replace("{current_content}", &parent.base)
         .replace("{parent_name}", &parent.name)
@@ -2538,7 +2538,7 @@ pub fn derived_prompt(parent: &Target, direction: &str, failure_context: &str) -
 
 /// The engine's CAPTURED prompt (`_EVOLUTION_CAPTURED_TEMPLATE`, §18): a
 /// brand-new skill from one validated task.
-pub fn captured_prompt(contract: &Value, direction: &str, failure_context: &str) -> String {
+fn captured_prompt(contract: &Value, direction: &str, failure_context: &str) -> String {
     CAPTURED_TEMPLATE
         .replace("{capture_contract}", &contract.to_string())
         .replace("{direction}", direction)

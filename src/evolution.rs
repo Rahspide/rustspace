@@ -78,7 +78,7 @@ pub fn job_key(session: &str, task_id: &str) -> String {
     format!("analysis:task_finished:{session}:{task_id}")
 }
 
-pub fn session_scope() -> String {
+fn session_scope() -> String {
     std::env::var("SKILLROUTER_SESSION_ID")
         .ok()
         .map(|v| v.trim().to_string())

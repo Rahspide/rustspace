@@ -666,7 +666,7 @@ pub(crate) fn split_frontmatter(text: &str) -> Result<(Vec<(String, Kind)>, Stri
     Ok((frontmatter_keys(front), body.to_string()))
 }
 
-pub(crate) fn frontmatter_keys(front: &str) -> Vec<(String, Kind)> {
+fn frontmatter_keys(front: &str) -> Vec<(String, Kind)> {
     let lines: Vec<&str> = front.lines().collect();
     let mut keys = Vec::new();
     let mut i = 0;

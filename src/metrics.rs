@@ -8,7 +8,6 @@
 
 use anyhow::{Context, Result};
 use std::fs;
-use std::io::Write;
 use std::net::UdpSocket;
 use std::path::{Path, PathBuf};
 
@@ -18,23 +17,10 @@ use crate::config::Config;
 pub const WINDOW: usize = 50;
 
 /// `<db dir>/metrics.jsonl` — one JSON number per line, in seconds.
-pub fn timings_path(db: &Path) -> PathBuf {
+fn timings_path(db: &Path) -> PathBuf {
     db.parent()
         .unwrap_or_else(|| Path::new("."))
         .join("metrics.jsonl")
-}
-
-/// Append one search duration. Nothing calls this yet: `search.rs` belongs to
-/// another lane and only has to call it to make the percentile gauges live.
-#[allow(dead_code, reason = "search.rs (another lane) will call this")]
-pub fn record_search(db: &Path, seconds: f64) -> std::io::Result<()> {
-    let mut line = serde_json::to_string(&seconds).map_err(std::io::Error::other)?;
-    line.push('\n');
-    fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(timings_path(db))?
-        .write_all(line.as_bytes())
 }
 
 pub fn run(cfg: &Config, args: &[String]) -> Result<()> {

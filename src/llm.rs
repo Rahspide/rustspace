@@ -68,7 +68,7 @@ fn http_error(error: HttpError) -> EngineError {
 /// One turn with the retry policy: a second attempt after a 429 or a 5xx,
 /// never after anything else and never a third time. Tests call this with a
 /// zero delay to stay fast.
-pub fn chat_with_delay(
+fn chat_with_delay(
     chat: &dyn Chat,
     system: &str,
     user: &str,
@@ -154,7 +154,7 @@ pub fn user_prompt(original: &str, direction: &str) -> String {
 }
 
 /// The reply text from either a plain chat-completion object or an SSE stream.
-pub fn completion_text(body: &str) -> Result<String, EngineError> {
+fn completion_text(body: &str) -> Result<String, EngineError> {
     let trimmed = body.trim();
     if trimmed.starts_with('{') {
         let value: serde_json::Value = serde_json::from_str(trimmed)

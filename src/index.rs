@@ -3,7 +3,6 @@
 //!
 
 use crate::config::Config;
-use crate::model::SkillDoc;
 use anyhow::{Context, Result};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use sha2::{Digest, Sha256};
@@ -372,34 +371,6 @@ pub fn rebuild(cfg: &Config, conn: &mut rusqlite::Connection) -> Result<IndexSta
         "index rebuilt"
     );
     Ok(stats)
-}
-
-/// All documents currently indexed, for dashboard views.
-#[allow(dead_code)] // frozen API: dashboard/MCP lanes call it
-pub fn all_docs(conn: &rusqlite::Connection) -> Result<Vec<SkillDoc>> {
-    let mut stmt = conn.prepare(
-        "SELECT skill_id, name, description, path, category, local_category_path, tags_json,
-                total_selections, completion_rate, effective_rate, is_active, enabled, content_hash
-         FROM docs ORDER BY name",
-    )?;
-    let rows = stmt.query_map([], |r| {
-        Ok(SkillDoc {
-            skill_id: r.get(0)?,
-            name: r.get(1)?,
-            description: r.get(2)?,
-            path: r.get(3)?,
-            category: r.get(4)?,
-            local_category_path: r.get(5)?,
-            tags: serde_json::from_str(&r.get::<_, String>(6)?).unwrap_or_default(),
-            total_selections: r.get(7)?,
-            completion_rate: r.get(8)?,
-            effective_rate: r.get(9)?,
-            is_active: r.get::<_, i64>(10)? != 0,
-            enabled: r.get::<_, i64>(11)? != 0,
-            content_hash: r.get(12)?,
-        })
-    })?;
-    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
 }
 
 // ---------------------------------------------------------------- scanning
