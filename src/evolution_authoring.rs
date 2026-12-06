@@ -45,7 +45,7 @@
 //!   on purpose: 251 MB of those blobs is what this crate replaced.
 
 use crate::config::Config;
-use crate::evolution::ActionType;
+use crate::evolution::{ActionType, strings};
 use crate::llm::{self, Chat};
 use crate::skills::{Kind, inside_roots, split_frontmatter, whole_fence, write_atomic};
 use crate::store::{Store, mint_id, sha256_hex, stamp_iso, stamp_utc, uuid8};
@@ -214,17 +214,6 @@ fn pending(evidence: &Store, limit: usize) -> Result<Vec<Candidate>, String> {
         .map_err(|e| e.to_string())?;
     rows.collect::<rusqlite::Result<Vec<_>>>()
         .map_err(|e| e.to_string())
-}
-
-fn strings(raw: String) -> Vec<String> {
-    serde_json::from_str::<Value>(&raw)
-        .ok()
-        .and_then(|v| v.as_array().cloned())
-        .unwrap_or_default()
-        .iter()
-        .filter_map(Value::as_str)
-        .map(str::to_string)
-        .collect()
 }
 
 /// The active file of one skill, canonicalised and confirmed inside the roots.

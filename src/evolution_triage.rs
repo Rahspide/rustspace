@@ -724,15 +724,36 @@ fn unknown_targets(suggestion: &Suggestion, known: &[String], prefix: &str) -> V
         .collect()
 }
 
-fn fix_gates(suggestion: &Suggestion, known: &[String], found: &Match<'_>) -> Vec<String> {
+/// The three target/file gates both FIX and DERIVED share, with per-action
+/// gate names; FIX adds its lifecycle/friction gates on top.
+fn hard_gates(
+    suggestion: &Suggestion,
+    known: &[String],
+    found: &Match<'_>,
+    unknown_prefix: &str,
+    target_gate: &str,
+    file_gate: &str,
+) -> Vec<String> {
     let mut hard = Vec::new();
     if suggestion.targets.is_empty() {
-        hard.push("missing_target_skill".to_string());
+        hard.push(target_gate.to_string());
     }
-    hard.extend(unknown_targets(suggestion, known, "unknown_target_skill"));
+    hard.extend(unknown_targets(suggestion, known, unknown_prefix));
     if suggestion.targets.len() == 1 && found.files.is_empty() {
-        hard.push("missing_skill_file_ref".to_string());
+        hard.push(file_gate.to_string());
     }
+    hard
+}
+
+fn fix_gates(suggestion: &Suggestion, known: &[String], found: &Match<'_>) -> Vec<String> {
+    let mut hard = hard_gates(
+        suggestion,
+        known,
+        found,
+        "unknown_target_skill",
+        "missing_target_skill",
+        "missing_skill_file_ref",
+    );
     if found.lifecycle.is_empty() {
         hard.push("missing_skill_lifecycle_ref".to_string());
     }
@@ -743,15 +764,14 @@ fn fix_gates(suggestion: &Suggestion, known: &[String], found: &Match<'_>) -> Ve
 }
 
 fn derived_gates(suggestion: &Suggestion, known: &[String], found: &Match<'_>) -> Vec<String> {
-    let mut hard = Vec::new();
-    if suggestion.targets.is_empty() {
-        hard.push("missing_parent_skill".to_string());
-    }
-    hard.extend(unknown_targets(suggestion, known, "unknown_parent_skill"));
-    if suggestion.targets.len() == 1 && found.files.is_empty() {
-        hard.push("missing_parent_skill_file_ref".to_string());
-    }
-    hard
+    hard_gates(
+        suggestion,
+        known,
+        found,
+        "unknown_parent_skill",
+        "missing_parent_skill",
+        "missing_parent_skill_file_ref",
+    )
 }
 
 fn contract_refs(contract: &Value, key: &str) -> Vec<String> {
