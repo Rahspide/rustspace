@@ -1,5 +1,5 @@
 -- evidence.db schema, dumped from the live evolution store
--- (/data/rustspace/evidence.db, `.schema`). Definitions are verbatim;
+-- (evidence.db, `.schema`). Definitions are verbatim;
 -- the only change is the `IF NOT EXISTS` guard on every CREATE. `sqlite_sequence`
 -- is omitted: SQLite creates it with the first AUTOINCREMENT table.
 CREATE TABLE IF NOT EXISTS evidence_events (

@@ -2,6 +2,10 @@
 name = "skillrouter"
 version = "0.1.0"
 edition = "2024"
+description = "MCP skill router with hybrid search and staged skill evolution"
+license = "MIT"
+keywords = ["mcp", "skills", "search", "sqlite"]
+categories = ["development-tools", "database"]
 
 [dependencies]
 anyhow = "1.0.105"

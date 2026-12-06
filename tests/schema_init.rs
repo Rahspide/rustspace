@@ -15,7 +15,7 @@ use skillrouter::trajectory::{self, Event, EventKind};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-/// `skillrouter.db` (`/data/rustspace/openspace.db`, `.schema`).
+/// `skillrouter.db` (`skillrouter.db`, `.schema`).
 const STORE_TABLES: [&str; 16] = [
     "execution_analyses",
     "package_cache",
@@ -35,7 +35,7 @@ const STORE_TABLES: [&str; 16] = [
     "tool_quality_records",
 ];
 
-/// `evidence.db` (`/data/rustspace/evidence.db`, `.schema`).
+/// `evidence.db` (`evidence.db`, `.schema`).
 const EVIDENCE_TABLES: [&str; 17] = [
     "admission_results",
     "behavior_eval_results",
