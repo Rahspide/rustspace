@@ -49,8 +49,8 @@ use crate::evolution::ActionType;
 use crate::llm::{self, Chat};
 use crate::skills::{Kind, inside_roots, split_frontmatter, whole_fence, write_atomic};
 use crate::store::{Store, mint_id, sha256_hex, stamp_iso, stamp_utc, uuid8};
-use rusqlite::{OptionalExtension, params};
-use serde_json::{Value, json};
+use rusqlite::{OptionalExtension, Transaction, params};
+use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
 
 /// SKILL.md size bounds relative to the active file, same rule as `fix_skill`.
@@ -479,6 +479,66 @@ fn author_fix(
     )
 }
 
+/// The shared rejection path when the model's reply carries no skill name.
+fn reject_missing_name(
+    evidence: &Store,
+    candidate: &Candidate,
+    authored: &Authored,
+) -> Result<Stage, String> {
+    let (authoring_id, validation_id) = partial_ids(candidate, &authored.content);
+    record_validation(
+        evidence,
+        &authoring_id,
+        &candidate.decision_id,
+        &candidate.packet_id,
+        &validation_id,
+        "reject",
+        &["missing_skill_name".to_string()],
+        &[],
+        &["SKILL.md".to_string()],
+    )?;
+    fail_candidate(evidence, &candidate.id, "validation_rejected");
+    Ok(Stage::Rejected)
+}
+
+#[allow(clippy::too_many_arguments)]
+/// New-skill validation shared by DERIVED and CAPTURED: deterministic checks
+/// plus duplicate detection; any failure rejects the candidate outright.
+fn validate_new_skill(
+    cfg: &Config,
+    engine: &Store,
+    evidence: &Store,
+    candidate: &Candidate,
+    action: ActionType,
+    parent: Option<&Target>,
+    authored: &Authored,
+    skill_id: &str,
+    name: &str,
+) -> Result<Option<Stage>, String> {
+    let mut verdict = deterministic_new(
+        action,
+        parent,
+        &authored.content,
+        &authored.intent,
+        &authored.eval,
+    );
+    verdict
+        .failures
+        .extend(duplicate(cfg, engine, skill_id, name));
+    if !verdict.failures.is_empty() {
+        reject_candidate(
+            evidence,
+            candidate,
+            "reject",
+            &verdict.failures,
+            &[],
+            "validation_rejected",
+        )?;
+        return Ok(Some(Stage::Rejected));
+    }
+    Ok(None)
+}
+
 /// DERIVED: stage the parent's files as the base, author a variant whose name
 /// and id are new, and never touch the parent.
 fn author_derived(
@@ -511,42 +571,21 @@ fn author_derived(
     };
     let generation = parent_generation(engine, &parent.skill_id) + 1;
     let Some(name) = author_name(&authored.content) else {
-        let (authoring_id, validation_id) = partial_ids(candidate, &authored.content);
-        record_validation(
-            evidence,
-            &authoring_id,
-            &candidate.decision_id,
-            &candidate.packet_id,
-            &validation_id,
-            "reject",
-            &["missing_skill_name".to_string()],
-            &[],
-            &["SKILL.md".to_string()],
-        )?;
-        fail_candidate(evidence, &candidate.id, "validation_rejected");
-        return Ok(Stage::Rejected);
+        return reject_missing_name(evidence, candidate, &authored);
     };
     let skill_id = new_skill_id(&name, generation, &candidate.id);
-    let mut verdict = deterministic_new(
+    if let Some(stage) = validate_new_skill(
+        cfg,
+        engine,
+        evidence,
+        candidate,
         ActionType::Derived,
         Some(&parent),
-        &authored.content,
-        &authored.intent,
-        &authored.eval,
-    );
-    verdict
-        .failures
-        .extend(duplicate(cfg, engine, &skill_id, &name));
-    if !verdict.failures.is_empty() {
-        reject_candidate(
-            evidence,
-            candidate,
-            "reject",
-            &verdict.failures,
-            &[],
-            "validation_rejected",
-        )?;
-        return Ok(Stage::Rejected);
+        &authored,
+        &skill_id,
+        &name,
+    )? {
+        return Ok(stage);
     }
     let root = match root_of(cfg, Some(&parent.file)) {
         Ok(root) => root,
@@ -596,42 +635,21 @@ fn author_captured(
         return Ok(Stage::Failed);
     };
     let Some(name) = author_name(&authored.content) else {
-        let (authoring_id, validation_id) = partial_ids(candidate, &authored.content);
-        record_validation(
-            evidence,
-            &authoring_id,
-            &candidate.decision_id,
-            &candidate.packet_id,
-            &validation_id,
-            "reject",
-            &["missing_skill_name".to_string()],
-            &[],
-            &["SKILL.md".to_string()],
-        )?;
-        fail_candidate(evidence, &candidate.id, "validation_rejected");
-        return Ok(Stage::Rejected);
+        return reject_missing_name(evidence, candidate, &authored);
     };
     let skill_id = new_skill_id(&name, 0, &candidate.id);
-    let mut verdict = deterministic_new(
+    if let Some(stage) = validate_new_skill(
+        cfg,
+        engine,
+        evidence,
+        candidate,
         ActionType::Captured,
         None,
-        &authored.content,
-        &authored.intent,
-        &authored.eval,
-    );
-    verdict
-        .failures
-        .extend(duplicate(cfg, engine, &skill_id, &name));
-    if !verdict.failures.is_empty() {
-        reject_candidate(
-            evidence,
-            candidate,
-            "reject",
-            &verdict.failures,
-            &[],
-            "validation_rejected",
-        )?;
-        return Ok(Stage::Rejected);
+        &authored,
+        &skill_id,
+        &name,
+    )? {
+        return Ok(stage);
     }
 
     let review = capture_review(chat, &authored.content, &candidate.contract, &context);
@@ -1340,6 +1358,146 @@ fn parse_review(raw: &str) -> Result<Review, String> {
 // Staging
 // ---------------------------------------------------------------------------
 
+/// Ids and paths both staging paths derive; `begin_stage` creates the staging
+/// directory, `commit_stage` does the shared bookkeeping tail.
+struct StagePlan {
+    stage_id: String,
+    dir: PathBuf,
+    authoring_id: String,
+    validation_id: String,
+    action_id: String,
+    now: String,
+}
+
+fn begin_stage(cfg: &Config, candidate: &Candidate, outcome: &str) -> Result<StagePlan, String> {
+    let stage_id = format!(
+        "stage_{}",
+        &sha256_hex(&format!("{}:{}", candidate.id, mint_id("n", &candidate.id)))[..32]
+    );
+    let dir = cfg.evolution_root.join("staging").join(&stage_id);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
+    let authoring_id = format!(
+        "auth_{}",
+        &sha256_hex(&format!("{}:{}", candidate.id, stage_id))[..24]
+    );
+    let validation_id = format!(
+        "val_{}",
+        &sha256_hex(&format!("{authoring_id}:{outcome}"))[..24]
+    );
+    Ok(StagePlan {
+        stage_id,
+        dir,
+        authoring_id,
+        validation_id,
+        action_id: mint_id("act", &candidate.id),
+        now: stamp_iso(),
+    })
+}
+
+/// The meta.json keys both actions share; `extra` carries the action-specific
+/// ones (serde_json maps are sorted, so merge order cannot change the bytes).
+fn write_stage_meta(
+    plan: &StagePlan,
+    candidate: &Candidate,
+    cfg: &Config,
+    authored: &Authored,
+    staged_sha256: &str,
+    extra: Map<String, Value>,
+) -> Result<(), String> {
+    let mut meta = json!({
+        "staging_id": plan.stage_id,
+        "candidate_id": candidate.id,
+        "decision_id": candidate.decision_id,
+        "admission_id": candidate.admission_id,
+        "packet_id": candidate.packet_id,
+        "staged_sha256": staged_sha256,
+        "authoring_id": plan.authoring_id,
+        "validation_id": plan.validation_id,
+        "action_id": plan.action_id,
+        "change_summary": authored.summary,
+        "intent_spec": authored.intent,
+        "eval_plan": authored.eval,
+        "model": cfg.llm_model,
+        "source_task_ids": candidate.task_ids,
+        "created_at": plan.now,
+    });
+    if let Value::Object(map) = &mut meta {
+        for (key, value) in extra {
+            map.insert(key, value);
+        }
+    }
+    std::fs::write(
+        plan.dir.join("meta.json"),
+        serde_json::to_vec_pretty(&meta).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| format!("write meta.json: {e}"))?;
+    Ok(())
+}
+
+/// The bookkeeping tail both staging paths share: validation and behavior-skip
+/// rows, the staged action row and the final candidate update. The last-recheck
+/// payload differs per action and comes in as `recheck`.
+#[allow(clippy::too_many_arguments)]
+fn commit_stage(
+    evidence: &Store,
+    candidate: &Candidate,
+    plan: &StagePlan,
+    action: ActionType,
+    skill_id: &str,
+    parent_ids: &[String],
+    active_dir: &Path,
+    outcome: &str,
+    failures: &[String],
+    warnings: &[String],
+    recheck: &Value,
+) -> Result<Stage, String> {
+    record_validation(
+        evidence,
+        &plan.authoring_id,
+        &candidate.decision_id,
+        &candidate.packet_id,
+        &plan.validation_id,
+        outcome,
+        failures,
+        warnings,
+        &["SKILL.md".to_string()],
+    )?;
+    record_behavior_skip(
+        evidence,
+        &plan.authoring_id,
+        &plan.validation_id,
+        &candidate.decision_id,
+        &candidate.packet_id,
+        action,
+        &plan.now,
+    )?;
+    record_action(
+        evidence,
+        &plan.action_id,
+        candidate,
+        action,
+        &plan.authoring_id,
+        &plan.validation_id,
+        skill_id,
+        parent_ids,
+        &plan.dir,
+        active_dir,
+        &plan.now,
+    )?;
+    evidence
+        .connect()
+        .map_err(|e| e.to_string())?
+        .execute(
+            "UPDATE evolution_candidates
+                SET updated_at = ?2, blocked_reason = 'staged',
+                    last_recheck_result_json = ?3
+              WHERE candidate_id = ?1",
+            params![candidate.id, &plan.now, recheck.to_string()],
+        )
+        .map_err(|e| e.to_string())?;
+    Ok(Stage::Staged)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn stage(
     cfg: &Config,
@@ -1351,109 +1509,45 @@ fn stage(
     failures: &[String],
     warnings: &[String],
 ) -> Result<Stage, String> {
-    let stage_id = format!(
-        "stage_{}",
-        &sha256_hex(&format!("{}:{}", candidate.id, mint_id("n", &candidate.id)))[..32]
-    );
-    let dir = cfg.evolution_root.join("staging").join(&stage_id);
-    std::fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
-    std::fs::write(dir.join("SKILL.md"), &authored.content)
-        .map_err(|e| format!("write staged SKILL.md: {e}"))?;
-
-    let authoring_id = format!(
-        "auth_{}",
-        &sha256_hex(&format!("{}:{}", candidate.id, stage_id))[..24]
-    );
-    let validation_id = format!(
-        "val_{}",
-        &sha256_hex(&format!("{authoring_id}:{outcome}"))[..24]
-    );
-    let action_id = mint_id("act", &candidate.id);
-    let now = stamp_iso();
+    let plan = begin_stage(cfg, candidate, outcome)?;
     let staged_sha256 = sha256_hex(&authored.content);
-    let meta = json!({
-        "staging_id": stage_id,
-        "candidate_id": candidate.id,
-        "decision_id": candidate.decision_id,
-        "admission_id": candidate.admission_id,
-        "packet_id": candidate.packet_id,
-        "action_type": "FIX",
-        "skill_id": target.skill_id,
-        "skill_name": target.name,
-        "base_path": target.file.display().to_string(),
-        "base_sha256": target.base_sha256,
-        "staged_sha256": staged_sha256,
-        "authoring_id": authoring_id,
-        "validation_id": validation_id,
-        "action_id": action_id,
-        "change_summary": authored.summary,
-        "intent_spec": authored.intent,
-        "eval_plan": authored.eval,
-        "model": cfg.llm_model,
-        "source_task_ids": candidate.task_ids,
-        "created_at": now,
-    });
-    std::fs::write(
-        dir.join("meta.json"),
-        serde_json::to_vec_pretty(&meta).map_err(|e| e.to_string())?,
-    )
-    .map_err(|e| format!("write meta.json: {e}"))?;
-
-    record_validation(
+    std::fs::write(plan.dir.join("SKILL.md"), &authored.content)
+        .map_err(|e| format!("write staged SKILL.md: {e}"))?;
+    write_stage_meta(
+        &plan,
+        candidate,
+        cfg,
+        authored,
+        &staged_sha256,
+        json!({
+            "action_type": "FIX",
+            "skill_id": target.skill_id,
+            "skill_name": target.name,
+            "base_path": target.file.display().to_string(),
+            "base_sha256": target.base_sha256,
+        })
+        .as_object()
+        .cloned()
+        .unwrap_or_default(),
+    )?;
+    commit_stage(
         evidence,
-        &authoring_id,
-        &candidate.decision_id,
-        &candidate.packet_id,
-        &validation_id,
+        candidate,
+        &plan,
+        ActionType::Fix,
+        &target.skill_id,
+        &[],
+        target.file.parent().unwrap_or(Path::new("")),
         outcome,
         failures,
         warnings,
-        &["SKILL.md".to_string()],
-    )?;
-    record_behavior_skip(
-        evidence,
-        &authoring_id,
-        &validation_id,
-        &candidate.decision_id,
-        &candidate.packet_id,
-        ActionType::Fix,
-        &now,
-    )?;
-    record_action(
-        evidence,
-        &action_id,
-        candidate,
-        ActionType::Fix,
-        &authoring_id,
-        &validation_id,
-        &target.skill_id,
-        &[],
-        &dir,
-        target.file.parent().unwrap_or(Path::new("")),
-        &now,
-    )?;
-    evidence
-        .connect()
-        .map_err(|e| e.to_string())?
-        .execute(
-            "UPDATE evolution_candidates
-                SET updated_at = ?2, blocked_reason = 'staged',
-                    last_recheck_result_json = ?3
-              WHERE candidate_id = ?1",
-            params![
-                candidate.id,
-                now,
-                json!({
-                    "stage": "staged",
-                    "action_id": action_id,
-                    "behavior_eval": "skipped: disabled",
-                    "warnings": warnings,
-                })
-                .to_string()
-            ],
-        )
-        .map_err(|e| e.to_string())?;
-    Ok(Stage::Staged)
+        &json!({
+            "stage": "staged",
+            "action_id": plan.action_id,
+            "behavior_eval": "skipped: disabled",
+            "warnings": warnings,
+        }),
+    )
 }
 
 /// The shape of a create action at staging. `parent` is the DERIVED base whose
@@ -1480,12 +1574,8 @@ fn stage_create(
     outcome: &str,
     warnings: &[String],
 ) -> Result<Stage, String> {
-    let stage_id = format!(
-        "stage_{}",
-        &sha256_hex(&format!("{}:{}", candidate.id, mint_id("n", &candidate.id)))[..32]
-    );
-    let dir = cfg.evolution_root.join("staging").join(&stage_id);
-    let files = dir.join("files");
+    let plan = begin_stage(cfg, candidate, outcome)?;
+    let files = plan.dir.join("files");
     std::fs::create_dir_all(&files).map_err(|e| format!("create {}: {e}", files.display()))?;
     if let Some(parent) = &create.parent {
         let parent_dir = parent
@@ -1496,121 +1586,64 @@ fn stage_create(
     }
     std::fs::write(files.join("SKILL.md"), &authored.content)
         .map_err(|e| format!("write staged SKILL.md: {e}"))?;
-    std::fs::write(dir.join("SKILL.md"), &authored.content)
+    std::fs::write(plan.dir.join("SKILL.md"), &authored.content)
         .map_err(|e| format!("write staged SKILL.md copy: {e}"))?;
 
-    let authoring_id = format!(
-        "auth_{}",
-        &sha256_hex(&format!("{}:{}", candidate.id, stage_id))[..24]
-    );
-    let validation_id = format!(
-        "val_{}",
-        &sha256_hex(&format!("{authoring_id}:{outcome}"))[..24]
-    );
-    let action_id = mint_id("act", &candidate.id);
-    let now = stamp_iso();
     let staged_sha256 = sha256_hex(&authored.content);
     let parent_skill_id = create
         .parent
         .as_ref()
         .map(|parent| parent.skill_id.clone())
         .unwrap_or_default();
-    let meta = json!({
-        "staging_id": stage_id,
-        "candidate_id": candidate.id,
-        "decision_id": candidate.decision_id,
-        "admission_id": candidate.admission_id,
-        "packet_id": candidate.packet_id,
-        "action_type": create.action.wire(),
-        "create": true,
-        "skill_id": create.skill_id,
-        "skill_name": create.name,
-        "description": create.description,
-        "generation": create.generation,
-        "root": create.root.display().to_string(),
-        "parent_skill_id": parent_skill_id,
-        "base_sha256": create
-            .parent
-            .as_ref()
-            .map(|parent| parent.base_sha256.clone())
-            .unwrap_or_default(),
-        "staged_sha256": staged_sha256,
-        "authoring_id": authoring_id,
-        "validation_id": validation_id,
-        "action_id": action_id,
-        "change_summary": authored.summary,
-        "intent_spec": authored.intent,
-        "eval_plan": authored.eval,
-        "model": cfg.llm_model,
-        "source_task_ids": candidate.task_ids,
-        "created_at": now,
-    });
-    std::fs::write(
-        dir.join("meta.json"),
-        serde_json::to_vec_pretty(&meta).map_err(|e| e.to_string())?,
-    )
-    .map_err(|e| format!("write meta.json: {e}"))?;
-
-    record_validation(
+    let parents: Vec<String> = [parent_skill_id.clone()]
+        .into_iter()
+        .filter(|p| !p.is_empty())
+        .collect();
+    write_stage_meta(
+        &plan,
+        candidate,
+        cfg,
+        authored,
+        &staged_sha256,
+        json!({
+            "action_type": create.action.wire(),
+            "create": true,
+            "skill_id": create.skill_id,
+            "skill_name": create.name,
+            "description": create.description,
+            "generation": create.generation,
+            "root": create.root.display().to_string(),
+            "parent_skill_id": parent_skill_id,
+            "base_sha256": create
+                .parent
+                .as_ref()
+                .map(|parent| parent.base_sha256.clone())
+                .unwrap_or_default(),
+        })
+        .as_object()
+        .cloned()
+        .unwrap_or_default(),
+    )?;
+    commit_stage(
         evidence,
-        &authoring_id,
-        &candidate.decision_id,
-        &candidate.packet_id,
-        &validation_id,
+        candidate,
+        &plan,
+        create.action,
+        &create.skill_id,
+        &parents,
+        &create.root.join(&create.skill_id),
         outcome,
         &[],
         warnings,
-        &["SKILL.md".to_string()],
-    )?;
-    record_behavior_skip(
-        evidence,
-        &authoring_id,
-        &validation_id,
-        &candidate.decision_id,
-        &candidate.packet_id,
-        create.action,
-        &now,
-    )?;
-    record_action(
-        evidence,
-        &action_id,
-        candidate,
-        create.action,
-        &authoring_id,
-        &validation_id,
-        &create.skill_id,
-        &[parent_skill_id.clone()]
-            .into_iter()
-            .filter(|p| !p.is_empty())
-            .collect::<Vec<_>>(),
-        &dir,
-        &create.root.join(&create.skill_id),
-        &now,
-    )?;
-    evidence
-        .connect()
-        .map_err(|e| e.to_string())?
-        .execute(
-            "UPDATE evolution_candidates
-                SET updated_at = ?2, blocked_reason = 'staged',
-                    last_recheck_result_json = ?3
-              WHERE candidate_id = ?1",
-            params![
-                candidate.id,
-                now,
-                json!({
-                    "stage": "staged",
-                    "action_id": action_id,
-                    "create": true,
-                    "skill_id": create.skill_id,
-                    "semantic_review": warnings,
-                    "behavior_eval": "skipped: disabled",
-                })
-                .to_string()
-            ],
-        )
-        .map_err(|e| e.to_string())?;
-    Ok(Stage::Staged)
+        &json!({
+            "stage": "staged",
+            "action_id": plan.action_id,
+            "create": true,
+            "skill_id": create.skill_id,
+            "semantic_review": warnings,
+            "behavior_eval": "skipped: disabled",
+        }),
+    )
 }
 
 /// Copy a directory tree. Staging a parent (`skip_skill_md`) drops the active
@@ -2104,6 +2137,44 @@ fn record_exists(engine: &Store, skill_id: &str) -> Result<bool, String> {
         .map_err(|e| e.to_string())
 }
 
+/// The first task id recorded on the packet, if any.
+fn first_task_id(meta: &Value) -> String {
+    meta.get("source_task_ids")
+        .and_then(Value::as_array)
+        .and_then(|ids| ids.first())
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string()
+}
+
+/// `created_by` for lineage writes: the model that authored the change.
+fn created_by(meta: &Value) -> String {
+    meta.get("model")
+        .and_then(Value::as_str)
+        .unwrap_or("skillrouter_evolution")
+        .to_string()
+}
+
+/// The one `applied` skill event both apply paths record; `metadata` is the
+/// action-specific provenance.
+fn insert_applied_event(
+    tx: &Transaction<'_>,
+    action: &Action,
+    name: &str,
+    task: &str,
+    metadata: Value,
+    now: &str,
+) -> Result<(), String> {
+    tx.execute(
+        "INSERT INTO skill_events
+            (skill_id, skill_name, event_type, source, task_id, metadata, created_at)
+         VALUES (?1, ?2, 'applied', 'evolution_commit', ?3, ?4, ?5)",
+        params![action.skill_id, name, task, metadata.to_string(), now],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 /// Insert the new skill record, its parent links and its first event.
 fn create_record(
     engine: &Store,
@@ -2125,18 +2196,8 @@ fn create_record(
     let name = text("skill_name");
     let description = text("description");
     let generation = meta.get("generation").and_then(Value::as_i64).unwrap_or(0);
-    let task = meta
-        .get("source_task_ids")
-        .and_then(Value::as_array)
-        .and_then(|ids| ids.first())
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
-    let created_by = meta
-        .get("model")
-        .and_then(Value::as_str)
-        .unwrap_or("skillrouter_evolution")
-        .to_string();
+    let task = first_task_id(meta);
+    let created_by = created_by(meta);
     let path = target.join("SKILL.md").display().to_string();
     tx.execute(
         "INSERT INTO skill_records
@@ -2180,28 +2241,22 @@ fn create_record(
         )
         .map_err(|e| e.to_string())?;
     }
-    tx.execute(
-        "INSERT INTO skill_events
-            (skill_id, skill_name, event_type, source, task_id, metadata, created_at)
-         VALUES (?1, ?2, 'applied', 'evolution_commit', ?3, ?4, ?5)",
-        params![
-            action.skill_id,
-            name,
-            task,
-            json!({
-                "action_id": action.action_id,
-                "action_type": action.action_type,
-                "parents": action.parents,
-                "authoring_id": action.authoring_id,
-                "validation_id": action.validation_id,
-                "change_summary": summary,
-                "sha256": staged_sha,
-            })
-            .to_string(),
-            now
-        ],
-    )
-    .map_err(|e| e.to_string())?;
+    insert_applied_event(
+        &tx,
+        action,
+        &name,
+        &task,
+        json!({
+            "action_id": action.action_id,
+            "action_type": action.action_type,
+            "parents": action.parents,
+            "authoring_id": action.authoring_id,
+            "validation_id": action.validation_id,
+            "change_summary": summary,
+            "sha256": staged_sha,
+        }),
+        now,
+    )?;
     tx.commit().map_err(|e| e.to_string())?;
     Ok(generation)
 }
@@ -2255,13 +2310,7 @@ fn bump_lineage(
 ) -> Result<i64, String> {
     let conn = engine.connect().map_err(|e| e.to_string())?;
     let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
-    let task = meta
-        .get("source_task_ids")
-        .and_then(Value::as_array)
-        .and_then(|ids| ids.first())
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
+    let task = first_task_id(meta);
     let decision = meta
         .get("decision_id")
         .and_then(Value::as_str)
@@ -2309,27 +2358,21 @@ fn bump_lineage(
             |r| r.get(0),
         )
         .unwrap_or_else(|_| action.skill_id.clone());
-    tx.execute(
-        "INSERT INTO skill_events
-            (skill_id, skill_name, event_type, source, task_id, metadata, created_at)
-         VALUES (?1, ?2, 'applied', 'evolution_commit', ?3, ?4, ?5)",
-        params![
-            action.skill_id,
-            name,
-            task,
-            json!({
-                "action_id": action.action_id,
-                "decision_id": decision,
-                "authoring_id": action.authoring_id,
-                "validation_id": action.validation_id,
-                "change_summary": summary,
-                "sha256": staged_sha,
-            })
-            .to_string(),
-            now
-        ],
-    )
-    .map_err(|e| e.to_string())?;
+    insert_applied_event(
+        &tx,
+        action,
+        &name,
+        &task,
+        json!({
+            "action_id": action.action_id,
+            "decision_id": decision,
+            "authoring_id": action.authoring_id,
+            "validation_id": action.validation_id,
+            "change_summary": summary,
+            "sha256": staged_sha,
+        }),
+        now,
+    )?;
     tx.commit().map_err(|e| e.to_string())?;
     Ok(generation)
 }
