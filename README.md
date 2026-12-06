@@ -101,3 +101,5 @@ cargo test --quiet
 ## License & attribution
 
 MIT; see [LICENSE](LICENSE) and [NOTICE](NOTICE).
+
+Container deployment: see [operations](docs/OPERATIONS.md#container-deployment).

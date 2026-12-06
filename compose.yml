@@ -1,0 +1,51 @@
+services:
+  skillrouter:
+    image: rustspace:latest
+    build:
+      context: .
+    container_name: skillrouter
+    init: true
+    restart: unless-stopped
+    mem_limit: 256m
+    mem_reservation: 64m
+    pids_limit: 128
+    security_opt: ["no-new-privileges:true"]
+    user: "65534:65534"
+    labels:
+      stack.owner: user
+      com.example.stack.updater: "false"
+    ports:
+      - "127.0.0.1:8081:8081"
+      - "127.0.0.1:7788:7788"
+    volumes:
+      - skillrouter-data:/data
+      - /home/user/.agents/skills:/home/user/.agents/skills:ro
+      - /data/skills-cache:/home/user/.config/opencode/skills:ro
+      - /home/user/.claude/skills:/home/user/.claude/skills:ro
+      - /home/user/.local/optional-skills:/home/user/.local/optional-skills:ro
+      - /data/skills-config:/data/skills-config:ro
+    # compose must supply this host-local file; never commit credentials.
+    env_file: .env
+    environment:
+      SKILLROUTER_DIRS: /home/user/.agents/skills,/home/user/.config/opencode/skills,/home/user/.claude/skills,/home/user/.local/optional-skills,/data/skills-config
+      SKILLROUTER_DB: /data/index.db
+      SKILLROUTER_LEGACY_STORE: /data/skillrouter.db
+      SKILLROUTER_EVOLUTION_EVIDENCE_DB_PATH: /data/evidence.db
+      SKILLROUTER_MCP_ADDR: 0.0.0.0:8081
+      SKILLROUTER_DASHBOARD_ADDR: 0.0.0.0:7788
+      SKILLROUTER_LLM_URL: http://host.docker.internal:PORT/v1
+      EMBEDDING_BASE_URL: http://host.docker.internal:PORT/v1
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/7788; printf 'GET /api/v1/health HTTP/1.0\\r\\nHost: localhost\\r\\n\\r\\n' >&3; read -r line <&3; [[ $$line == *' 200 '* ]]"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+volumes:
+  skillrouter-data:

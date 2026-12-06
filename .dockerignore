@@ -1,0 +1,16 @@
+target
+.git
+.env
+fixtures
+!fixtures/
+fixtures/*
+!fixtures/tools-schema.json
+docs
+tests
+reports
+*.db
+*.db-*
+*.log
+.vscode
+.idea
+README.md
