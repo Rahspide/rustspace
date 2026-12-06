@@ -1997,18 +1997,19 @@ fn job_value_by_id(conn: &Connection, job_id: &str) -> Result<Option<Value>, Api
     }
 }
 
-async fn evolution_jobs(
-    State(state): State<Arc<AppState>>,
-    Query(query): Query<HashMap<String, String>>,
+/// Run `query` against the evidence store read-only inside a blocking task
+/// (empty item list when the store file is absent) and wrap the result in the
+/// `{items, count}` shape the legacy dashboard expects.
+async fn evidence_list(
+    state: &AppState,
+    query: impl FnOnce(&Connection) -> Result<Vec<Value>, ApiError> + Send + 'static,
 ) -> Result<Json<Value>, ApiError> {
     state.legacy_path()?;
     let evidence = state.evidence.clone();
-    let status = none_if_all(&str_arg(&query, "status", ""));
-    let limit = limit_arg(&query, "limit", 100);
     let body = blocking(move || {
         let items = if evidence.is_file() {
             let conn = open_ro(&evidence)?;
-            jobs_payload(&conn, status.as_deref(), limit)?
+            query(&conn)?
         } else {
             Vec::new()
         };
@@ -2019,53 +2020,75 @@ async fn evolution_jobs(
     Ok(Json(body))
 }
 
-async fn evolution_job(
-    State(state): State<Arc<AppState>>,
-    AxPath(job_id): AxPath<String>,
+/// The `{id}` detail shape: one optional payload from the evidence store inside
+/// a blocking task (absent store counts as absent payload), `404` with the
+/// given message otherwise.
+async fn evidence_one(
+    state: &AppState,
+    not_found: String,
+    query: impl FnOnce(&Connection) -> Result<Option<Value>, ApiError> + Send + 'static,
 ) -> Result<Json<Value>, ApiError> {
     state.legacy_path()?;
     let evidence = state.evidence.clone();
     let body = blocking(move || {
         let payload = if evidence.is_file() {
             let conn = open_ro(&evidence)?;
-            job_value_by_id(&conn, &job_id)?
+            query(&conn)?
         } else {
             None
         };
-        payload.ok_or_else(|| ApiError::not_found(format!("Unknown evolution job: {job_id}")))
+        payload.ok_or_else(|| ApiError::not_found(not_found))
     })
     .await?;
     Ok(Json(body))
+}
+
+async fn evolution_jobs(
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, ApiError> {
+    let status = none_if_all(&str_arg(&query, "status", ""));
+    let limit = limit_arg(&query, "limit", 100);
+    evidence_list(&state, move |conn| {
+        jobs_payload(conn, status.as_deref(), limit)
+    })
+    .await
+}
+
+async fn evolution_job(
+    State(state): State<Arc<AppState>>,
+    AxPath(job_id): AxPath<String>,
+) -> Result<Json<Value>, ApiError> {
+    evidence_one(
+        &state,
+        format!("Unknown evolution job: {job_id}"),
+        move |conn| job_value_by_id(conn, &job_id),
+    )
+    .await
 }
 
 async fn evolution_packet(
     State(state): State<Arc<AppState>>,
     AxPath(packet_id): AxPath<String>,
 ) -> Result<Json<Value>, ApiError> {
-    state.legacy_path()?;
-    let evidence = state.evidence.clone();
-    let body = blocking(move || {
-        let payload = if evidence.is_file() {
-            let conn = open_ro(&evidence)?;
-            if !table_exists(&conn, "evidence_packets")? {
-                None
-            } else {
-                query_maps(
-                    &conn,
-                    "SELECT packet_json FROM evidence_packets WHERE packet_id=?",
-                    &[&packet_id],
-                )?
-                .first()
-                .and_then(|row| serde_json::from_str::<Value>(&as_str(row, "packet_json")).ok())
-                .filter(|value| value.is_object())
+    evidence_one(
+        &state,
+        format!("Unknown evidence packet: {packet_id}"),
+        move |conn| {
+            if !table_exists(conn, "evidence_packets")? {
+                return Ok(None);
             }
-        } else {
-            None
-        };
-        payload.ok_or_else(|| ApiError::not_found(format!("Unknown evidence packet: {packet_id}")))
-    })
-    .await?;
-    Ok(Json(body))
+            Ok(query_maps(
+                conn,
+                "SELECT packet_json FROM evidence_packets WHERE packet_id=?",
+                &[&packet_id],
+            )?
+            .first()
+            .and_then(|row| serde_json::from_str::<Value>(&as_str(row, "packet_json")).ok())
+            .filter(|value| value.is_object()))
+        },
+    )
+    .await
 }
 
 fn decision_payload(conn: &Connection, decision_id: &str) -> Result<Option<Value>, ApiError> {
@@ -2212,21 +2235,12 @@ async fn evolution_decision(
     State(state): State<Arc<AppState>>,
     AxPath(decision_id): AxPath<String>,
 ) -> Result<Json<Value>, ApiError> {
-    state.legacy_path()?;
-    let evidence = state.evidence.clone();
-    let body = blocking(move || {
-        let payload = if evidence.is_file() {
-            let conn = open_ro(&evidence)?;
-            decision_payload(&conn, &decision_id)?
-        } else {
-            None
-        };
-        payload.ok_or_else(|| {
-            ApiError::not_found(format!("Unknown evolution decision: {decision_id}"))
-        })
-    })
-    .await?;
-    Ok(Json(body))
+    evidence_one(
+        &state,
+        format!("Unknown evolution decision: {decision_id}"),
+        move |conn| decision_payload(conn, &decision_id),
+    )
+    .await
 }
 
 fn candidate_value(row: &Map<String, Value>) -> Value {
@@ -2314,33 +2328,26 @@ async fn evolution_candidate(
     State(state): State<Arc<AppState>>,
     AxPath(candidate_id): AxPath<String>,
 ) -> Result<Json<Value>, ApiError> {
-    state.legacy_path()?;
-    let evidence = state.evidence.clone();
-    let body = blocking(move || {
-        let payload = if evidence.is_file() {
-            let conn = open_ro(&evidence)?;
-            if table_exists(&conn, "evolution_candidates")? {
-                query_maps(
-                    &conn,
+    evidence_one(
+        &state,
+        format!("Unknown evolution candidate: {candidate_id}"),
+        move |conn| {
+            if table_exists(conn, "evolution_candidates")? {
+                Ok(query_maps(
+                    conn,
                     &format!(
                         "SELECT {CANDIDATE_COLUMNS} FROM evolution_candidates WHERE candidate_id=?"
                     ),
                     &[&candidate_id],
                 )?
                 .first()
-                .map(candidate_value)
+                .map(candidate_value))
             } else {
-                None
+                Ok(None)
             }
-        } else {
-            None
-        };
-        payload.ok_or_else(|| {
-            ApiError::not_found(format!("Unknown evolution candidate: {candidate_id}"))
-        })
-    })
-    .await?;
-    Ok(Json(body))
+        },
+    )
+    .await
 }
 
 async fn reject_candidate(
@@ -2559,21 +2566,8 @@ async fn evolution_review_items(
     State(state): State<Arc<AppState>>,
     Query(query): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, ApiError> {
-    state.legacy_path()?;
-    let evidence = state.evidence.clone();
     let limit = limit_arg(&query, "limit", 100);
-    let body = blocking(move || {
-        let items = if evidence.is_file() {
-            let conn = open_ro(&evidence)?;
-            review_items(&conn, limit)?
-        } else {
-            Vec::new()
-        };
-        let count = items.len();
-        Ok(json!({"items": items, "count": count}))
-    })
-    .await?;
-    Ok(Json(body))
+    evidence_list(&state, move |conn| review_items(conn, limit)).await
 }
 
 fn latest_admission_for_job(conn: &Connection, job_id: &str) -> Result<Option<Value>, ApiError> {
@@ -2728,32 +2722,22 @@ async fn quality_signals(
     State(state): State<Arc<AppState>>,
     Query(query): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, ApiError> {
-    state.legacy_path()?;
-    let evidence = state.evidence.clone();
     let limit = limit_arg(&query, "limit", 100);
     let subject_type = none_if_all(&str_arg(&query, "subject_type", ""));
     let subject_id = none_if_all(&str_arg(&query, "subject_id", ""));
     let actionability = none_if_all(&str_arg(&query, "actionability", ""));
     let not_triggerable = bool_arg(&query, "not_triggerable", false);
-    let body = blocking(move || {
-        let items = if evidence.is_file() {
-            let conn = open_ro(&evidence)?;
-            quality_signal_items(
-                &conn,
-                &subject_type,
-                &subject_id,
-                &actionability,
-                not_triggerable,
-                limit,
-            )?
-        } else {
-            Vec::new()
-        };
-        let count = items.len();
-        Ok(json!({"items": items, "count": count}))
+    evidence_list(&state, move |conn| {
+        quality_signal_items(
+            conn,
+            &subject_type,
+            &subject_id,
+            &actionability,
+            not_triggerable,
+            limit,
+        )
     })
-    .await?;
-    Ok(Json(body))
+    .await
 }
 
 fn quality_signal_items(
@@ -2822,21 +2806,8 @@ async fn quality_signal_jobs_route(
     State(state): State<Arc<AppState>>,
     Query(query): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, ApiError> {
-    state.legacy_path()?;
-    let evidence = state.evidence.clone();
     let limit = limit_arg(&query, "limit", 100);
-    let body = blocking(move || {
-        let items = if evidence.is_file() {
-            let conn = open_ro(&evidence)?;
-            quality_signal_job_items(&conn, limit)?
-        } else {
-            Vec::new()
-        };
-        let count = items.len();
-        Ok(json!({"items": items, "count": count}))
-    })
-    .await?;
-    Ok(Json(body))
+    evidence_list(&state, move |conn| quality_signal_job_items(conn, limit)).await
 }
 
 fn quality_signal_job_items(conn: &Connection, limit: i64) -> Result<Vec<Value>, ApiError> {
@@ -3044,19 +3015,12 @@ async fn evolution_action(
     State(state): State<Arc<AppState>>,
     AxPath(action_id): AxPath<String>,
 ) -> Result<Json<Value>, ApiError> {
-    state.legacy_path()?;
-    let evidence = state.evidence.clone();
-    let body = blocking(move || {
-        let payload = if evidence.is_file() {
-            let conn = open_ro(&evidence)?;
-            action_payload(&conn, &action_id)?
-        } else {
-            None
-        };
-        payload.ok_or_else(|| ApiError::not_found(format!("Unknown evolution action: {action_id}")))
-    })
-    .await?;
-    Ok(Json(body))
+    evidence_one(
+        &state,
+        format!("Unknown evolution action: {action_id}"),
+        move |conn| action_payload(conn, &action_id),
+    )
+    .await
 }
 
 fn ref_value(conn: &Connection, ref_id: &str) -> Result<Option<Value>, ApiError> {
