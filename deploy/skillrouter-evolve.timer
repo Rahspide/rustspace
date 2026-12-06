@@ -1,0 +1,12 @@
+[Unit]
+Description=skillrouter: author evolution candidates into staging every 30 min
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=30min
+# No catch-up: a missed pass while the host slept is picked up by the next
+# tick anyway, and the drain is idempotent.
+Persistent=false
+
+[Install]
+WantedBy=timers.target

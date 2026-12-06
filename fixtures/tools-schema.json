@@ -1,0 +1,623 @@
+{
+  "captured_at": "2026-12-05T19:07:19+0300",
+  "tools": [
+    {
+      "name": "cloud_auth_flow",
+      "description": "Cloud authentication is unavailable.",
+      "inputSchema": {
+        "properties": {
+          "action": {
+            "title": "Action",
+            "type": "string"
+          },
+          "email": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Email"
+          },
+          "password": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Password"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Name"
+          },
+          "agent_name": {
+            "default": "skillrouter-local-agent",
+            "title": "Agent Name",
+            "type": "string"
+          },
+          "agent_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Agent Id"
+          },
+          "persist": {
+            "default": true,
+            "title": "Persist",
+            "type": "boolean"
+          },
+          "credentials_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Credentials Path"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "title": "cloud_auth_flowArguments",
+        "type": "object"
+      },
+      "outputSchema": {
+        "properties": {
+          "result": {
+            "title": "Result",
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "title": "cloud_auth_flowOutput",
+        "type": "object"
+      }
+    },
+    {
+      "name": "execute_task",
+      "description": "Execute a task using local skills and the configured model.",
+      "inputSchema": {
+        "properties": {
+          "task": {
+            "title": "Task",
+            "type": "string"
+          },
+          "workspace_dir": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Workspace Dir"
+          },
+          "max_iterations": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Max Iterations"
+          },
+          "skill_dirs": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Skill Dirs"
+          },
+          "search_scope": {
+            "default": "all",
+            "title": "Search Scope",
+            "type": "string"
+          }
+        },
+        "required": [
+          "task"
+        ],
+        "title": "execute_taskArguments",
+        "type": "object"
+      },
+      "outputSchema": {
+        "properties": {
+          "result": {
+            "title": "Result",
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "title": "execute_taskOutput",
+        "type": "object"
+      }
+    },
+    {
+      "name": "search_skills",
+      "description": "Search local indexed skills.",
+      "inputSchema": {
+        "properties": {
+          "query": {
+            "title": "Query",
+            "type": "string"
+          },
+          "limit": {
+            "default": 20,
+            "title": "Limit",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "query"
+        ],
+        "title": "search_skillsArguments",
+        "type": "object"
+      },
+      "outputSchema": {
+        "properties": {
+          "result": {
+            "title": "Result",
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "title": "search_skillsOutput",
+        "type": "object"
+      }
+    },
+    {
+      "name": "cloud_browse_skills",
+      "description": "Cloud browsing is unavailable.",
+      "inputSchema": {
+        "properties": {
+          "action": {
+            "title": "Action",
+            "type": "string"
+          },
+          "query": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Query"
+          },
+          "search_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Search Id"
+          },
+          "package_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Package Ids"
+          },
+          "package_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Package Id"
+          },
+          "cloud_skill_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Cloud Skill Id"
+          },
+          "target_dir": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Target Dir"
+          },
+          "local_category": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Local Category"
+          },
+          "local_category_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Local Category Path"
+          },
+          "limit": {
+            "default": 8,
+            "title": "Limit",
+            "type": "integer"
+          },
+          "audience": {
+            "default": "requester_visible",
+            "title": "Audience",
+            "type": "string"
+          },
+          "artifact_filter": {
+            "default": "downloadable_only",
+            "title": "Artifact Filter",
+            "type": "string"
+          },
+          "max_packages_per_pull": {
+            "default": 40,
+            "title": "Max Packages Per Pull",
+            "type": "integer"
+          },
+          "max_skills_per_pull": {
+            "default": 40,
+            "title": "Max Skills Per Pull",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "title": "cloud_browse_skillsArguments",
+        "type": "object"
+      },
+      "outputSchema": {
+        "properties": {
+          "result": {
+            "title": "Result",
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "title": "cloud_browse_skillsOutput",
+        "type": "object"
+      }
+    },
+    {
+      "name": "fix_skill",
+      "description": "Propose a fix to a skill.",
+      "inputSchema": {
+        "properties": {
+          "skill_dir": {
+            "title": "Skill Dir",
+            "type": "string"
+          },
+          "direction": {
+            "title": "Direction",
+            "type": "string"
+          }
+        },
+        "required": [
+          "skill_dir",
+          "direction"
+        ],
+        "title": "fix_skillArguments",
+        "type": "object"
+      },
+      "outputSchema": {
+        "properties": {
+          "result": {
+            "title": "Result",
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "title": "fix_skillOutput",
+        "type": "object"
+      }
+    },
+    {
+      "name": "upload_skill",
+      "description": "Cloud upload is unavailable.",
+      "inputSchema": {
+        "properties": {
+          "skill_dir": {
+            "title": "Skill Dir",
+            "type": "string"
+          },
+          "visibility": {
+            "default": "private",
+            "title": "Visibility",
+            "type": "string"
+          },
+          "cloud_package_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Cloud Package Path"
+          },
+          "cloud_package_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Cloud Package Id"
+          },
+          "cloud_parent_package_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Cloud Parent Package Id"
+          },
+          "cloud_new_package_segment": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Cloud New Package Segment"
+          },
+          "cloud_sub_domain_package_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Cloud Sub Domain Package Id"
+          },
+          "cloud_package_query": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Cloud Package Query"
+          },
+          "cloud_package_path_prefix": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Cloud Package Path Prefix"
+          },
+          "cloud_package_limit": {
+            "default": 12,
+            "title": "Cloud Package Limit",
+            "type": "integer"
+          },
+          "origin": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Origin"
+          },
+          "parent_local_skill_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Parent Local Skill Ids"
+          },
+          "owner_agent_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Owner Agent Id"
+          },
+          "submitted_skill_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Submitted Skill Id"
+          },
+          "content_diff": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Content Diff"
+          }
+        },
+        "required": [
+          "skill_dir"
+        ],
+        "title": "upload_skillArguments",
+        "type": "object"
+      },
+      "outputSchema": {
+        "properties": {
+          "result": {
+            "title": "Result",
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "title": "upload_skillOutput",
+        "type": "object"
+      }
+    },
+    {
+      "name": "report_task_result",
+      "description": "Record a task result.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "task_id": {
+            "type": "string",
+            "description": "The task_id returned by execute_task or fix_skill."
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "success",
+              "failed"
+            ],
+            "description": "Whether the task succeeded or failed."
+          },
+          "summary": {
+            "type": "string",
+            "description": "One or two sentences on what happened."
+          },
+          "details": {
+            "type": "string",
+            "description": "Optional extra context, appended to the summary."
+          }
+        },
+        "required": [
+          "task_id",
+          "status"
+        ]
+      }
+    }
+  ]
+}

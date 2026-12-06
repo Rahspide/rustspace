@@ -1,0 +1,10 @@
+git commit message review
+organize changes into commits
+SQL database migration
+rollback migration safety
+fill PDF form fields
+validate PDF output
+Python tests edge cases
+test error handling
+API error response
+input validation API

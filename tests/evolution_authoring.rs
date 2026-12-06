@@ -1,0 +1,1300 @@
+//! Authoring, validation, staging and apply against temp stores built from the
+//! live schema (`evidence.db`, `skillrouter.db`) and a temp skill root. A
+//! scripted `Chat` stands in for the model: these tests never call one.
+
+use rusqlite::Connection;
+use serde_json::{Value, json};
+use skillrouter::analysis::ANALYZER;
+use skillrouter::config::Config;
+use skillrouter::evolution_authoring::{self, Target, deterministic};
+use skillrouter::llm::Chat;
+use skillrouter::store::{EngineError, Store, sha256_hex};
+use std::path::PathBuf;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+const ENGINE: &str = "
+    CREATE TABLE skill_records (
+        skill_id TEXT PRIMARY KEY, name TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '', path TEXT NOT NULL DEFAULT '',
+        is_active INTEGER NOT NULL DEFAULT 1,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        trust_state TEXT NOT NULL DEFAULT 'trusted',
+        category TEXT NOT NULL DEFAULT 'workflow',
+        visibility TEXT NOT NULL DEFAULT 'private',
+        creator_id TEXT NOT NULL DEFAULT '',
+        lineage_origin TEXT NOT NULL DEFAULT 'imported',
+        lineage_revision_id TEXT NOT NULL DEFAULT '',
+        lineage_generation INTEGER NOT NULL DEFAULT 0,
+        lineage_parent_revision_ids_json TEXT NOT NULL DEFAULT '[]',
+        lineage_source_task_id TEXT,
+        lineage_change_summary TEXT NOT NULL DEFAULT '',
+        lineage_content_hash TEXT NOT NULL DEFAULT '',
+        lineage_evolution_action_id TEXT,
+        lineage_provenance_refs_json TEXT NOT NULL DEFAULT '[]',
+        lineage_revision_metadata_json TEXT NOT NULL DEFAULT '{}',
+        lineage_content_diff TEXT NOT NULL DEFAULT '',
+        lineage_content_snapshot TEXT NOT NULL DEFAULT '{}',
+        lineage_created_at TEXT NOT NULL DEFAULT '',
+        lineage_created_by TEXT NOT NULL DEFAULT '',
+        first_seen TEXT NOT NULL DEFAULT '',
+        last_updated TEXT NOT NULL
+    );
+    CREATE TABLE skill_lineage_parents (
+        skill_id TEXT NOT NULL, parent_skill_id TEXT NOT NULL,
+        PRIMARY KEY (skill_id, parent_skill_id)
+    );
+    CREATE TABLE skill_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        skill_id TEXT NOT NULL, skill_name TEXT NOT NULL DEFAULT '',
+        event_type TEXT NOT NULL, source TEXT NOT NULL DEFAULT '',
+        task_id TEXT NOT NULL DEFAULT '', query TEXT NOT NULL DEFAULT '',
+        metadata TEXT NOT NULL DEFAULT '{}', created_at TEXT NOT NULL
+    );
+    CREATE TABLE execution_analyses (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        task_id TEXT NOT NULL UNIQUE, timestamp TEXT NOT NULL,
+        task_completed INTEGER NOT NULL DEFAULT 0,
+        execution_note TEXT NOT NULL DEFAULT '',
+        tool_issues TEXT NOT NULL DEFAULT '[]',
+        skill_phase_failed_skill_ids TEXT NOT NULL DEFAULT '[]',
+        candidate_for_evolution INTEGER NOT NULL DEFAULT 0,
+        evolution_suggestions TEXT NOT NULL DEFAULT '[]',
+        analyzed_by TEXT NOT NULL DEFAULT '', analyzed_at TEXT NOT NULL
+    );
+";
+
+const EVIDENCE: &str = "
+    CREATE TABLE trigger_jobs (
+        job_id TEXT PRIMARY KEY, trigger_type TEXT NOT NULL, reason TEXT NOT NULL,
+        reason_tags_json TEXT NOT NULL DEFAULT '[]', status TEXT NOT NULL,
+        scope_json TEXT NOT NULL, manifest_watermark INTEGER NOT NULL,
+        evidence_profile TEXT NOT NULL, subprofile TEXT NOT NULL,
+        profile_fallback INTEGER NOT NULL DEFAULT 0,
+        idempotency_key TEXT NOT NULL UNIQUE, attempts INTEGER NOT NULL DEFAULT 0,
+        locked_at TEXT, locked_by TEXT, created_at TEXT NOT NULL,
+        scheduled_at TEXT NOT NULL, completed_at TEXT, error TEXT, result_ref TEXT
+    );
+    CREATE TABLE trigger_checkpoints (
+        checkpoint_name TEXT PRIMARY KEY, checkpoint_value TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    );
+    CREATE TABLE resource_refs (
+        ref_id TEXT PRIMARY KEY, ref_type TEXT NOT NULL, uri TEXT,
+        session_id TEXT, task_id TEXT, parent_task_id TEXT, turn_id TEXT,
+        agent_id TEXT, producer TEXT NOT NULL, created_at TEXT NOT NULL,
+        reliability TEXT NOT NULL, role TEXT NOT NULL, content_hash TEXT,
+        preview TEXT NOT NULL DEFAULT '', metadata_json TEXT NOT NULL DEFAULT '{}',
+        contains_secret INTEGER NOT NULL DEFAULT 0,
+        first_event_id TEXT NOT NULL, last_event_id TEXT NOT NULL,
+        first_seen_watermark INTEGER NOT NULL, last_seen_watermark INTEGER NOT NULL
+    );
+    CREATE TABLE evidence_packets (
+        packet_id TEXT PRIMARY KEY, trigger_job_id TEXT NOT NULL,
+        packet_type TEXT NOT NULL, profile_name TEXT NOT NULL, subprofile TEXT NOT NULL,
+        manifest_watermark INTEGER NOT NULL, build_status TEXT NOT NULL,
+        redaction_status TEXT NOT NULL, missing_ref_types_json TEXT NOT NULL DEFAULT '[]',
+        packet_json TEXT NOT NULL, packet_ref_id TEXT NOT NULL,
+        created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+    );
+    CREATE TABLE decision_rationales (
+        decision_id TEXT PRIMARY KEY, trigger_job_id TEXT NOT NULL,
+        packet_id TEXT NOT NULL, proposed_action TEXT NOT NULL,
+        candidate_policy TEXT NOT NULL,
+        target_skill_ids_json TEXT NOT NULL DEFAULT '[]',
+        reason_summary TEXT NOT NULL DEFAULT '',
+        reason_tags_json TEXT NOT NULL DEFAULT '[]',
+        confidence REAL NOT NULL DEFAULT 0.0, risks_json TEXT NOT NULL DEFAULT '[]',
+        source_analysis_id TEXT, noop_reason TEXT,
+        analyzed_by TEXT NOT NULL DEFAULT '',
+        proposal_contract_json TEXT NOT NULL DEFAULT '{}',
+        created_at TEXT NOT NULL
+    );
+    CREATE TABLE admission_results (
+        admission_id TEXT PRIMARY KEY, decision_id TEXT NOT NULL,
+        packet_id TEXT NOT NULL, outcome TEXT NOT NULL,
+        hard_failures_json TEXT NOT NULL DEFAULT '[]',
+        warnings_json TEXT NOT NULL DEFAULT '[]',
+        required_refs_checked_json TEXT NOT NULL DEFAULT '[]',
+        source_validation_passed INTEGER NOT NULL DEFAULT 0,
+        reviewed_by TEXT NOT NULL DEFAULT 'rule', created_at TEXT NOT NULL
+    );
+    CREATE TABLE evolution_candidates (
+        candidate_id TEXT PRIMARY KEY, proposed_action TEXT NOT NULL,
+        status TEXT NOT NULL, admission_id TEXT NOT NULL,
+        source_task_ids_json TEXT NOT NULL DEFAULT '[]',
+        target_skill_ids_json TEXT NOT NULL DEFAULT '[]',
+        decision_id TEXT NOT NULL,
+        decision_snapshot_json TEXT NOT NULL DEFAULT '{}',
+        evidence_refs_json TEXT NOT NULL DEFAULT '[]',
+        similar_skill_ids_json TEXT NOT NULL DEFAULT '[]',
+        recurrence TEXT NOT NULL DEFAULT 'single',
+        recurrence_count INTEGER NOT NULL DEFAULT 1,
+        merge_key TEXT NOT NULL, created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL, promoted_action_id TEXT,
+        rejection_reason TEXT, last_recheck_result_json TEXT,
+        blocked_reason TEXT, needed_evidence_json TEXT NOT NULL DEFAULT '[]'
+    );
+    CREATE TABLE evolution_actions (
+        action_id TEXT PRIMARY KEY, decision_id TEXT NOT NULL,
+        trigger_job_id TEXT NOT NULL, authoring_id TEXT NOT NULL,
+        validation_id TEXT NOT NULL, action_type TEXT NOT NULL,
+        commit_status TEXT NOT NULL, skill_id TEXT,
+        parent_skill_ids_json TEXT NOT NULL DEFAULT '[]',
+        changed_files_json TEXT NOT NULL DEFAULT '[]',
+        evidence_refs_json TEXT NOT NULL DEFAULT '[]',
+        staging_dir TEXT NOT NULL, active_target_dir TEXT NOT NULL,
+        backup_dir TEXT, failure_reason TEXT, created_at TEXT NOT NULL,
+        committed_at TEXT
+    );
+    CREATE TABLE validation_results (
+        validation_id TEXT PRIMARY KEY, authoring_id TEXT NOT NULL,
+        decision_id TEXT NOT NULL, packet_id TEXT NOT NULL, outcome TEXT NOT NULL,
+        deterministic_failures_json TEXT NOT NULL DEFAULT '[]',
+        semantic_warnings_json TEXT NOT NULL DEFAULT '[]',
+        changed_files_json TEXT NOT NULL DEFAULT '[]',
+        provenance_refs_json TEXT NOT NULL DEFAULT '[]',
+        checked_at TEXT NOT NULL, checked_by TEXT NOT NULL
+    );
+    CREATE TABLE behavior_eval_results (
+        eval_id TEXT PRIMARY KEY, authoring_id TEXT NOT NULL,
+        validation_id TEXT NOT NULL, decision_id TEXT NOT NULL,
+        packet_id TEXT NOT NULL, action_type TEXT NOT NULL,
+        outcome TEXT NOT NULL, failures_json TEXT NOT NULL DEFAULT '[]',
+        warnings_json TEXT NOT NULL DEFAULT '[]',
+        contract_eval_json TEXT NOT NULL DEFAULT '{}',
+        routing_eval_json TEXT NOT NULL DEFAULT '{}',
+        trace_eval_json TEXT NOT NULL DEFAULT '{}',
+        replay_eval_json TEXT NOT NULL DEFAULT '{}',
+        contract_snapshot_json TEXT NOT NULL DEFAULT '{}',
+        checked_at TEXT NOT NULL, checked_by TEXT NOT NULL
+    );
+";
+
+const BASE: &str = "---\nname: alpha\ndescription: alpha skill\nallowed-tools:\n  - bash\n---\n\n# alpha\n\n1. Run the thing with `--force`.\n";
+
+fn staged_edit(extra: &str) -> String {
+    format!(
+        "---\nname: alpha\ndescription: alpha skill\nallowed-tools:\n  - bash\n---\n\n# alpha\n\n1. Run the thing without `--force`.\n{extra}\n\n*** Begin Evolution Finalization\n{{
+  \"status\": \"complete\",
+  \"change_summary\": \"stop passing --force\",
+  \"intent_spec\": {{\"capability\": \"alpha\", \"success_criteria\": [\"runs\"]}},
+  \"eval_plan\": {{\"positive_trigger_queries\": [\"run alpha\"],
+                  \"negative_trigger_queries\": [\"run beta\"]}},
+  \"runtime_overlay\": null
+}}\n*** End Evolution Finalization\n"
+    )
+}
+
+/// A `Chat` that answers from a script and counts its calls.
+struct Scripted {
+    replies: Mutex<Vec<Result<String, EngineError>>>,
+    calls: AtomicUsize,
+}
+
+impl Scripted {
+    fn new(replies: Vec<String>) -> Self {
+        Self::with(replies.into_iter().map(Ok).collect())
+    }
+
+    fn with(replies: Vec<Result<String, EngineError>>) -> Self {
+        Self {
+            replies: Mutex::new(replies),
+            calls: AtomicUsize::new(0),
+        }
+    }
+}
+
+impl Chat for Scripted {
+    fn complete(&self, _system: &str, _user: &str) -> Result<String, EngineError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        let content = self.replies.lock().unwrap().remove(0)?;
+        Ok(json!({"choices": [{"message": {"content": content}}]}).to_string())
+    }
+}
+
+struct Fixture {
+    dir: PathBuf,
+    cfg: Config,
+    engine: Store,
+    evidence: Store,
+    skill_file: PathBuf,
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn fixture(name: &str) -> Fixture {
+    let dir = std::env::temp_dir().join(format!("ss-authoring-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let skills = dir.join("skills");
+    std::fs::create_dir_all(skills.join("alpha")).unwrap();
+    let skill_file = skills.join("alpha/SKILL.md");
+    std::fs::write(&skill_file, BASE).unwrap();
+    std::fs::write(skills.join("alpha/reference.md"), "parent reference\n").unwrap();
+    std::fs::create_dir_all(dir.join("evolution")).unwrap();
+
+    let engine_db = dir.join("skillrouter.db");
+    let conn = Connection::open(&engine_db).unwrap();
+    conn.execute_batch(ENGINE).unwrap();
+    conn.execute(
+        "INSERT INTO skill_records (skill_id, name, description, path, last_updated)
+         VALUES ('alpha__imp_1', 'alpha', 'alpha skill', ?1, '2026-12-06T00:00:00')",
+        [skill_file.to_str().unwrap()],
+    )
+    .unwrap();
+
+    let evidence_db = dir.join("evidence.db");
+    Connection::open(&evidence_db)
+        .unwrap()
+        .execute_batch(EVIDENCE)
+        .unwrap();
+
+    let cfg = Config {
+        skill_dirs: vec![skills.clone()],
+        index_db: dir.join("index.db"),
+        embed_url: "http://127.0.0.1:1/v1".into(),
+        embed_model: "none".into(),
+        embed_key: String::new(),
+        mcp_addr: "127.0.0.1:0".into(),
+        dashboard_addr: "127.0.0.1:0".into(),
+        dashboard_dist: None,
+        legacy_store: Some(engine_db.clone()),
+        evidence_db: evidence_db.clone(),
+        evolution_root: dir.join("evolution"),
+        llm_url: "http://127.0.0.1:1/v1".into(),
+        llm_model: "scripted".into(),
+        llm_key: String::new(),
+    };
+
+    Fixture {
+        dir,
+        cfg,
+        engine: Store::new(Some(engine_db)),
+        evidence: Store::new(Some(evidence_db)),
+        skill_file,
+    }
+}
+
+/// The candidate the intake leaves behind: pending, awaiting authoring, with
+/// its admission row and the frozen packet the prompt reads.
+fn candidate(fixture: &Fixture, action: &str) {
+    candidate_with(fixture, action, &json!({}), false, &["alpha__imp_1"]);
+}
+
+fn candidate_with(
+    fixture: &Fixture,
+    action: &str,
+    contract: &Value,
+    source_validated: bool,
+    targets: &[&str],
+) {
+    let packet = json!({
+        "packet_type": "analysis",
+        "analysis": {
+            "task_id": "task_1",
+            "task_completed": action == "CAPTURED",
+            "execution_note": "the skill said --force and the tool rejected it",
+            "tool_issues": ["shell:bash bad flag --force"],
+            "phase_failed_skill_ids": ["alpha__imp_1"],
+        },
+        "refs": ["analysis:task_1", "skill_file:alpha__imp_1:abc"],
+    });
+    let conn = fixture.evidence.connect().unwrap();
+    conn.execute(
+        "INSERT INTO evidence_packets
+            (packet_id, trigger_job_id, packet_type, profile_name, subprofile,
+             manifest_watermark, build_status, redaction_status, packet_json,
+             packet_ref_id, created_at, updated_at)
+         VALUES ('pkt_1', 'trg_1', 'analysis', 'analysis_current_task', 'task_finished',
+                 0, 'built', 'none', ?1, 'packet:pkt_1', '2026-12-06T00:00:00',
+                 '2026-12-06T00:00:00')",
+        [packet.to_string()],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO admission_results
+            (admission_id, decision_id, packet_id, outcome, source_validation_passed,
+             reviewed_by, created_at)
+         VALUES ('adm_1', 'dec_1', 'pkt_1', 'direct', ?1, 'rule', '2026-12-06T00:00:00')",
+        [i64::from(source_validated)],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO decision_rationales
+            (decision_id, trigger_job_id, packet_id, proposed_action, candidate_policy,
+             target_skill_ids_json, reason_summary, proposal_contract_json, created_at)
+         VALUES ('dec_1', 'trg_1', 'pkt_1', ?1, 'direct', ?2,
+                 'stop passing --force', ?3, '2026-12-06T00:00:00')",
+        rusqlite::params![action, json!(targets).to_string(), contract.to_string()],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO evolution_candidates
+            (candidate_id, proposed_action, status, admission_id, source_task_ids_json,
+             target_skill_ids_json, decision_id, decision_snapshot_json, merge_key,
+             created_at, updated_at, blocked_reason)
+         VALUES ('cand_1', ?1, 'pending', 'adm_1', '[\"task_1\"]', ?2,
+                 'dec_1', '{\"reason_summary\":\"stop passing --force\"}', 'mk',
+                 '2026-12-06T00:00:00', '2026-12-06T00:00:00', 'awaiting_authoring')",
+        rusqlite::params![action, json!(targets).to_string()],
+    )
+    .unwrap();
+}
+
+fn row(fixture: &Fixture, sql: &str) -> String {
+    fixture
+        .evidence
+        .connect()
+        .unwrap()
+        .query_row(sql, [], |r| r.get::<_, String>(0))
+        .unwrap()
+}
+
+fn staged_dir(fixture: &Fixture) -> PathBuf {
+    PathBuf::from(row(
+        fixture,
+        "SELECT staging_dir FROM evolution_actions WHERE commit_status = 'staged'",
+    ))
+}
+
+#[test]
+fn a_staged_fix_applies_with_a_backup_and_a_lineage_bump() {
+    let fixture = fixture("apply");
+    candidate(&fixture, "FIX");
+    let chat = Scripted::new(vec![staged_edit("2. Never pass --force.")]);
+    let report =
+        evolution_authoring::drain(&fixture.cfg, &chat, &fixture.engine, &fixture.evidence, 10);
+    assert_eq!((report.authored, report.staged, report.rejected), (1, 1, 0));
+
+    let dir = staged_dir(&fixture);
+    assert!(dir.starts_with(fixture.dir.join("evolution/staging")));
+    let staged = std::fs::read_to_string(dir.join("SKILL.md")).unwrap();
+    assert!(staged.contains("without `--force`"), "{staged}");
+    let meta: Value =
+        serde_json::from_str(&std::fs::read_to_string(dir.join("meta.json")).unwrap()).unwrap();
+    assert_eq!(meta["base_sha256"], sha256_hex(BASE));
+    assert_eq!(meta["staged_sha256"], sha256_hex(&staged));
+    assert_eq!(
+        row(&fixture, "SELECT outcome FROM validation_results"),
+        "approve"
+    );
+    assert_eq!(
+        row(&fixture, "SELECT outcome FROM behavior_eval_results"),
+        "skipped: disabled"
+    );
+    assert_eq!(chat.calls.load(Ordering::SeqCst), 1, "one model call");
+    assert_eq!(std::fs::read_to_string(&fixture.skill_file).unwrap(), BASE);
+
+    let action_id = row(&fixture, "SELECT action_id FROM evolution_actions");
+    let applied =
+        evolution_authoring::apply(&fixture.cfg, &fixture.engine, &fixture.evidence, &action_id)
+            .expect("apply");
+
+    assert_eq!(
+        std::fs::read_to_string(&fixture.skill_file).unwrap(),
+        staged,
+        "active file is the staged file"
+    );
+    let backup = applied.backup.clone().expect("FIX keeps a backup");
+    assert!(backup.is_file(), "backup beside the active file");
+    assert_eq!(std::fs::read_to_string(&backup).unwrap(), BASE);
+    assert_eq!(applied.sha256, sha256_hex(&staged));
+    assert_eq!(applied.generation, 1);
+
+    assert_eq!(
+        row(&fixture, "SELECT commit_status FROM evolution_actions"),
+        "committed"
+    );
+    let (generation, hash, summary) = fixture
+        .engine
+        .connect()
+        .unwrap()
+        .query_row(
+            "SELECT lineage_generation, lineage_content_hash, lineage_change_summary
+               FROM skill_records WHERE skill_id = 'alpha__imp_1'",
+            [],
+            |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            },
+        )
+        .unwrap();
+    assert_eq!(generation, 1);
+    assert_eq!(hash, sha256_hex(&staged));
+    assert_eq!(summary, "stop passing --force");
+    let event: String = fixture
+        .engine
+        .connect()
+        .unwrap()
+        .query_row(
+            "SELECT event_type FROM skill_events WHERE source = 'evolution_commit'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(event, "applied");
+    assert_eq!(
+        row(&fixture, "SELECT status FROM evolution_candidates"),
+        "promoted"
+    );
+}
+
+#[test]
+fn a_container_era_legacy_path_does_not_block_authoring() {
+    let fixture = fixture("legacy-path");
+    candidate(&fixture, "FIX");
+    // The legacy store remembers the container mount, not this host's tree.
+    fixture
+        .engine
+        .connect()
+        .unwrap()
+        .execute(
+            "UPDATE skill_records SET path = '/legacy/skills/alpha/SKILL.md'
+              WHERE skill_id = 'alpha__imp_1'",
+            [],
+        )
+        .unwrap();
+    // The sweep's index has the file that is actually on disk, under the bare
+    // directory id; the legacy store's id carries the lineage suffix.
+    let index = skillrouter::index::open(&fixture.cfg.index_db).unwrap();
+    index
+        .execute(
+            "INSERT INTO docs (skill_id, name, description, path, content_hash, body)
+             VALUES ('alpha', 'alpha', 'alpha skill', ?1, 'seed', '')",
+            [fixture.skill_file.to_str().unwrap()],
+        )
+        .unwrap();
+    drop(index);
+
+    let chat = Scripted::new(vec![staged_edit("2. Never pass --force.")]);
+    let report =
+        evolution_authoring::drain(&fixture.cfg, &chat, &fixture.engine, &fixture.evidence, 10);
+    assert_eq!((report.authored, report.staged, report.failed), (1, 1, 0));
+    let staged = std::fs::read_to_string(staged_dir(&fixture).join("SKILL.md")).unwrap();
+    assert!(staged.contains("without `--force`"), "{staged}");
+    assert_eq!(std::fs::read_to_string(&fixture.skill_file).unwrap(), BASE);
+}
+
+#[test]
+fn apply_refuses_when_the_active_file_changed_after_staging() {
+    let fixture = fixture("stale");
+    candidate(&fixture, "FIX");
+    let chat = Scripted::new(vec![staged_edit("2. Never pass --force.")]);
+    evolution_authoring::drain(&fixture.cfg, &chat, &fixture.engine, &fixture.evidence, 10);
+
+    let edited = format!("{BASE}\n3. Someone edited this meanwhile.\n");
+    std::fs::write(&fixture.skill_file, &edited).unwrap();
+    let action_id = row(&fixture, "SELECT action_id FROM evolution_actions");
+    let error =
+        evolution_authoring::apply(&fixture.cfg, &fixture.engine, &fixture.evidence, &action_id)
+            .expect_err("stale base must be refused");
+    assert!(error.contains("refused: base sha256"), "{error}");
+    assert_eq!(
+        std::fs::read_to_string(&fixture.skill_file).unwrap(),
+        edited
+    );
+    assert_eq!(
+        row(&fixture, "SELECT commit_status FROM evolution_actions"),
+        "staged",
+        "a refusal changes nothing"
+    );
+}
+
+#[test]
+fn deterministic_names_every_group_it_checks() {
+    let target = Target {
+        skill_id: "alpha__imp_1".into(),
+        name: "alpha".into(),
+        file: PathBuf::from("/tmp/alpha/SKILL.md"),
+        base: BASE.into(),
+        base_sha256: sha256_hex(BASE),
+    };
+    let intent = json!({"capability": "alpha"});
+    let eval = json!({"replay_tasks": []});
+
+    let fenced = format!("```markdown\n{}\n```", BASE);
+    let verdict = deterministic(&target, &fenced, &intent, &eval);
+    assert!(verdict.failures.contains(&"whole_file_fence".to_string()));
+    assert!(
+        verdict
+            .failures
+            .contains(&"frontmatter_missing".to_string())
+    );
+
+    let renamed = staged_edit("").replace("name: alpha", "name: beta");
+    let verdict = deterministic(&target, &renamed, &intent, &eval);
+    assert!(
+        verdict
+            .failures
+            .iter()
+            .any(|f| f.starts_with("skill_name_changed")),
+        "{:?}",
+        verdict.failures
+    );
+
+    let dropped = staged_edit("").replace("allowed-tools:\n  - bash\n", "");
+    let verdict = deterministic(&target, &dropped, &intent, &eval);
+    assert!(
+        verdict
+            .failures
+            .contains(&"frontmatter_key_dropped:allowed-tools".to_string()),
+        "{:?}",
+        verdict.failures
+    );
+
+    let shrunk = "---\nname: alpha\ndescription: a\n---\nx\n";
+    let verdict = deterministic(&target, shrunk, &json!({}), &eval);
+    assert!(verdict.failures.contains(&"content_shrank".to_string()));
+    assert!(
+        verdict
+            .failures
+            .contains(&"missing_intent_spec".to_string())
+    );
+
+    let leaked = staged_edit("2. key -----BEGIN RSA PRIVATE KEY-----");
+    let verdict = deterministic(&target, &leaked, &intent, &eval);
+    assert!(
+        verdict
+            .failures
+            .contains(&"secret_in_proposed_content".to_string())
+    );
+
+    let good = staged_edit("2. Never pass --force.");
+    let good = good
+        .split("*** Begin Evolution Finalization")
+        .next()
+        .unwrap();
+    let verdict = deterministic(&target, good, &intent, &eval);
+    assert!(verdict.failures.is_empty(), "{:?}", verdict.failures);
+}
+
+#[test]
+fn a_reply_that_never_finalizes_is_retried_once_then_leaves_the_candidate_pending() {
+    let fixture = fixture("no-finalization");
+    candidate(&fixture, "FIX");
+    let chat = Scripted::new(vec!["just prose, no block".into(), "still prose".into()]);
+    let report =
+        evolution_authoring::drain(&fixture.cfg, &chat, &fixture.engine, &fixture.evidence, 10);
+    assert_eq!((report.staged, report.failed), (0, 1));
+    assert_eq!(chat.calls.load(Ordering::SeqCst), 2, "one recovery attempt");
+    assert!(!fixture.dir.join("evolution/staging").exists());
+    assert_eq!(
+        row(&fixture, "SELECT blocked_reason FROM evolution_candidates"),
+        "authoring_failed"
+    );
+}
+
+#[test]
+fn a_declined_authoring_writes_no_action_row() {
+    let fixture = fixture("declined");
+    candidate(&fixture, "FIX");
+    let reply = "*** Begin Evolution Finalization\n\
+                 {\"status\": \"failed\", \"reason\": \"the failure is in the tool\"}\n\
+                 *** End Evolution Finalization\n";
+    let chat = Scripted::new(vec![reply.into(), reply.into()]);
+    let report =
+        evolution_authoring::drain(&fixture.cfg, &chat, &fixture.engine, &fixture.evidence, 10);
+    assert_eq!(report.failed, 1);
+    let actions: i64 = fixture
+        .evidence
+        .connect()
+        .unwrap()
+        .query_row("SELECT count(*) FROM evolution_actions", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(actions, 0);
+}
+
+#[test]
+fn new_skill_id_matches_the_spec_format_and_is_unique() {
+    let id = evolution_authoring::new_skill_id("alpha-variant", 3, "seed");
+    let (name, rest) = id.split_once("__v").expect("__v marker");
+    assert_eq!(name, "alpha-variant");
+    let (generation, uuid) = rest.split_once('_').expect("generation_uuid");
+    assert_eq!(generation, "3");
+    assert_eq!(uuid.len(), 8, "{id}");
+    assert!(uuid.chars().all(|c| c.is_ascii_hexdigit()), "{id}");
+    assert_ne!(
+        id,
+        evolution_authoring::new_skill_id("alpha-variant", 3, "seed")
+    );
+}
+
+/// The DERIVED reply: a new name, a new body, the finalization contract the
+/// deterministic gate asks for.
+fn derived_edit(name: &str) -> String {
+    format!(
+        "---\nname: {name}\ndescription: the alpha variant without --force\n\
+         allowed-tools:\n  - bash\n---\n\n# {name}\n\n1. Run the tool.\n\
+         2. Never pass `--force`; read the exit code instead.\n\n\
+         *** Begin Evolution Finalization\n\
+         {{\"status\": \"complete\", \"change_summary\": \"derive a variant without --force\", \
+         \"intent_spec\": {{\"capability\": \"run the tool safely\", \
+         \"parent_difference\": \"omits --force and checks the exit code\", \
+         \"success_criteria\": [\"the tool exits 0\"]}}, \
+         \"eval_plan\": {{\"positive_trigger_queries\": [\"run the tool safely\"], \
+         \"negative_trigger_queries\": [\"force a rebuild\"], \
+         \"replay_tasks\": [], \"judge_policy\": \"manual\", \
+         \"success_criteria\": [\"no --force in the command\"]}}, \
+         \"runtime_overlay\": null}}\n\
+         *** End Evolution Finalization\n"
+    )
+}
+
+fn capture_contract() -> Value {
+    json!({
+        "capability": "look up a place name and verify the coordinates",
+        "preconditions": ["the geocoding API is reachable"],
+        "procedure_refs": ["tool_event:1"],
+        "validation_refs": ["tool_event:2"],
+        "validation_summary": "a read-back lookup returned the requested place",
+        "limitations": ["no evidence for other providers or offline use"],
+    })
+}
+
+fn captured_edit(name: &str) -> String {
+    format!(
+        "---\nname: {name}\ndescription: resolve a place name and verify the coordinates\n---\n\n\
+         # {name}\n\n1. Query the geocoding API for the place name at most once.\n\
+         2. Read the coordinates back with a second lookup and compare.\n\
+         3. Report the coordinates only when both lookups agree.\n\n\
+         Limits: one provider, online only.\n\n\
+         *** Begin Evolution Finalization\n\
+         {{\"status\": \"complete\", \"change_summary\": \"capture the validated lookup\", \
+         \"intent_spec\": {{\"capability\": \"resolve a place name with one provider\", \
+         \"observed_pattern\": \"one lookup plus one read-back agreed\", \
+         \"generalization_boundary\": \"one provider, online only\", \
+         \"success_criteria\": [\"the read-back matches\"]}}, \
+         \"eval_plan\": {{\"positive_trigger_queries\": [\"resolve a place name\"], \
+         \"negative_trigger_queries\": [\"batch geocode a country\"], \
+         \"replay_tasks\": [], \"judge_policy\": \"manual\", \
+         \"success_criteria\": [\"coordinates resolve\"]}}, \
+         \"runtime_overlay\": null}}\n\
+         *** End Evolution Finalization\n"
+    )
+}
+
+fn review(outcome: &str) -> String {
+    json!({"outcome": outcome, "reasons": ["the body claims more than the evidence"]}).to_string()
+}
+
+#[test]
+fn derivation_stages_the_parent_files_then_creates_a_new_directory() {
+    let fixture = fixture("derived-apply");
+    candidate(&fixture, "DERIVED");
+    let chat = Scripted::new(vec![derived_edit("alpha-variant")]);
+    let report =
+        evolution_authoring::drain(&fixture.cfg, &chat, &fixture.engine, &fixture.evidence, 10);
+    assert_eq!((report.staged, report.rejected), (1, 0));
+    assert_eq!(chat.calls.load(Ordering::SeqCst), 1);
+
+    let dir = staged_dir(&fixture);
+    let meta: Value =
+        serde_json::from_str(&std::fs::read_to_string(dir.join("meta.json")).unwrap()).unwrap();
+    assert_eq!(meta["action_type"], "DERIVED");
+    assert_eq!(meta["create"], true);
+    assert_eq!(meta["parent_skill_id"], "alpha__imp_1");
+    assert_eq!(meta["generation"], 1);
+    let skill_id = meta["skill_id"].as_str().unwrap();
+    assert!(skill_id.starts_with("alpha-variant__v1_"), "{skill_id}");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("files/reference.md")).unwrap(),
+        "parent reference\n",
+        "the parent's auxiliary files are staged"
+    );
+    assert_eq!(std::fs::read_to_string(&fixture.skill_file).unwrap(), BASE);
+
+    let action_id = row(&fixture, "SELECT action_id FROM evolution_actions");
+    let applied =
+        evolution_authoring::apply(&fixture.cfg, &fixture.engine, &fixture.evidence, &action_id)
+            .expect("apply");
+    assert!(applied.backup.is_none(), "a create has no backup");
+    let created = PathBuf::from(&applied.active_path);
+    assert_eq!(created.parent().unwrap().file_name().unwrap(), skill_id);
+    let body = std::fs::read_to_string(&created).unwrap();
+    assert!(body.contains("alpha-variant"), "{body}");
+    assert!(
+        created.parent().unwrap().join("reference.md").is_file(),
+        "parent files land in the new skill"
+    );
+    assert!(
+        created.parent().unwrap().join(".skill_id").is_file(),
+        "id sidecar"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&fixture.skill_file).unwrap(),
+        BASE,
+        "the parent is untouched"
+    );
+
+    let (origin, generation, parents) = fixture
+        .engine
+        .connect()
+        .unwrap()
+        .query_row(
+            "SELECT lineage_origin, lineage_generation, lineage_parent_revision_ids_json
+               FROM skill_records WHERE skill_id = ?1",
+            [skill_id],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            },
+        )
+        .unwrap();
+    assert_eq!(origin, "DERIVED");
+    assert_eq!(generation, 1);
+    assert_eq!(parents, "[\"alpha__imp_1\"]");
+    let parents_in_table: i64 = fixture
+        .engine
+        .connect()
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM skill_lineage_parents WHERE parent_skill_id = 'alpha__imp_1'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(parents_in_table, 1);
+    assert_eq!(
+        row(&fixture, "SELECT status FROM evolution_candidates"),
+        "promoted"
+    );
+}
+
+#[test]
+fn a_derived_variant_cannot_reuse_the_parent_name() {
+    let fixture = fixture("derived-duplicate");
+    candidate(&fixture, "DERIVED");
+    let chat = Scripted::new(vec![derived_edit("alpha")]);
+    let report =
+        evolution_authoring::drain(&fixture.cfg, &chat, &fixture.engine, &fixture.evidence, 10);
+    assert_eq!((report.staged, report.rejected), (0, 1));
+    let failures: String = fixture
+        .evidence
+        .connect()
+        .unwrap()
+        .query_row(
+            "SELECT deterministic_failures_json FROM validation_results",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(
+        failures.contains("duplicate_skill_name_parent"),
+        "{failures}"
+    );
+    assert_eq!(
+        row(&fixture, "SELECT blocked_reason FROM evolution_candidates"),
+        "validation_rejected"
+    );
+    assert_eq!(count(&fixture, "evolution_actions"), 0);
+}
+
+#[test]
+fn a_create_refuses_a_target_that_already_exists() {
+    let fixture = fixture("create-exists");
+    candidate(&fixture, "DERIVED");
+    let chat = Scripted::new(vec![derived_edit("alpha-variant")]);
+    evolution_authoring::drain(&fixture.cfg, &chat, &fixture.engine, &fixture.evidence, 10);
+
+    let dir = staged_dir(&fixture);
+    let meta: Value =
+        serde_json::from_str(&std::fs::read_to_string(dir.join("meta.json")).unwrap()).unwrap();
+    let target =
+        PathBuf::from(meta["root"].as_str().unwrap()).join(meta["skill_id"].as_str().unwrap());
+    std::fs::create_dir_all(&target).unwrap();
+    std::fs::write(target.join("SKILL.md"), "someone got here first\n").unwrap();
+
+    let action_id = row(&fixture, "SELECT action_id FROM evolution_actions");
+    let error =
+        evolution_authoring::apply(&fixture.cfg, &fixture.engine, &fixture.evidence, &action_id)
+            .expect_err("an existing target must be refused");
+    assert!(error.contains("already exists"), "{error}");
+    assert_eq!(
+        std::fs::read_to_string(target.join("SKILL.md")).unwrap(),
+        "someone got here first\n",
+        "the refusal overwrites nothing"
+    );
+    assert_eq!(
+        row(&fixture, "SELECT commit_status FROM evolution_actions"),
+        "staged"
+    );
+}
+
+#[test]
+fn captured_stages_then_applies_only_after_the_reviewer_approves() {
+    let fixture = fixture("captured-apply");
+    candidate_with(&fixture, "CAPTURED", &capture_contract(), true, &[]);
+    let chat = Scripted::new(vec![captured_edit("geocode-lookup"), review("approve")]);
+    let report =
+        evolution_authoring::drain(&fixture.cfg, &chat, &fixture.engine, &fixture.evidence, 10);
+    assert_eq!((report.staged, report.rejected), (1, 0));
+    assert_eq!(chat.calls.load(Ordering::SeqCst), 2, "authoring + review");
+
+    assert_eq!(
+        row(&fixture, "SELECT outcome FROM validation_results"),
+        "approve"
+    );
+    let warnings: String = fixture
+        .evidence
+        .connect()
+        .unwrap()
+        .query_row(
+            "SELECT semantic_warnings_json FROM validation_results",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(warnings.contains("capture:semantic:approve"), "{warnings}");
+
+    let action_id = row(&fixture, "SELECT action_id FROM evolution_actions");
+    let applied =
+        evolution_authoring::apply(&fixture.cfg, &fixture.engine, &fixture.evidence, &action_id)
+            .expect("approved CAPTURED applies");
+    assert!(applied.backup.is_none());
+    let dir = applied.active_path.parent().unwrap().to_path_buf();
+    assert!(
+        applied
+            .active_path
+            .parent()
+            .unwrap()
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("geocode-lookup__v0_"),
+        "{}",
+        applied.active_path.display()
+    );
+    assert!(dir.join("SKILL.md").is_file());
+
+    let (origin, generation) = fixture
+        .engine
+        .connect()
+        .unwrap()
+        .query_row(
+            "SELECT lineage_origin, lineage_generation FROM skill_records WHERE skill_id = ?1",
+            [&applied.skill_id],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
+        )
+        .unwrap();
+    assert_eq!(origin, "CAPTURED");
+    assert_eq!(generation, 0);
+    assert_eq!(
+        row(&fixture, "SELECT status FROM evolution_candidates"),
+        "promoted"
+    );
+}
+
+#[test]
+fn a_captured_rejection_from_the_reviewer_leaves_nothing_applicable() {
+    let fixture = fixture("captured-reject");
+    candidate_with(&fixture, "CAPTURED", &capture_contract(), true, &[]);
+    let chat = Scripted::new(vec![captured_edit("geocode-lookup"), review("reject")]);
+    let report =
+        evolution_authoring::drain(&fixture.cfg, &chat, &fixture.engine, &fixture.evidence, 10);
+    assert_eq!((report.staged, report.rejected), (0, 1));
+    assert_eq!(
+        row(&fixture, "SELECT outcome FROM validation_results"),
+        "reject"
+    );
+    assert_eq!(
+        row(&fixture, "SELECT blocked_reason FROM evolution_candidates"),
+        "semantic_rejected"
+    );
+    assert_eq!(count(&fixture, "evolution_actions"), 0);
+    assert!(
+        evolution_authoring::staged_actions(&fixture.evidence)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn an_unavailable_reviewer_stages_the_capture_but_apply_refuses_it() {
+    let fixture = fixture("captured-unavailable");
+    candidate_with(&fixture, "CAPTURED", &capture_contract(), true, &[]);
+    let chat = Scripted::with(vec![
+        Ok(captured_edit("geocode-lookup")),
+        Err(EngineError::Http(401, "no key".into())),
+    ]);
+    let report =
+        evolution_authoring::drain(&fixture.cfg, &chat, &fixture.engine, &fixture.evidence, 10);
+    assert_eq!((report.staged, report.rejected), (1, 0));
+    assert_eq!(
+        row(&fixture, "SELECT outcome FROM validation_results"),
+        "needs_human_review",
+        "not configured is not an approval"
+    );
+    let action_id = row(&fixture, "SELECT action_id FROM evolution_actions");
+    let error =
+        evolution_authoring::apply(&fixture.cfg, &fixture.engine, &fixture.evidence, &action_id)
+            .expect_err("no approval, no commit");
+    assert!(error.contains("approving semantic review"), "{error}");
+    let meta: Value = serde_json::from_str(
+        &std::fs::read_to_string(staged_dir(&fixture).join("meta.json")).unwrap(),
+    )
+    .unwrap();
+    assert!(
+        !PathBuf::from(meta["root"].as_str().unwrap())
+            .join(meta["skill_id"].as_str().unwrap())
+            .exists(),
+        "nothing was created"
+    );
+}
+
+#[test]
+fn a_captured_proposal_needs_its_source_validation() {
+    let fixture = fixture("captured-unvalidated");
+    candidate_with(&fixture, "CAPTURED", &capture_contract(), false, &[]);
+    let chat = Scripted::new(vec![]);
+    let report =
+        evolution_authoring::drain(&fixture.cfg, &chat, &fixture.engine, &fixture.evidence, 10);
+    assert_eq!(report.rejected, 1);
+    assert_eq!(chat.calls.load(Ordering::SeqCst), 0, "no model call");
+    assert_eq!(
+        row(&fixture, "SELECT blocked_reason FROM evolution_candidates"),
+        "captured_source_validation_not_admitted"
+    );
+}
+
+fn count(fixture: &Fixture, table: &str) -> i64 {
+    fixture
+        .evidence
+        .connect()
+        .unwrap()
+        .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
+        .unwrap()
+}
+
+// ---------------------------------------------------------------------------
+// `evolve --admit`: the §10 re-admission that makes DERIVED/CAPTURED reachable
+// ---------------------------------------------------------------------------
+
+/// The shape intake leaves while provisional evolution is off: a pending
+/// candidate parked at `admission_candidate` with a `candidate` admission row.
+fn parked(
+    fixture: &Fixture,
+    action: &str,
+    contract: &Value,
+    summary: &str,
+    targets: &[&str],
+    refs: &[&str],
+) {
+    candidate_with(fixture, action, contract, false, targets);
+    let conn = fixture.evidence.connect().unwrap();
+    conn.execute_batch(
+        "UPDATE admission_results
+            SET outcome = 'candidate',
+                warnings_json = '[\"provisional_evolution_disabled\"]';
+         UPDATE decision_rationales SET candidate_policy = 'candidate';",
+    )
+    .unwrap();
+    conn.execute(
+        "UPDATE decision_rationales SET reason_summary = ?1",
+        [summary],
+    )
+    .unwrap();
+    conn.execute(
+        "UPDATE evolution_candidates
+            SET blocked_reason = 'admission_candidate', evidence_refs_json = ?1",
+        [json!(refs).to_string()],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT OR IGNORE INTO resource_refs
+            (ref_id, ref_type, producer, created_at, reliability, role,
+             metadata_json, first_event_id, last_event_id,
+             first_seen_watermark, last_seen_watermark)
+         VALUES ('skill_file:alpha__imp_1:abc', 'skill_file', 'packet',
+                 '2026-12-06T00:00:00', 'high', 'evidence',
+                 '{\"skill_id\":\"alpha__imp_1\"}', '', '', 0, 0)",
+        [],
+    )
+    .unwrap();
+}
+
+fn latest_admission(fixture: &Fixture, column: &str) -> String {
+    fixture
+        .evidence
+        .connect()
+        .unwrap()
+        .query_row(
+            &format!(
+                "SELECT {column} || '' FROM admission_results
+                  ORDER BY rowid DESC LIMIT 1"
+            ),
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+#[test]
+fn a_derived_candidate_is_admitted_then_stages_a_variant() {
+    let fixture = fixture("admit-derived");
+    parked(
+        &fixture,
+        "DERIVED",
+        &json!({}),
+        "split the release workflow out as a variant without --force",
+        &["alpha__imp_1"],
+        &["analysis:task_1", "skill_file:alpha__imp_1:abc"],
+    );
+    let report =
+        skillrouter::evolution_triage::admit(&fixture.engine, &fixture.evidence, "all", false)
+            .expect("admit runs");
+    assert_eq!(
+        (report.selected, report.admitted, report.refused),
+        (1, 1, 0)
+    );
+    assert_eq!(
+        row(&fixture, "SELECT blocked_reason FROM evolution_candidates"),
+        "awaiting_authoring"
+    );
+    assert_eq!(latest_admission(&fixture, "outcome"), "direct");
+    assert_eq!(latest_admission(&fixture, "reviewed_by"), "rule");
+
+    let chat = Scripted::new(vec![derived_edit("alpha-variant")]);
+    let drain =
+        evolution_authoring::drain(&fixture.cfg, &chat, &fixture.engine, &fixture.evidence, 10);
+    assert_eq!((drain.staged, drain.rejected), (1, 0));
+    let meta: Value = serde_json::from_str(
+        &std::fs::read_to_string(staged_dir(&fixture).join("meta.json")).unwrap(),
+    )
+    .unwrap();
+    assert!(
+        meta["skill_id"]
+            .as_str()
+            .unwrap()
+            .starts_with("alpha-variant__v1_"),
+        "{}",
+        meta["skill_id"]
+    );
+}
+
+#[test]
+fn a_derived_candidate_without_divergence_evidence_stays_parked() {
+    let fixture = fixture("admit-derived-flat");
+    parked(
+        &fixture,
+        "DERIVED",
+        &json!({}),
+        "keep passing --force in the release workflow",
+        &["alpha__imp_1"],
+        &["analysis:task_1", "skill_file:alpha__imp_1:abc"],
+    );
+    let report =
+        skillrouter::evolution_triage::admit(&fixture.engine, &fixture.evidence, "all", false)
+            .expect("admit runs");
+    assert_eq!((report.admitted, report.refused), (0, 1));
+    assert_eq!(latest_admission(&fixture, "outcome"), "candidate");
+    let warnings = latest_admission(&fixture, "warnings_json");
+    assert!(warnings.contains("no_derived_divergence"), "{warnings}");
+    assert!(
+        warnings.contains("single_observation_allowed"),
+        "{warnings}"
+    );
+    assert_eq!(
+        row(&fixture, "SELECT blocked_reason FROM evolution_candidates"),
+        "awaiting_divergence_evidence"
+    );
+    let chat = Scripted::new(vec![]);
+    evolution_authoring::drain(&fixture.cfg, &chat, &fixture.engine, &fixture.evidence, 10);
+    assert_eq!(chat.calls.load(Ordering::SeqCst), 0, "nothing to author");
+}
+
+#[test]
+fn a_captured_candidate_needs_an_attestation_and_records_it_as_manual() {
+    let fixture = fixture("admit-captured-manual");
+    let contract = json!({
+        "capability": "look up a place name and verify the coordinates",
+        "validation_summary": "a read-back lookup returned the requested place",
+    });
+    parked(
+        &fixture,
+        "CAPTURED",
+        &contract,
+        "capture the validated lookup workflow",
+        &[],
+        &["analysis:task_1"],
+    );
+
+    // No source refs and no attestation: parked, with a reason row.
+    let refused =
+        skillrouter::evolution_triage::admit(&fixture.engine, &fixture.evidence, "all", false)
+            .expect("admit runs");
+    assert_eq!((refused.admitted, refused.refused), (0, 1));
+    assert_eq!(
+        row(&fixture, "SELECT blocked_reason FROM evolution_candidates"),
+        "captured_source_validation_not_admitted"
+    );
+    assert_eq!(latest_admission(&fixture, "outcome"), "reject");
+    assert!(
+        latest_admission(&fixture, "hard_failures_json")
+            .contains("captured_source_validation_not_admitted"),
+        "{}",
+        latest_admission(&fixture, "hard_failures_json")
+    );
+
+    // The operator attests the source: admitted, recorded as manual.
+    let admitted =
+        skillrouter::evolution_triage::admit(&fixture.engine, &fixture.evidence, "all", true)
+            .expect("admit runs");
+    assert_eq!((admitted.admitted, admitted.refused), (1, 0));
+    assert_eq!(
+        row(&fixture, "SELECT blocked_reason FROM evolution_candidates"),
+        "awaiting_authoring"
+    );
+    assert_eq!(latest_admission(&fixture, "outcome"), "direct");
+    assert_eq!(latest_admission(&fixture, "reviewed_by"), "manual");
+    assert_eq!(latest_admission(&fixture, "source_validation_passed"), "1");
+    assert!(
+        latest_admission(&fixture, "warnings_json").contains("source_validation=manual"),
+        "{}",
+        latest_admission(&fixture, "warnings_json")
+    );
+
+    // The normal drain authors and stages it; the hard semantic gate still runs.
+    let chat = Scripted::new(vec![captured_edit("geocode-lookup"), review("approve")]);
+    let drain =
+        evolution_authoring::drain(&fixture.cfg, &chat, &fixture.engine, &fixture.evidence, 10);
+    assert_eq!((drain.staged, drain.rejected), (1, 0));
+    assert_eq!(chat.calls.load(Ordering::SeqCst), 2, "authoring + review");
+    assert_eq!(
+        row(&fixture, "SELECT outcome FROM validation_results"),
+        "approve"
+    );
+    assert!(
+        row(
+            &fixture,
+            "SELECT semantic_warnings_json FROM validation_results"
+        )
+        .contains("capture:semantic:approve")
+    );
+}
+
+/// Intake parks a CAPTURED proposal whose contract is complete but cites no
+/// source refs; the operator's `--source-validated` attestation admits it and
+/// the normal drain still runs the semantic gate.
+#[test]
+fn a_captured_proposal_without_source_refs_parks_for_manual_admission() {
+    let fixture = fixture("captured-park-admit");
+    fixture
+        .engine
+        .connect()
+        .unwrap()
+        .execute(
+            "INSERT INTO execution_analyses
+                (task_id, timestamp, task_completed, execution_note,
+                 candidate_for_evolution, evolution_suggestions, analyzed_by, analyzed_at)
+             VALUES ('task_1', '2026-12-06T00:00:02', 1,
+                     'the geocode lookup answered and the read-back matched',
+                     1, ?1, ?2, '2026-12-06T00:00:03')",
+            [
+                json!([{
+                    "type": "captured",
+                    "target_skills": [],
+                    "target_skill": "",
+                    "category": "workflow",
+                    "local_category_path": "workflow/geocode",
+                    "direction": "capture the validated geocode lookup",
+                    "capture_contract": {
+                        "capability": "look up a place name and verify the coordinates",
+                        "validation_summary": "a read-back lookup returned the requested place"
+                    }
+                }])
+                .to_string(),
+                ANALYZER.to_string(),
+            ],
+        )
+        .unwrap();
+
+    let intake = skillrouter::evolution::drain_task(&fixture.engine, &fixture.evidence, "task_1");
+    assert_eq!(
+        (intake.candidates, intake.rejected),
+        (1, 0),
+        "parked, not rejected"
+    );
+    assert_eq!(
+        row(&fixture, "SELECT blocked_reason FROM evolution_candidates"),
+        "captured_source_validation_not_admitted"
+    );
+    assert_eq!(latest_admission(&fixture, "outcome"), "candidate");
+    let hard = latest_admission(&fixture, "hard_failures_json");
+    assert!(hard.contains("missing_procedure_refs"), "{hard}");
+    assert!(hard.contains("missing_validation_refs"), "{hard}");
+
+    // No attestation yet: the candidate stays parked and nothing is authored.
+    let refused =
+        skillrouter::evolution_triage::admit(&fixture.engine, &fixture.evidence, "all", false)
+            .expect("admit runs");
+    assert_eq!((refused.admitted, refused.refused), (0, 1));
+    assert_eq!(
+        row(&fixture, "SELECT blocked_reason FROM evolution_candidates"),
+        "captured_source_validation_not_admitted"
+    );
+
+    // The operator attests the source: admitted as manual, awaiting authoring.
+    let admitted =
+        skillrouter::evolution_triage::admit(&fixture.engine, &fixture.evidence, "all", true)
+            .expect("admit runs");
+    assert_eq!((admitted.admitted, admitted.refused), (1, 0));
+    assert_eq!(
+        row(&fixture, "SELECT blocked_reason FROM evolution_candidates"),
+        "awaiting_authoring"
+    );
+    assert_eq!(latest_admission(&fixture, "reviewed_by"), "manual");
+
+    let chat = Scripted::new(vec![captured_edit("geocode-lookup"), review("approve")]);
+    let drain =
+        evolution_authoring::drain(&fixture.cfg, &chat, &fixture.engine, &fixture.evidence, 10);
+    assert_eq!((drain.staged, drain.rejected), (1, 0));
+    assert_eq!(
+        chat.calls.load(Ordering::SeqCst),
+        2,
+        "authoring + semantic review"
+    );
+    assert!(
+        row(
+            &fixture,
+            "SELECT semantic_warnings_json FROM validation_results"
+        )
+        .contains("capture:semantic:approve")
+    );
+}
+
+#[test]
+fn an_unknown_derived_parent_is_refused_at_admission() {
+    let fixture = fixture("admit-derived-ghost");
+    parked(
+        &fixture,
+        "DERIVED",
+        &json!({}),
+        "split out a variant of a skill that does not exist",
+        &["ghost__imp_9"],
+        &["analysis:task_1", "skill_file:ghost__imp_9:abc"],
+    );
+    let report =
+        skillrouter::evolution_triage::admit(&fixture.engine, &fixture.evidence, "all", false)
+            .expect("admit runs");
+    assert_eq!(report.refused, 1);
+    assert!(
+        latest_admission(&fixture, "hard_failures_json")
+            .contains("unknown_parent_skill:ghost__imp_9"),
+        "{}",
+        latest_admission(&fixture, "hard_failures_json")
+    );
+    assert_eq!(
+        row(&fixture, "SELECT blocked_reason FROM evolution_candidates"),
+        "admission_rejected"
+    );
+}

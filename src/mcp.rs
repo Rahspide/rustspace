@@ -1,0 +1,762 @@
+//! MCP server on `streamable-http`, tool-compatible with OpenSpace.
+//!
+//! Tools that must stay identical on the wire:
+//!   search_skills(query, limit) -> {"results":[{skill_id,name,description,source,score}],"count","source"}
+//!   cloud_auth_flow, cloud_browse_skills, upload_skill -> the same "cloud is
+//!   disabled" payload the live server returns (parity, see tools-schema.json)
+//!   execute_task, fix_skill -> native, see `skills.rs`. The published input
+//!   schema and the `{"result": string}` output schema stay as the fixture has
+//!   them; both tools answer with a JSON payload in that text block.
+//!
+//! Two tools this build adds, so an agent never needs a filesystem path or the
+//! dashboard to read a skill:
+//!   get_skill(name) -> {"skill_id","name","description","path","category","body"}
+//!   (exact name, case-insensitive fallback, body cut at 20 000 chars)
+//!   list_skills(category?, limit=100, offset=0, include_inactive=false) ->
+//!   {"items":[{name,description,category,is_active}],"count","total"}
+//!
+//! Plus a ninth tool, `report_task_result(task_id, status, summary?, details?)`
+//! -> {"status":"recorded","task_id","analyzed"[, "reason"]}: the caller's
+//! completion signal for the `task_id` execute_task/fix_skill returned. It
+//! writes the analysis row in the skill store, then runs `analysis::analyze`
+//! (one model call, 60 s bound) and upgrades that row in place. `analyzed:false`
+//! means the model or the parse failed; the raw row is kept either way.
+//!
+//! Tool names, descriptions and input/output schemas are taken verbatim from
+//! `fixtures/tools-schema.json`, captured from the live server: hand-copying
+//! pydantic's schema quirks (anyOf-null, defaults, titles) would drift, and the
+//! fixture is the spec.
+//!
+
+use crate::analysis::{self, ReportOutcome};
+use crate::config::Config;
+use crate::evolution;
+use crate::index;
+use crate::llm::{Chat, HttpChat};
+use crate::model::SearchResponse;
+use crate::search;
+use crate::skills;
+use crate::store::Store;
+use anyhow::{Context, Result};
+use axum::{Json, Router, routing::get};
+use rmcp::ServerHandler;
+use rmcp::model::{
+    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, JsonObject,
+    ListToolsResult, PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool,
+};
+use rmcp::service::{RequestContext, RoleServer};
+use rmcp::transport::streamable_http_server::{
+    StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
+};
+use serde_json::Value;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
+
+/// `serve-mcp`: `/mcp` plus `/healthz`, bound to `cfg.mcp_addr`.
+pub async fn serve(cfg: Config, db_path: PathBuf) -> Result<()> {
+    let handler = Arc::new(Mcp {
+        cfg: Arc::new(cfg.clone()),
+        db_path: Arc::new(db_path),
+    });
+    let factory = handler.clone();
+    let service: StreamableHttpService<Mcp, LocalSessionManager> = StreamableHttpService::new(
+        move || Ok((*factory).clone()),
+        Default::default(),
+        StreamableHttpServerConfig::default(),
+    );
+
+    let app = Router::new()
+        .route("/healthz", get(healthz))
+        .route_service("/mcp", service);
+    let listener = tokio::net::TcpListener::bind(&cfg.mcp_addr)
+        .await
+        .with_context(|| format!("bind {}", cfg.mcp_addr))?;
+    tracing::info!("mcp on http://{}/mcp", cfg.mcp_addr);
+    axum::serve(listener, app).await?;
+    Ok(())
+}
+
+async fn healthz() -> Json<Value> {
+    Json(serde_json::json!({"status": "ok"}))
+}
+
+#[derive(Clone)]
+struct Mcp {
+    cfg: Arc<Config>,
+    db_path: Arc<PathBuf>,
+}
+
+/// The six OpenSpace tools exactly as the live server lists them, plus the two
+/// index-reading tools this build adds.
+fn tools() -> &'static [Tool] {
+    static TOOLS: OnceLock<Vec<Tool>> = OnceLock::new();
+    TOOLS.get_or_init(|| {
+        let golden: Value = serde_json::from_str(include_str!("../fixtures/tools-schema.json"))
+            .expect("fixtures/tools-schema.json is valid JSON");
+        let entries = golden["tools"]
+            .as_array()
+            .expect("tools-schema.json has a tools array");
+        let mut tools: Vec<Tool> = entries
+            .iter()
+            .map(|t| {
+                let schema = t["inputSchema"].as_object().cloned().unwrap_or_default();
+                let mut tool = Tool::new(
+                    t["name"].as_str().expect("tool name").to_string(),
+                    t["description"].as_str().unwrap_or_default().to_string(),
+                    Arc::new(schema),
+                );
+                if let Some(out) = t["outputSchema"].as_object() {
+                    tool = tool.with_raw_output_schema(Arc::new(out.clone()));
+                }
+                tool
+            })
+            .collect();
+        tools.push(new_tool(
+            "get_skill",
+            "Read one skill by name: metadata plus the SKILL.md body, so the \
+             caller never needs the file path. Exact name first, then a \
+             case-insensitive match. Body is cut at 20 000 characters.",
+            serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "name": {
+                        "type": "string",
+                        "description": "Skill name as returned by search_skills or list_skills."
+                    }
+                },
+                "required": ["name"]
+            }),
+        ));
+        tools.push(new_tool(
+            "list_skills",
+            "List indexed skills, newest index state, paginated: name, \
+             description, category and active flag. Only active and enabled \
+             skills unless include_inactive is true.",
+            serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "category": {
+                        "type": "string",
+                        "description": "Only skills in this category."
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "description": "Maximum items to return. Default 100."
+                    },
+                    "offset": {
+                        "type": "integer",
+                        "description": "Items to skip, for paging. Default 0."
+                    },
+                    "include_inactive": {
+                        "type": "boolean",
+                        "description": "Also return skills with is_active=0 or enabled=0."
+                    }
+                }
+            }),
+        ));
+        tools
+    })
+}
+
+fn new_tool(name: &str, description: &str, schema: Value) -> Tool {
+    let schema = schema.as_object().cloned().unwrap_or_default();
+    Tool::new(name.to_string(), description.to_string(), Arc::new(schema))
+}
+
+impl ServerHandler for Mcp {
+    fn get_info(&self) -> ServerConfig {
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+    }
+
+    fn list_tools(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> impl Future<Output = Result<ListToolsResult, rmcp::ErrorData>> + Send + '_ {
+        std::future::ready(Ok(ListToolsResult::with_all_items(tools().to_vec())))
+    }
+
+    async fn call_tool(
+        &self,
+        request: CallToolRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, rmcp::ErrorData> {
+        let args = request.arguments.unwrap_or_default();
+        let text = self.dispatch(request.name.as_ref(), &args).await;
+        // Every tool answers with one text block and isError=false, like the
+        // live server: failures are payloads, not protocol errors.
+        Ok(CallToolResult::success(vec![ContentBlock::text(text)]).into())
+    }
+}
+
+impl Mcp {
+    async fn dispatch(&self, tool: &str, args: &JsonObject) -> String {
+        match tool {
+            "search_skills" => self.search_skills(args),
+            "cloud_auth_flow" => cloud_auth_flow(args),
+            "cloud_browse_skills" => cloud_browse_skills(self.cfg.legacy_store.as_deref(), args),
+            "upload_skill" => upload_skill(args),
+            "execute_task" => skills::execute_task(&self.cfg, &self.db_path, args),
+            "fix_skill" => skills::fix_skill(&self.cfg, &self.db_path, args).await,
+            "get_skill" => self.get_skill(args),
+            "list_skills" => self.list_skills(args),
+            "report_task_result" => self.report_task_result(args),
+            other => error_json(&format!("unknown tool '{other}'")),
+        }
+    }
+
+    fn get_skill(&self, args: &JsonObject) -> String {
+        let conn = match index::open(&self.db_path) {
+            Ok(conn) => conn,
+            Err(e) => return error_json(&format!("index unavailable: {e:#}")),
+        };
+        get_skill(&conn, args)
+    }
+
+    fn list_skills(&self, args: &JsonObject) -> String {
+        let conn = match index::open(&self.db_path) {
+            Ok(conn) => conn,
+            Err(e) => return error_json(&format!("index unavailable: {e:#}")),
+        };
+        list_skills(&conn, args)
+    }
+
+    /// Ninth tool: the caller's completion signal. Writes into the OpenSpace
+    /// store only; the index is untouched.
+    fn report_task_result(&self, args: &JsonObject) -> String {
+        let Some(task_id) = args
+            .get("task_id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+        else {
+            return error_json("task_id is required");
+        };
+        let completed = match args.get("status").and_then(Value::as_str) {
+            Some("success") => true,
+            Some("failed") => false,
+            _ => return error_json("status must be 'success' or 'failed'"),
+        };
+        let summary = args.get("summary").and_then(Value::as_str).unwrap_or("");
+        let details = args.get("details").and_then(Value::as_str);
+        let store = Store::new(self.cfg.legacy_store.clone());
+
+        #[derive(serde::Serialize)]
+        struct Recorded<'a> {
+            status: &'static str,
+            task_id: &'a str,
+            analyzed: bool,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            reason: Option<&'a str>,
+        }
+        #[derive(serde::Serialize)]
+        struct Failed<'a> {
+            error: &'a str,
+            status: &'static str,
+        }
+
+        let outcome = match analysis::report_result(&store, task_id, completed, summary, details) {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                return serde_json::to_string(&Failed {
+                    error: &error,
+                    status: "error",
+                })
+                .unwrap_or_else(|e| error_json(&format!("serialize: {e}")));
+            }
+        };
+        if outcome == ReportOutcome::UnknownTask {
+            return serde_json::to_string(&Failed {
+                error: &format!("unknown task_id: {task_id}"),
+                status: "error",
+            })
+            .unwrap_or_else(|e| error_json(&format!("serialize: {e}")));
+        }
+
+        // The analyzer runs here, synchronously: the caller's report is the
+        // signal, and its answer says whether the row was upgraded. A report
+        // that already carries a final row only skips the model.
+        let chat: Arc<dyn Chat> = Arc::new(HttpChat::new(&self.cfg));
+        let analyzed = analysis::analyze(&store, &chat, task_id);
+        // The row upgrade is the intake signal: a row that now carries
+        // suggestions immediately becomes a trigger job, a packet and a
+        // candidate. Best effort — a failure here never fails the report.
+        if analyzed.analyzed && analyzed.suggestions > 0 {
+            let evidence = Store::new(Some(self.cfg.evidence_db.clone()));
+            let report = evolution::drain_task(&store, &evidence, task_id);
+            tracing::info!(
+                "evolution intake {task_id}: candidates={} merged={} rejected={} skipped={}",
+                report.candidates,
+                report.merged,
+                report.rejected,
+                report.skipped
+            );
+        }
+        serde_json::to_string(&Recorded {
+            status: "recorded",
+            task_id,
+            analyzed: analyzed.analyzed,
+            reason: analyzed.reason.as_deref(),
+        })
+        .unwrap_or_else(|e| error_json(&format!("serialize: {e}")))
+    }
+
+    fn search_skills(&self, args: &JsonObject) -> String {
+        let Some(query) = args.get("query").and_then(Value::as_str) else {
+            return error_json("query is required");
+        };
+        let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(20) as usize;
+        let conn = match index::open(&self.db_path) {
+            Ok(conn) => conn,
+            Err(e) => return error_json(&format!("index unavailable: {e:#}")),
+        };
+        match search::search(&self.cfg, &conn, query, limit) {
+            Ok(hits) => serde_json::to_string(&SearchResponse::new(hits))
+                .unwrap_or_else(|e| error_json(&format!("serialize: {e}"))),
+            Err(e) => error_json(&format!("search failed: {e:#}")),
+        }
+    }
+}
+
+/// `get_skill` payload. Field order here is the wire order.
+#[derive(serde::Serialize)]
+struct SkillPayload {
+    skill_id: String,
+    name: String,
+    description: String,
+    path: String,
+    category: String,
+    body: String,
+}
+
+/// One row of `list_skills`.
+#[derive(serde::Serialize)]
+struct SkillItem {
+    name: String,
+    description: String,
+    category: String,
+    is_active: bool,
+}
+
+#[derive(serde::Serialize)]
+struct SkillList {
+    items: Vec<SkillItem>,
+    count: usize,
+    total: i64,
+}
+
+/// Body characters `get_skill` returns; the rest of a long SKILL.md stays in
+/// the index and on disk.
+const BODY_LIMIT: usize = 20_000;
+
+const SKILL_COLUMNS: &str = "skill_id, name, description, path, category, body";
+
+fn get_skill(conn: &rusqlite::Connection, args: &JsonObject) -> String {
+    let Some(name) = args.get("name").and_then(Value::as_str) else {
+        return error_json("name is required");
+    };
+    let lookup = |sql: &str| -> rusqlite::Result<SkillPayload> {
+        conn.query_row(sql, rusqlite::params![name], |r| {
+            let body: String = r.get(5)?;
+            Ok(SkillPayload {
+                skill_id: r.get(0)?,
+                name: r.get(1)?,
+                description: r.get(2)?,
+                path: r.get(3)?,
+                category: r.get(4)?,
+                body: body.chars().take(BODY_LIMIT).collect(),
+            })
+        })
+    };
+    // Exact match first, then case-insensitive: two skills may differ only by
+    // case, and the exact one is what the caller named.
+    let found = match lookup(&format!(
+        "SELECT {SKILL_COLUMNS} FROM docs WHERE name = ?1 LIMIT 1"
+    )) {
+        Ok(p) => Ok(p),
+        Err(rusqlite::Error::QueryReturnedNoRows) => lookup(&format!(
+            "SELECT {SKILL_COLUMNS} FROM docs WHERE name = ?1 COLLATE NOCASE LIMIT 1"
+        )),
+        Err(e) => Err(e),
+    };
+    match found {
+        Ok(payload) => serde_json::to_string(&payload)
+            .unwrap_or_else(|e| error_json(&format!("serialize: {e}"))),
+        Err(rusqlite::Error::QueryReturnedNoRows) => {
+            error_json(&format!("skill not found: {name}"))
+        }
+        Err(e) => error_json(&format!("lookup failed: {e}")),
+    }
+}
+
+fn list_skills(conn: &rusqlite::Connection, args: &JsonObject) -> String {
+    let category = args.get("category").and_then(Value::as_str);
+    let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(100);
+    let offset = args.get("offset").and_then(Value::as_u64).unwrap_or(0);
+    let include_inactive = args
+        .get("include_inactive")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let filter = "WHERE (?1 = 1 OR (is_active = 1 AND enabled = 1))
+                    AND (?2 IS NULL OR category = ?2)";
+    let total: rusqlite::Result<i64> = conn.query_row(
+        &format!("SELECT count(*) FROM docs {filter}"),
+        rusqlite::params![i64::from(include_inactive), category],
+        |r| r.get(0),
+    );
+    let total = match total {
+        Ok(total) => total,
+        Err(e) => return error_json(&format!("count failed: {e}")),
+    };
+    let mut stmt = match conn.prepare(&format!(
+        "SELECT name, description, category, is_active FROM docs {filter}
+         ORDER BY name LIMIT ?3 OFFSET ?4"
+    )) {
+        Ok(stmt) => stmt,
+        Err(e) => return error_json(&format!("query failed: {e}")),
+    };
+    let rows = stmt.query_map(
+        rusqlite::params![
+            i64::from(include_inactive),
+            category,
+            limit.min(i64::MAX as u64) as i64,
+            offset.min(i64::MAX as u64) as i64
+        ],
+        |r| {
+            Ok(SkillItem {
+                name: r.get(0)?,
+                description: r.get(1)?,
+                category: r.get(2)?,
+                is_active: r.get(3)?,
+            })
+        },
+    );
+    let items: Vec<SkillItem> = match rows.and_then(|rows| rows.collect()) {
+        Ok(items) => items,
+        Err(e) => return error_json(&format!("list failed: {e}")),
+    };
+    serde_json::to_string(&SkillList {
+        count: items.len(),
+        total,
+        items,
+    })
+    .unwrap_or_else(|e| error_json(&format!("serialize: {e}")))
+}
+
+pub(crate) fn error_json(message: &str) -> String {
+    format!("{{\"error\": {}}}", json_string(message))
+}
+
+pub(crate) fn status_error(message: &str) -> String {
+    format!(
+        "{{\"error\": {}, \"status\": \"error\"}}",
+        json_string(message)
+    )
+}
+
+fn json_string(s: &str) -> String {
+    serde_json::to_string(s).unwrap_or_else(|_| "\"unprintable\"".into())
+}
+
+const CLOUD_AUTH_ACTIONS: [&str; 6] = [
+    "bootstrap_agent_key",
+    "list_agents",
+    "login_user",
+    "register_user",
+    "rotate_agent_key",
+    "verify_agent_key",
+];
+
+/// No cloud backend in this build: validate like the live tool, then say so.
+fn cloud_auth_flow(args: &JsonObject) -> String {
+    let action = args
+        .get("action")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if !CLOUD_AUTH_ACTIONS.contains(&action) {
+        let expected = CLOUD_AUTH_ACTIONS
+            .iter()
+            .map(|a| format!("'{a}'"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        return status_error(&format!(
+            "Unsupported cloud auth action '{action}'; expected one of [{expected}]"
+        ));
+    }
+    if args
+        .get("email")
+        .and_then(Value::as_str)
+        .is_none_or(str::is_empty)
+    {
+        return status_error("email is required");
+    }
+    status_error(
+        "cloud auth is not configured: this build runs without the OpenSpace cloud backend",
+    )
+}
+
+const CLOUD_BROWSE_ACTIONS: [&str; 8] = [
+    "local_placement",
+    "local_taxonomy",
+    "recall",
+    "pull_projection",
+    "search_skills",
+    "fetch_skill_detail",
+    "import_skill",
+    "import_package_bundle",
+];
+
+/// Copied from the fixture: the live payload is pretty-printed with this key
+/// order, which a `serde_json::Map` (BTreeMap) would not reproduce.
+const CLOUD_BROWSE_UNKNOWN: &str = r#"{
+  "status": "error",
+  "code": "UNKNOWN_CLOUD_BROWSE_ACTION",
+  "message": "Unknown cloud_browse_skills action",
+  "action": $ACTION,
+  "valid_actions": [
+    "local_placement",
+    "local_taxonomy",
+    "recall",
+    "pull_projection",
+    "search_skills",
+    "fetch_skill_detail",
+    "import_skill",
+    "import_package_bundle"
+  ],
+  "recommended_sequence": [
+    "recall",
+    "pull_projection",
+    "search_skills",
+    "fetch_skill_detail",
+    "local_placement",
+    "import_skill"
+  ]
+}"#;
+
+fn cloud_browse_skills(legacy_store: Option<&Path>, args: &JsonObject) -> String {
+    let action = args
+        .get("action")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if !CLOUD_BROWSE_ACTIONS.contains(&action) {
+        return CLOUD_BROWSE_UNKNOWN.replace("$ACTION", &json_string(action));
+    }
+    if matches!(action, "local_taxonomy" | "local_placement") {
+        // The live server reads its legacy store here; with no store it fails
+        // with exactly this payload, which is what the fixture captured.
+        return match legacy_store {
+            Some(path) if path.exists() => status_error(
+                "local taxonomy is not ported: use the dashboard skills list in this build",
+            ),
+            _ => status_error("unable to open database file"),
+        };
+    }
+    status_error(
+        "cloud browsing is not configured: this build runs without the OpenSpace cloud backend",
+    )
+}
+
+fn upload_skill(args: &JsonObject) -> String {
+    let Some(dir) = args.get("skill_dir").and_then(Value::as_str) else {
+        return error_json("skill_dir is required");
+    };
+    if !Path::new(dir).join("SKILL.md").is_file() {
+        return error_json(&format!("SKILL.md not found in {dir}"));
+    }
+    error_json(
+        "cloud upload is not configured: this build runs without the OpenSpace cloud backend",
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn enabled_tools() -> Value {
+        serde_json::from_str(include_str!("../fixtures/tools-schema.json")).unwrap()
+    }
+
+    fn golden() -> Value {
+        serde_json::from_str(include_str!("../fixtures/disabled-tools.json")).unwrap()
+    }
+
+    fn args(value: Value) -> JsonObject {
+        value.as_object().cloned().unwrap_or_default()
+    }
+
+    fn text(payload: &Value) -> &str {
+        payload["text"].as_str().unwrap()
+    }
+
+    #[test]
+    fn tool_names_and_input_properties_match_the_fixture() {
+        let fixture = enabled_tools();
+        let mut expected: Vec<(String, Vec<String>)> = fixture["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| {
+                let mut props: Vec<String> = t["inputSchema"]["properties"]
+                    .as_object()
+                    .unwrap()
+                    .keys()
+                    .cloned()
+                    .collect();
+                props.sort();
+                (t["name"].as_str().unwrap().to_string(), props)
+            })
+            .collect();
+        expected.sort();
+        assert_eq!(expected.len(), 7);
+
+        // The fixture tools must still be listed byte-for-byte; the two
+        // index-reading tools are the only addition.
+        let added = ["get_skill", "list_skills"];
+        let mut actual: Vec<(String, Vec<String>)> = tools()
+            .iter()
+            .filter(|t| !added.contains(&t.name.as_ref()))
+            .map(|t| {
+                let mut props: Vec<String> = t.input_schema["properties"]
+                    .as_object()
+                    .map(|p| p.keys().cloned().collect())
+                    .unwrap_or_default();
+                props.sort();
+                (t.name.to_string(), props)
+            })
+            .collect();
+        actual.sort();
+        assert_eq!(actual, expected);
+
+        let names: Vec<&str> = tools().iter().map(|t| t.name.as_ref()).collect();
+        assert_eq!(names.len(), 9);
+        for tool in added {
+            assert!(names.contains(&tool), "{tool} missing from tools/list");
+        }
+    }
+
+    fn index_with(skills: &[(&str, &str, &str, &str, i64, i64)]) -> rusqlite::Connection {
+        // (skill_id, name, description, category, is_active, enabled)
+        let conn = index::open(Path::new(":memory:")).unwrap();
+        for (id, name, description, category, is_active, enabled) in skills {
+            conn.execute(
+                "INSERT INTO docs (skill_id, name, description, path, category, content_hash,
+                     body, is_active, enabled)
+                 VALUES (?1, ?2, ?3, ?4, ?5, 'x', ?6, ?7, ?8)",
+                rusqlite::params![
+                    id,
+                    name,
+                    description,
+                    format!("/skills/{id}/SKILL.md"),
+                    category,
+                    format!("{name} body"),
+                    is_active,
+                    enabled
+                ],
+            )
+            .unwrap();
+        }
+        conn
+    }
+
+    #[test]
+    fn get_skill_returns_metadata_and_body() {
+        let conn = index_with(&[("alpha", "alpha", "first skill", "workflow", 1, 1)]);
+        let payload: Value = serde_json::from_str(&get_skill(
+            &conn,
+            &args(serde_json::json!({"name": "alpha"})),
+        ))
+        .unwrap();
+        assert_eq!(payload["skill_id"], "alpha");
+        assert_eq!(payload["path"], "/skills/alpha/SKILL.md");
+        assert_eq!(payload["category"], "workflow");
+        assert_eq!(payload["body"], "alpha body");
+        assert_eq!(
+            get_skill(&conn, &args(serde_json::json!({"name": "nope"}))),
+            "{\"error\": \"skill not found: nope\"}"
+        );
+    }
+
+    #[test]
+    fn get_skill_falls_back_to_case_insensitive_and_truncates() {
+        let conn = index_with(&[("beta", "Beta", "second skill", "", 1, 1)]);
+        let payload: Value = serde_json::from_str(&get_skill(
+            &conn,
+            &args(serde_json::json!({"name": "beta"})),
+        ))
+        .unwrap();
+        assert_eq!(payload["name"], "Beta");
+
+        let long = "ж".repeat(BODY_LIMIT + 5);
+        conn.execute("UPDATE docs SET body = ?1 WHERE skill_id = 'beta'", [&long])
+            .unwrap();
+        let payload: Value = serde_json::from_str(&get_skill(
+            &conn,
+            &args(serde_json::json!({"name": "beta"})),
+        ))
+        .unwrap();
+        assert_eq!(
+            payload["body"].as_str().unwrap().chars().count(),
+            BODY_LIMIT
+        );
+    }
+
+    #[test]
+    fn list_skills_filters_and_pages() {
+        let conn = index_with(&[
+            ("a", "a", "one", "workflow", 1, 1),
+            ("b", "b", "two", "workflow", 1, 1),
+            ("c", "c", "three", "tool_guide", 1, 1),
+            ("d", "d", "off", "workflow", 0, 1),
+            ("e", "e", "disabled", "workflow", 1, 0),
+        ]);
+        let all: Value =
+            serde_json::from_str(&list_skills(&conn, &args(serde_json::json!({})))).unwrap();
+        assert_eq!(all["count"], 3);
+        assert_eq!(all["total"], 3);
+
+        let inactive: Value = serde_json::from_str(&list_skills(
+            &conn,
+            &args(serde_json::json!({"include_inactive": true})),
+        ))
+        .unwrap();
+        assert_eq!(inactive["total"], 5);
+
+        let page: Value = serde_json::from_str(&list_skills(
+            &conn,
+            &args(serde_json::json!({"category": "workflow", "limit": 1, "offset": 1})),
+        ))
+        .unwrap();
+        assert_eq!(page["count"], 1);
+        assert_eq!(page["total"], 2);
+        assert_eq!(page["items"][0]["name"], "b");
+        assert_eq!(page["items"][0]["is_active"], true);
+    }
+
+    #[test]
+    fn disabled_tool_payloads_match_the_fixture() {
+        let golden = golden();
+
+        assert_eq!(
+            cloud_auth_flow(&args(serde_json::json!({"action": "status"}))),
+            text(&golden["cloud_auth_flow"])
+        );
+        assert_eq!(
+            cloud_auth_flow(&args(serde_json::json!({"action": "list_agents"}))),
+            text(&golden["cloud_auth_flow__list_agents"])
+        );
+        assert_eq!(
+            cloud_browse_skills(None, &args(serde_json::json!({"action": "search"}))),
+            text(&golden["cloud_browse_skills"])
+        );
+        assert_eq!(
+            cloud_browse_skills(None, &args(serde_json::json!({"action": "local_taxonomy"}))),
+            text(&golden["cloud_browse_skills__local_taxonomy"])
+        );
+        assert_eq!(
+            upload_skill(&args(
+                serde_json::json!({"skill_dir": "/tmp/does-not-exist"})
+            )),
+            text(&golden["upload_skill"])
+        );
+    }
+}

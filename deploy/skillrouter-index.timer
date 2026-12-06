@@ -1,0 +1,12 @@
+[Unit]
+Description=skillrouter: refresh the skill index every 5 minutes
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=5min
+# No catch-up: a missed tick while the host slept is not worth a run on boot,
+# the next tick picks up the same diff.
+Persistent=false
+
+[Install]
+WantedBy=timers.target

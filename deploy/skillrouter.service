@@ -1,0 +1,10 @@
+[Unit]
+Description=SkillRouter serve
+After=network-online.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/skillrouter serve
+
+[Install]
+WantedBy=default.target

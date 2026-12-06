@@ -1,0 +1,10 @@
+[Unit]
+Description=SkillRouter evolve --drain
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/skillrouter evolve --drain
+
+[Install]
+WantedBy=default.target

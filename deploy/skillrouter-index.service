@@ -1,0 +1,10 @@
+[Unit]
+Description=SkillRouter index --quiet
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/skillrouter index --quiet
+
+[Install]
+WantedBy=default.target

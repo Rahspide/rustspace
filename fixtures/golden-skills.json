@@ -1,0 +1,94 @@
+{
+  "queries": [
+    {
+      "query": "git commit message review",
+      "results": [
+        [
+          "git-commit-hygiene",
+          1.0
+        ]
+      ]
+    },
+    {
+      "query": "organize changes into commits",
+      "results": [
+        [
+          "git-commit-hygiene",
+          1.0
+        ]
+      ]
+    },
+    {
+      "query": "SQL database migration",
+      "results": [
+        [
+          "sql-migration-review",
+          1.0
+        ]
+      ]
+    },
+    {
+      "query": "rollback migration safety",
+      "results": [
+        [
+          "sql-migration-review",
+          1.0
+        ]
+      ]
+    },
+    {
+      "query": "fill PDF form fields",
+      "results": [
+        [
+          "pdf-form-fill",
+          1.0
+        ]
+      ]
+    },
+    {
+      "query": "validate PDF output",
+      "results": [
+        [
+          "pdf-form-fill",
+          1.0
+        ]
+      ]
+    },
+    {
+      "query": "Python tests edge cases",
+      "results": [
+        [
+          "python-test-design",
+          1.0
+        ]
+      ]
+    },
+    {
+      "query": "test error handling",
+      "results": [
+        [
+          "python-test-design",
+          1.0
+        ]
+      ]
+    },
+    {
+      "query": "API error response",
+      "results": [
+        [
+          "api-error-review",
+          1.0
+        ]
+      ]
+    },
+    {
+      "query": "input validation API",
+      "results": [
+        [
+          "api-error-review",
+          1.0
+        ]
+      ]
+    }
+  ]
+}

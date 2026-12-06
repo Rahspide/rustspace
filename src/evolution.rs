@@ -1,0 +1,689 @@
+//! Evolution intake: the analyzer's suggestion list becomes a durable,
+//! idempotent triage record.
+//!
+//! The chain is the spec's (§9-§11): trigger job → frozen packet → decision →
+//! admission → candidate. This module stops at the candidate row; authoring,
+//! validation and commit are the next step and are deliberately absent.
+//!
+//! `execution_analyses` lives in `skillrouter.db`, everything downstream in
+//! `evidence.db`, so `drain` takes both stores. One transaction per task: a
+//! crash leaves the task's checkpoint unwritten and the next drain redoes it.
+//!
+//! Idempotency is two-layered, as in the engine: `trigger_jobs.idempotency_key`
+//! is unique per `analysis:task_finished:<session>:<task>`, and a
+//! `trigger_checkpoints` row `analysis_intake:<session>:<task>` marks the task
+//! consumed so a second drain adds no candidate rows.
+//!
+//! `session` has no column in this crate's stores; it is `SKILLROUTER_SESSION_ID`
+//! when the caller exported it, else the literal `local`.
+
+use crate::analysis::ANALYZER;
+use crate::store::{Store, sha256_hex, stamp_iso};
+use rusqlite::{Connection, OptionalExtension, params};
+
+/// Packet profile the ANALYSIS trigger uses (`policies.py`).
+pub const PROFILE: &str = "analysis_current_task";
+pub const SUBPROFILE: &str = "task_finished";
+
+/// Reason tags that must not split a merge key: they describe this run, not
+/// the proposal (`candidates.py` `_VOLATILE_TAGS`).
+pub(super) const VOLATILE_TAGS: [&str; 5] = [
+    "provisional_evolution_disabled",
+    "admission_candidate",
+    "fix_only_mode_non_fix",
+    "low_confidence",
+    "candidate",
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActionType {
+    Fix,
+    Captured,
+    Derived,
+}
+
+impl ActionType {
+    pub fn wire(self) -> &'static str {
+        match self {
+            Self::Fix => "FIX",
+            Self::Captured => "CAPTURED",
+            Self::Derived => "DERIVED",
+        }
+    }
+
+    pub(super) fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_lowercase().as_str() {
+            "fix" => Some(Self::Fix),
+            "captured" => Some(Self::Captured),
+            "derived" => Some(Self::Derived),
+            _ => None,
+        }
+    }
+}
+
+/// What one drain did. Counts are rows this pass actually wrote.
+#[derive(Debug, Default, Clone)]
+pub struct DrainReport {
+    pub tasks: usize,
+    pub jobs: usize,
+    pub packets: usize,
+    pub candidates: usize,
+    pub merged: usize,
+    pub rejected: usize,
+    pub skipped: usize,
+}
+
+/// `analysis:task_finished:<session>:<task>` — the ANALYSIS policy's key.
+pub fn job_key(session: &str, task_id: &str) -> String {
+    format!("analysis:task_finished:{session}:{task_id}")
+}
+
+pub fn session_scope() -> String {
+    std::env::var("SKILLROUTER_SESSION_ID")
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| "local".into())
+}
+
+/// How many analyses the next drain would pick up: rows whose checkpoint is
+/// still absent.
+pub fn pending_tasks(engine: &Store, evidence: &Store, limit: usize) -> Result<usize, String> {
+    let session = session_scope();
+    let conn = evidence.connect().map_err(|e| e.to_string())?;
+    let mut fresh = 0;
+    for analysis in pending(engine, None, limit)? {
+        let name = format!("analysis_intake:{session}:{}", analysis.task_id);
+        let seen: Option<String> = conn
+            .query_row(
+                "SELECT checkpoint_value FROM trigger_checkpoints WHERE checkpoint_name = ?1",
+                [&name],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        if seen.is_none() {
+            fresh += 1;
+        }
+    }
+    Ok(fresh)
+}
+
+/// Drain every pending analysis, oldest first.
+pub fn drain(engine: &Store, evidence: &Store, limit: usize) -> DrainReport {
+    run(engine, evidence, None, limit)
+}
+
+/// Drain one task by id (the `report_task_result` call path).
+pub fn drain_task(engine: &Store, evidence: &Store, task_id: &str) -> DrainReport {
+    run(engine, evidence, Some(task_id), 1)
+}
+
+fn run(engine: &Store, evidence: &Store, task: Option<&str>, limit: usize) -> DrainReport {
+    let mut report = DrainReport::default();
+    let rows = match pending(engine, task, limit) {
+        Ok(rows) => rows,
+        Err(error) => {
+            tracing::warn!("evolution intake: cannot read analyses: {error}");
+            return report;
+        }
+    };
+    let session = session_scope();
+    for analysis in rows {
+        match intake(engine, evidence, &analysis, &session) {
+            Ok(done) if done.skipped => report.skipped += 1,
+            Ok(done) => {
+                report.tasks += 1;
+                report.jobs += 1;
+                report.packets += 1;
+                report.candidates += done.candidates;
+                report.merged += done.merged;
+                report.rejected += done.rejected;
+            }
+            Err(error) => tracing::warn!(
+                "evolution intake: task {} left for the next drain: {error}",
+                analysis.task_id
+            ),
+        }
+    }
+    report
+}
+
+pub(super) struct Analysis {
+    pub(super) id: i64,
+    pub(super) task_id: String,
+    pub(super) completed: bool,
+    pub(super) note: String,
+    pub(super) phase_failed: Vec<String>,
+    pub(super) tool_issues: Vec<String>,
+    pub(super) suggestions: Vec<Suggestion>,
+}
+
+pub(super) struct Suggestion {
+    pub(super) action: ActionType,
+    pub(super) targets: Vec<String>,
+    pub(super) local_category_path: String,
+    pub(super) direction: String,
+    pub(super) contract: Option<Value>,
+}
+
+impl Suggestion {
+    /// The analyzer's stored shape (`analysis::suggestion`): `type`,
+    /// `target_skills`, `direction`, `capture_contract`, `local_category_path`.
+    fn parse(item: &Value) -> Option<Self> {
+        let entry = item.as_object()?;
+        let action = ActionType::parse(entry.get("type").and_then(Value::as_str)?)?;
+        let targets = entry
+            .get("target_skills")
+            .and_then(Value::as_array)
+            .map(|raw| {
+                raw.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        Some(Self {
+            action,
+            targets,
+            local_category_path: entry
+                .get("local_category_path")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string(),
+            direction: entry
+                .get("direction")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string(),
+            contract: entry
+                .get("capture_contract")
+                .filter(|v| v.is_object())
+                .cloned(),
+        })
+    }
+}
+
+fn pending(engine: &Store, task: Option<&str>, limit: usize) -> Result<Vec<Analysis>, String> {
+    let conn = engine.connect().map_err(|e| e.to_string())?;
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, task_id, task_completed, execution_note,
+                    skill_phase_failed_skill_ids, tool_issues, evolution_suggestions
+               FROM execution_analyses
+              WHERE candidate_for_evolution = 1
+                AND analyzed_by = ?1
+                AND (?2 IS NULL OR task_id = ?2)
+              ORDER BY id
+              LIMIT ?3",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map(params![ANALYZER, task, limit as i64], |r| {
+            let raw: String = r.get(6)?;
+            let suggestions = serde_json::from_str::<Value>(&raw)
+                .ok()
+                .and_then(|v| v.as_array().cloned())
+                .unwrap_or_default()
+                .iter()
+                .filter_map(Suggestion::parse)
+                .collect();
+            Ok(Analysis {
+                id: r.get(0)?,
+                task_id: r.get(1)?,
+                completed: r.get::<_, i64>(2)? != 0,
+                note: r.get(3)?,
+                phase_failed: strings(r.get::<_, String>(4)?),
+                tool_issues: strings(r.get::<_, String>(5)?),
+                suggestions,
+            })
+        })
+        .map_err(|e| e.to_string())?;
+    rows.collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(|e| e.to_string())
+}
+
+pub(super) fn strings(raw: String) -> Vec<String> {
+    serde_json::from_str::<Value>(&raw)
+        .ok()
+        .and_then(|v| v.as_array().cloned())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(Value::as_str)
+        .map(str::to_string)
+        .collect()
+}
+
+#[derive(Default)]
+struct Done {
+    skipped: bool,
+    candidates: usize,
+    merged: usize,
+    rejected: usize,
+}
+
+pub(crate) use crate::evolution_triage::{Job, Outcome, triage};
+
+struct Frozen {
+    skills: Vec<(String, String, String)>,
+    events: Vec<(i64, String, String)>,
+    trust: Value,
+}
+
+fn freeze(engine: &Store, analysis: &Analysis) -> Frozen {
+    let Ok(conn) = engine.connect() else {
+        return Frozen {
+            skills: Vec::new(),
+            events: Vec::new(),
+            trust: json!({}),
+        };
+    };
+    let events = events(&conn, &analysis.task_id);
+    let skills = known_skills(&conn, analysis, &events);
+    let trust = trust_counts(&conn, &skills);
+    Frozen {
+        skills,
+        events,
+        trust,
+    }
+}
+
+fn intake(
+    engine: &Store,
+    evidence: &Store,
+    analysis: &Analysis,
+    session: &str,
+) -> Result<Done, String> {
+    let job = Trigger::new(analysis, session);
+    let conn = evidence.connect().map_err(|e| e.to_string())?;
+    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    let mut done = Done::default();
+    if job.checkpoint_seen(&tx)? {
+        done.skipped = true;
+        return Ok(done);
+    }
+
+    // The engine rows come from `skillrouter.db` and are read before this
+    // transaction; everything below reads through `tx`, because a second
+    // connection would not see the rows this transaction writes.
+    let frozen = freeze(engine, analysis);
+    let refs = build_refs(analysis, &frozen);
+    let ref_ids: Vec<&str> = refs.iter().map(|r| r.ref_id.as_str()).collect();
+    let (packet, packet_id) = packet_of(analysis, session, &ref_ids, &frozen);
+    job.insert(&tx, packet["scope"].clone())?;
+    write_refs(&tx, &refs, analysis, session, &job.now)?;
+    write_packet(&tx, &job, &packet, &packet_id)?;
+
+    let known: Vec<String> = frozen.skills.iter().map(|(id, _, _)| id.clone()).collect();
+    for suggestion in &analysis.suggestions {
+        let ctx = Job {
+            ref_ids: &ref_ids,
+            known: &known,
+            packet_id: &packet_id,
+            job_id: &job.job_id,
+            session,
+            now: &job.now,
+        };
+        match triage(&tx, analysis, suggestion, &ctx) {
+            Ok(Outcome::Rejected) => done.rejected += 1,
+            Ok(Outcome::Candidate) => done.candidates += 1,
+            Ok(Outcome::Merged) => done.merged += 1,
+            Err(error) => tracing::warn!(
+                "evolution intake: suggestion skipped for {}: {error}",
+                analysis.task_id
+            ),
+        }
+    }
+
+    job.complete(&tx, &packet_id)?;
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(done)
+}
+
+/// The trigger job and its checkpoint: one per `(session, task)`.
+struct Trigger<'a> {
+    analysis: &'a Analysis,
+    key: String,
+    checkpoint: String,
+    job_id: String,
+    now: String,
+}
+
+impl<'a> Trigger<'a> {
+    fn new(analysis: &'a Analysis, session: &'a str) -> Self {
+        let key = job_key(session, &analysis.task_id);
+        Self {
+            analysis,
+            checkpoint: format!("analysis_intake:{session}:{}", analysis.task_id),
+            job_id: format!("trg_{}", &sha256_hex(&key)[..24]),
+            key,
+            now: stamp_iso(),
+        }
+    }
+
+    fn checkpoint_seen(&self, tx: &Connection) -> Result<bool, String> {
+        tx.query_row(
+            "SELECT checkpoint_value FROM trigger_checkpoints WHERE checkpoint_name = ?1",
+            [&self.checkpoint],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()
+        .map(|seen| seen.is_some())
+        .map_err(|e| e.to_string())
+    }
+
+    fn insert(&self, tx: &Connection, scope: Value) -> Result<(), String> {
+        tx.execute(
+            "INSERT OR IGNORE INTO trigger_jobs
+                (job_id, trigger_type, reason, reason_tags_json, status, scope_json,
+                 manifest_watermark, evidence_profile, subprofile, profile_fallback,
+                 idempotency_key, created_at, scheduled_at)
+             VALUES (?1, 'ANALYSIS', 'task_finished', ?2, 'running', ?3, 0, ?4, ?5, 0,
+                     ?6, ?7, ?7)",
+            params![
+                self.job_id,
+                json!(["checkpoint:task_session_persisted"]).to_string(),
+                scope.to_string(),
+                PROFILE,
+                SUBPROFILE,
+                self.key,
+                self.now
+            ],
+        )
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+    }
+
+    fn complete(&self, tx: &Connection, packet_id: &str) -> Result<(), String> {
+        tx.execute(
+            "UPDATE trigger_jobs
+                SET status = 'completed', completed_at = ?2, result_ref = ?3
+              WHERE job_id = ?1",
+            params![self.job_id, self.now, packet_id],
+        )
+        .map_err(|e| e.to_string())?;
+        tx.execute(
+            "INSERT OR REPLACE INTO trigger_checkpoints
+                (checkpoint_name, checkpoint_value, updated_at)
+             VALUES (?1, ?2, ?3)",
+            params![self.checkpoint, self.analysis.id.to_string(), self.now],
+        )
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+    }
+}
+
+/// The packet the analysis is frozen into, and its deterministic id.
+fn packet_of(
+    analysis: &Analysis,
+    session: &str,
+    ref_ids: &[&str],
+    frozen: &Frozen,
+) -> (Value, String) {
+    let packet = json!({
+        "packet_type": "analysis",
+        "profile_name": PROFILE,
+        "subprofile": SUBPROFILE,
+        "manifest_watermark": 0,
+        "scope": {
+            "session_id": session,
+            "task_id": analysis.task_id,
+            "source_task_ids": [analysis.task_id],
+        },
+        "analysis": {
+            "analysis_id": analysis.id,
+            "task_id": analysis.task_id,
+            "task_completed": analysis.completed,
+            "execution_note": analysis.note,
+            "phase_failed_skill_ids": analysis.phase_failed,
+            "tool_issues": analysis.tool_issues,
+        },
+        "refs": ref_ids,
+        "trust": frozen.trust,
+    });
+    let mut hashed = packet.clone();
+    hashed["packet_id"] = json!("");
+    let id = format!("pkt_{}", &sha256_hex(&hashed.to_string())[..24]);
+    (packet, id)
+}
+
+fn write_refs(
+    tx: &Connection,
+    refs: &[Ref],
+    analysis: &Analysis,
+    session: &str,
+    now: &str,
+) -> Result<(), String> {
+    for r in refs {
+        let event = format!("evt_{}", &sha256_hex(&r.ref_id)[..24]);
+        tx.execute(
+            "INSERT OR IGNORE INTO resource_refs
+                (ref_id, ref_type, uri, session_id, task_id, producer, created_at,
+                 reliability, role, content_hash, preview, metadata_json,
+                 contains_secret, first_event_id, last_event_id,
+                 first_seen_watermark, last_seen_watermark)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 0, ?13, ?13, 0, 0)",
+            params![
+                r.ref_id,
+                r.ref_type,
+                r.uri,
+                session,
+                analysis.task_id,
+                r.producer,
+                now,
+                r.reliability,
+                r.role,
+                r.content_hash,
+                r.preview,
+                r.metadata.to_string(),
+                event
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+fn write_packet(
+    tx: &Connection,
+    job: &Trigger<'_>,
+    packet: &Value,
+    packet_id: &str,
+) -> Result<(), String> {
+    tx.execute(
+        "INSERT OR IGNORE INTO evidence_packets
+            (packet_id, trigger_job_id, packet_type, profile_name, subprofile,
+             manifest_watermark, build_status, redaction_status,
+             missing_ref_types_json, packet_json, packet_ref_id, created_at, updated_at)
+         VALUES (?1, ?2, 'analysis', ?3, ?4, 0, 'built', 'none', '[]', ?5, ?6, ?7, ?7)",
+        params![
+            packet_id,
+            job.job_id,
+            PROFILE,
+            SUBPROFILE,
+            packet.to_string(),
+            format!("packet:{packet_id}"),
+            job.now
+        ],
+    )
+    .map(|_| ())
+    .map_err(|e| e.to_string())
+}
+
+use serde_json::{Value, json};
+
+/// One packet reference (`resource_refs` row, materialised view only).
+struct Ref {
+    ref_id: String,
+    ref_type: &'static str,
+    uri: Option<String>,
+    producer: &'static str,
+    reliability: &'static str,
+    role: &'static str,
+    content_hash: Option<String>,
+    preview: String,
+    metadata: Value,
+}
+
+/// What the packet freezes from `skillrouter.db`, read before the evidence
+/// transaction opens.
+fn build_refs(analysis: &Analysis, frozen: &Frozen) -> Vec<Ref> {
+    let mut refs = analysis_refs(analysis);
+    refs.extend(skill_refs(&frozen.skills));
+    refs.extend(event_refs(&frozen.events));
+    refs
+}
+
+/// The analyzer's own row, plus the runtime snapshot §10 reads friction from.
+fn analysis_refs(analysis: &Analysis) -> Vec<Ref> {
+    vec![
+        Ref {
+            ref_id: format!("analysis:{}", analysis.task_id),
+            ref_type: "execution_analysis",
+            uri: None,
+            producer: "skillrouter_analysis",
+            reliability: "persisted",
+            role: "primary",
+            content_hash: None,
+            preview: analysis.note.chars().take(200).collect(),
+            metadata: json!({
+                "task_completed": analysis.completed,
+                "phase_failed_skill_ids": analysis.phase_failed,
+                "tool_issues": analysis.tool_issues,
+                "suggestion_count": analysis.suggestions.len(),
+            }),
+        },
+        Ref {
+            ref_id: format!("runtime_snapshot:task:{}", analysis.task_id),
+            ref_type: "runtime_snapshot",
+            uri: None,
+            producer: "skillrouter_trajectory",
+            reliability: "runtime",
+            role: "supporting",
+            content_hash: None,
+            preview: String::new(),
+            metadata: json!({
+                "status": if analysis.completed { "success" } else { "failed" },
+                "stop_reason": if analysis.completed { "" } else { "error" },
+            }),
+        },
+    ]
+}
+
+fn skill_refs(skills: &[(String, String, String)]) -> Vec<Ref> {
+    skills
+        .iter()
+        .map(|(skill_id, path, _)| {
+            let (hash, preview) = file_digest(path);
+            Ref {
+                ref_id: format!("skill_file:{skill_id}:{hash}"),
+                ref_type: "skill_file",
+                uri: Some(path.clone()),
+                producer: "skill_store",
+                reliability: "persisted",
+                role: "supporting",
+                content_hash: Some(hash),
+                preview,
+                metadata: json!({ "skill_id": skill_id, "path": path }),
+            }
+        })
+        .collect()
+}
+
+fn event_refs(events: &[(i64, String, String)]) -> Vec<Ref> {
+    events
+        .iter()
+        .map(|(row_id, skill_id, event_type)| Ref {
+            ref_id: format!("skill_event:{skill_id}:{event_type}:{row_id}"),
+            ref_type: "skill_event",
+            uri: None,
+            producer: "skill_store",
+            reliability: "runtime",
+            role: "supporting",
+            content_hash: None,
+            preview: format!("{event_type} {skill_id}"),
+            metadata: json!({
+                "skill_id": skill_id,
+                "skill_ids": [skill_id],
+                "event_type": event_type,
+                "status": if event_type == "fallback" { "failed" } else { "success" },
+            }),
+        })
+        .collect()
+}
+
+fn file_digest(path: &str) -> (String, String) {
+    match std::fs::read_to_string(path) {
+        Ok(body) => {
+            let preview = body.chars().take(200).collect();
+            (sha256_hex(&body)[..16].to_string(), preview)
+        }
+        Err(_) => (String::new(), String::new()),
+    }
+}
+
+fn known_skills(
+    conn: &Connection,
+    analysis: &Analysis,
+    events: &[(i64, String, String)],
+) -> Vec<(String, String, String)> {
+    let mut ids: Vec<String> = analysis
+        .suggestions
+        .iter()
+        .flat_map(|s| s.targets.clone())
+        .collect();
+    for (_, skill_id, _) in events {
+        ids.push(skill_id.clone());
+    }
+    ids.sort();
+    ids.dedup();
+    ids.into_iter()
+        .filter_map(|id| {
+            conn.query_row(
+                "SELECT path, name FROM skill_records WHERE skill_id = ?1",
+                [&id],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+            )
+            .optional()
+            .ok()
+            .flatten()
+            .map(|(path, name)| (id, path, name))
+        })
+        .collect()
+}
+
+fn events(conn: &Connection, task_id: &str) -> Vec<(i64, String, String)> {
+    let Ok(mut stmt) = conn.prepare(
+        "SELECT id, skill_id, event_type FROM skill_events WHERE task_id = ?1 ORDER BY id",
+    ) else {
+        return Vec::new();
+    };
+    let rows = stmt.query_map([task_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)));
+    rows.map(|rows| rows.filter_map(Result::ok).collect())
+        .unwrap_or_default()
+}
+
+/// Trust context §9.4 calls a secondary trigger source: recorded, not acted on.
+fn trust_counts(conn: &Connection, skills: &[(String, String, String)]) -> Value {
+    let mut out = serde_json::Map::new();
+    for (skill_id, _, _) in skills {
+        let mut row = serde_json::Map::new();
+        for outcome in ["success", "failure"] {
+            let count: i64 = conn
+                .query_row(
+                    "SELECT count(*) FROM skill_trust_observations
+                      WHERE skill_id = ?1 AND outcome = ?2",
+                    params![skill_id, outcome],
+                    |r| r.get(0),
+                )
+                .unwrap_or(0);
+            row.insert(outcome.to_string(), json!(count));
+        }
+        out.insert(skill_id.to_string(), Value::Object(row));
+    }
+    Value::Object(out)
+}
