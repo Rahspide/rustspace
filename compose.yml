@@ -19,6 +19,10 @@ services:
       - "127.0.0.1:7788:7788"
     volumes:
       - skillrouter-data:/data
+      # Evolution store lives on the host: the same SQLite files are used by
+      # manual `evolve --admit/--apply` runs and by the container, so the
+      # whole directory is mounted (WAL/SHM live beside the databases).
+      - /data/rustspace:/data/store
       - /home/user/.agents/skills:/home/user/.agents/skills:ro
       - /data/skills-cache:/home/user/.config/opencode/skills:ro
       - /home/user/.claude/skills:/home/user/.claude/skills:ro
@@ -29,8 +33,8 @@ services:
     environment:
       SKILLROUTER_DIRS: /home/user/.agents/skills,/home/user/.config/opencode/skills,/home/user/.claude/skills,/home/user/.local/optional-skills,/data/skills-config
       SKILLROUTER_DB: /data/index.db
-      SKILLROUTER_LEGACY_STORE: /data/skillrouter.db
-      SKILLROUTER_EVOLUTION_EVIDENCE_DB_PATH: /data/evidence.db
+      SKILLROUTER_LEGACY_STORE: /data/store/openspace.db
+      SKILLROUTER_EVOLUTION_EVIDENCE_DB_PATH: /data/store/evidence.db
       SKILLROUTER_MCP_ADDR: 0.0.0.0:8081
       SKILLROUTER_DASHBOARD_ADDR: 0.0.0.0:7788
       SKILLROUTER_LLM_URL: http://host.docker.internal:PORT/v1
