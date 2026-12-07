@@ -27,30 +27,28 @@ flowchart LR
 
 ## Quick start
 
-Requires Rust, Cargo, curl, and Python 3 for extracting the MCP session header. This isolates all data in a temporary directory; replace the skill path with your own.
+Requires Docker Compose, curl, and Python 3. Clone the repository and start the demo with five bundled skills:
 
 ```bash
-cargo build --release
-export SKILLROUTER_HOME="$(mktemp -d)"
-export XDG_DATA_HOME="$SKILLROUTER_HOME/data"
-export SKILLROUTER_DIRS="$SKILLROUTER_HOME/skills"
-mkdir -p "$SKILLROUTER_DIRS"
-./target/release/skillrouter init
-./target/release/skillrouter index
-./target/release/skillrouter serve-mcp &
-SERVER_PID=$!
-curl --retry 10 --retry-connrefused --retry-delay 0 -sS -D "$SKILLROUTER_HOME/headers" -o "$SKILLROUTER_HOME/initialize" \
+git clone "$SKILLROUTER_REPO_URL" # Set this to the URL of your SkillRouter repository.
+cd skillrouter
+docker compose -f compose.demo.yml build
+docker compose -f compose.demo.yml run --rm skillrouter skillrouter index
+docker compose -f compose.demo.yml up -d
+curl -fsS http://127.0.0.1:7788/search >/dev/null
+# Open http://127.0.0.1:7788/search in a browser.
+curl -sS -D headers.txt -o /dev/null \
   -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
   -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"curl","version":"1"}}}' http://127.0.0.1:8081/mcp
-SESSION=$(python3 -c 'import sys; print(next(x.split(":",1)[1].strip() for x in open(sys.argv[1]) if x.lower().startswith("mcp-session-id:")))' "$SKILLROUTER_HOME/headers")
+SESSION=$(python3 -c 'import sys; print(next(x.split(":",1)[1].strip() for x in open(sys.argv[1]) if x.lower().startswith("mcp-session-id:")))' headers.txt)
 curl -sS -o /dev/null -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
   -H "Mcp-Session-Id: $SESSION" -d '{"jsonrpc":"2.0","method":"notifications/initialized","params":{}}' http://127.0.0.1:8081/mcp
 curl -sS -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
-  -H "Mcp-Session-Id: $SESSION" -d '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}' http://127.0.0.1:8081/mcp
-kill "$SERVER_PID"
+  -H "Mcp-Session-Id: $SESSION" -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"search_skills","arguments":{"query":"python test"}}}' http://127.0.0.1:8081/mcp
+docker compose -f compose.demo.yml down
 ```
 
-The first index can be empty. Embeddings require a running compatible endpoint; indexing and search can fall back to lexical search. Remove the temporary directory using your environment's safe cleanup procedure.
+The named volume persists the index. `/search` needs no dashboard assets; the full dashboard requires a separate assets mount and `SKILLROUTER_DASHBOARD_DIST` pointing to it. Copy `.env.example` to `.env` to configure optional endpoints reachable from the container; container loopback is not host loopback. Embeddings fall back to lexical search. The HTTP client does not support HTTPS: use a local proxy or a plain-HTTP endpoint.
 
 ## Configuration
 

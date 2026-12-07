@@ -1,0 +1,22 @@
+services:
+  skillrouter:
+    build: .
+    init: true
+    mem_limit: 256m
+    pids_limit: 128
+    security_opt: ["no-new-privileges:true"]
+    ports:
+      - "127.0.0.1:8081:8081"
+      - "127.0.0.1:7788:7788"
+    volumes:
+      - skillrouter-demo-data:/data
+      - ./fixtures/demo-skills:/demo-skills:ro
+    environment:
+      SKILLROUTER_DIRS: /demo-skills
+      SKILLROUTER_LLM_URL: ${SKILLROUTER_LLM_URL:-http://127.0.0.1:PORT/v1}
+      SKILLROUTER_LLM_KEY: ${SKILLROUTER_LLM_KEY:-}
+      SKILLROUTER_LLM_MODEL: ${SKILLROUTER_LLM_MODEL:-OpenSpace}
+      EMBEDDING_BASE_URL: ${EMBEDDING_BASE_URL:-http://127.0.0.1:PORT/v1}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-embedding-model}
+volumes:
+  skillrouter-demo-data:

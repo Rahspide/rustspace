@@ -13,7 +13,7 @@ spec = importlib.util.spec_from_file_location('parity', Path(__file__).resolve()
 parity = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(parity)
 
-with tempfile.TemporaryDirectory(dir='/tmp/opencode') as tmp:
+with tempfile.TemporaryDirectory() as tmp:
     tmp = Path(tmp)
     golden = tmp / 'golden.json'
     golden.write_text(json.dumps({'queries': [

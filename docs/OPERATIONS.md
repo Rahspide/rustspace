@@ -9,7 +9,7 @@
 - `skillrouter-index.timer`: index every 5 minutes, first 2 minutes after boot.
 - `skillrouter-evolve.timer`: `evolve --drain` every 30 minutes, first 5 minutes after boot; never applies.
 - `skillrouter-metrics.timer`: metrics and UDP StatsD at `127.0.0.1:8125` every 60 seconds, first after 60 seconds.
-- `skillrouter-parity.timer`: intended six-hourly baseline comparison plus boot run and randomized delay. Its checked-in `OnCalendar` is split across two lines; validate with `systemd-analyze verify` and correct locally before enabling. The parity service expects the harness and baseline at its configured paths.
+- `skillrouter-parity.timer`: intended six-hourly baseline comparison plus boot run and randomized delay. Its checked-in `OnCalendar` is a single line; validate with `systemd-analyze verify` before enabling. The parity service expects the harness and baseline at its configured paths.
 
 ## Metrics and parity
 
