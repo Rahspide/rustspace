@@ -16,7 +16,11 @@ services:
       com.example.stack.updater: "false"
     ports:
       - "127.0.0.1:8081:8081"
+      # The dashboard stays on loopback for local checks and is also published on
+      # the LAN address only: the reverse proxy (dashboard.example.invalid) proxies to
+      # HOST_LAN_IP:7788.
       - "127.0.0.1:7788:7788"
+      - "HOST_LAN_IP:7788:7788"
     volumes:
       - skillrouter-data:/data
       # Evolution store lives on the host: the same SQLite files are used by
