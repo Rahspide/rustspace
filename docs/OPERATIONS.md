@@ -40,3 +40,14 @@ authentication** and exposes write tools (`fix_skill`, `upload_skill`), so it is
   meant for the trusted home network only.
 - rmcp rejects unknown `Host` headers; `SKILLROUTER_MCP_ALLOWED_HOSTS` lists the
   LAN and proxy names it should accept.
+
+### Workflow recordings
+
+`execute_task` writes bounded, best-effort recordings next to the legacy store
+under `recordings/<task_id>/`. Set `SKILLROUTER_RECORDINGS_DIR` to override the
+write location. Set `SKILLROUTER_WORKFLOW_ROOTS` to that same directory (or a
+comma-separated list of roots) for the dashboard to discover recordings. The
+Compose configuration uses `/data/store/recordings`; an unset or missing
+workflow root remains valid and shows no sessions. Recordings contain the task
+query and report summary: avoid putting secrets in either. Existing secret
+redaction is applied but cannot guarantee detection of every credential.

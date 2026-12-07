@@ -41,6 +41,7 @@ services:
       SKILLROUTER_DIRS: /home/user/.agents/skills,/home/user/.config/opencode/skills,/home/user/.claude/skills,/home/user/.local/optional-skills,/data/skills-config
       SKILLROUTER_DB: /data/index.db
       SKILLROUTER_LEGACY_STORE: /data/store/openspace.db
+      SKILLROUTER_WORKFLOW_ROOTS: /data/store/recordings
       SKILLROUTER_EVOLUTION_EVIDENCE_DB_PATH: /data/store/evidence.db
       SKILLROUTER_MCP_ADDR: 0.0.0.0:8081
       # rmcp rejects unknown Host headers; these are the LAN and proxy names.

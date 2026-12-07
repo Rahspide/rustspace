@@ -597,7 +597,7 @@ fn ratio(numerator: i64, denominator: i64) -> f64 {
 
 /// Microseconds since the Unix epoch for an ISO-8601 timestamp, naive or
 /// offset-bearing. Used only for ordering and duration math.
-fn ts_micros(text: &str) -> Option<i64> {
+pub(crate) fn ts_micros(text: &str) -> Option<i64> {
     let bytes = text.as_bytes();
     if bytes.len() < 19 {
         return None;
@@ -689,7 +689,7 @@ fn text_contains_secret(text: &str) -> bool {
         .any(|pattern| pattern.is_match(&cleaned))
 }
 
-fn redact_text(text: &str) -> String {
+pub(crate) fn redact_text(text: &str) -> String {
     let patterns = secret_patterns();
     let mut redacted = patterns[0]
         .replace_all(text, |captures: &Captures| {
@@ -5628,6 +5628,69 @@ fn mime_for(path: &FsPath) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn recorded_task_is_discoverable_and_has_trace() {
+        let dir = std::env::temp_dir().join(crate::store::mint_id("recording_test", "route"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("index.db");
+        let legacy = dir.join("store.db");
+        crate::schema::init_store(&legacy).unwrap();
+        let conn = crate::index::open(&db).unwrap();
+        conn.execute("INSERT INTO docs (skill_id,name,description,path,content_hash,body) VALUES ('alpha','alpha','demo','/demo','hash','body')", []).unwrap();
+        drop(conn);
+        let mut cfg = Config::from_env();
+        cfg.legacy_store = Some(legacy.clone());
+        cfg.llm_url = "invalid://no-network".into();
+        let mcp = crate::mcp::Mcp {
+            cfg: Arc::new(cfg.clone()),
+            db_path: Arc::new(db.clone()),
+        };
+        let response = mcp
+            .dispatch(
+                "execute_task",
+                json!({"task":"test workflow", "skill_name":"alpha"})
+                    .as_object()
+                    .unwrap(),
+            )
+            .await;
+        let response: Value = serde_json::from_str(&response).unwrap();
+        let task_id = response["task_id"].as_str().unwrap();
+        let report = mcp
+            .dispatch(
+                "report_task_result",
+                json!({"task_id":task_id,"status":"success","summary":"finished"})
+                    .as_object()
+                    .unwrap(),
+            )
+            .await;
+        assert_eq!(
+            serde_json::from_str::<Value>(&report).unwrap()["status"],
+            "recorded"
+        );
+        let roots = vec![dir.join("recordings")];
+        assert_eq!(discover_workflows(&roots).len(), 1);
+        let state = Arc::new(AppState {
+            legacy: Some(legacy),
+            evidence: dir.join("evidence.db"),
+            dist: None,
+            roots,
+            project_root: dir.clone(),
+            index_db: db,
+            cfg,
+            auth: None,
+        });
+        let Json(list) = list_workflows(State(state.clone())).await.ok().unwrap();
+        assert_eq!(list["count"], 1);
+        assert_eq!(list["items"][0]["instruction"], "test workflow");
+        let id = list["items"][0]["id"].as_str().unwrap().to_string();
+        let Json(detail) = workflow_detail(State(state), AxPath(id))
+            .await
+            .ok()
+            .unwrap();
+        assert!(detail["trace"]["events"].as_array().unwrap().len() >= 2);
+        assert_eq!(detail["status"], "success");
+    }
 
     #[test]
     fn redacts_assignments_bearer_cookies_and_sk_keys() {

@@ -15,6 +15,7 @@ pub mod llm;
 pub mod mcp;
 pub mod metrics;
 pub mod model;
+pub mod recording;
 pub mod schema;
 pub mod search;
 pub mod skills;

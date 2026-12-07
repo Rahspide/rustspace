@@ -95,9 +95,9 @@ async fn healthz() -> Json<Value> {
 }
 
 #[derive(Clone)]
-struct Mcp {
-    cfg: Arc<Config>,
-    db_path: Arc<PathBuf>,
+pub(crate) struct Mcp {
+    pub(crate) cfg: Arc<Config>,
+    pub(crate) db_path: Arc<PathBuf>,
 }
 
 /// The six OpenSpace tools exactly as the live server lists them, plus the two
@@ -204,13 +204,24 @@ impl ServerHandler for Mcp {
 }
 
 impl Mcp {
-    async fn dispatch(&self, tool: &str, args: &JsonObject) -> String {
+    pub(crate) async fn dispatch(&self, tool: &str, args: &JsonObject) -> String {
         match tool {
             "search_skills" => self.search_skills(args),
             "cloud_auth_flow" => cloud_auth_flow(args),
             "cloud_browse_skills" => cloud_browse_skills(self.cfg.legacy_store.as_deref(), args),
             "upload_skill" => upload_skill(args),
-            "execute_task" => skills::execute_task(&self.cfg, &self.db_path, args),
+            "execute_task" => {
+                let result = skills::execute_task(&self.cfg, &self.db_path, args);
+                let parsed: Value = serde_json::from_str(&result).unwrap_or_default();
+                let query = args.get("task").and_then(Value::as_str).unwrap_or("");
+                let id = parsed
+                    .get("task_id")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| crate::trajectory::new_task_id(query));
+                crate::recording::start(&self.cfg, &id, query, &parsed);
+                result
+            }
             "fix_skill" => skills::fix_skill(&self.cfg, &self.db_path, args).await,
             "get_skill" => self.get_skill(args),
             "list_skills" => self.list_skills(args),
@@ -292,6 +303,7 @@ impl Mcp {
         // that already carries a final row only skips the model.
         let chat: Arc<dyn Chat> = Arc::new(HttpChat::new(&self.cfg));
         let analyzed = analysis::analyze(&store, &chat, task_id);
+        crate::recording::finish(&self.cfg, task_id, completed, summary, analyzed.analyzed);
         // The row upgrade is the intake signal: a row that now carries
         // suggestions immediately becomes a trigger job, a packet and a
         // candidate. Best effort — a failure here never fails the report.
