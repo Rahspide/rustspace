@@ -38,7 +38,14 @@ use crate::search;
 use crate::skills;
 use crate::store::Store;
 use anyhow::{Context, Result};
-use axum::{Json, Router, routing::get};
+use axum::{
+    Json, Router,
+    extract::{Request, State},
+    http::{StatusCode, header},
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
+    routing::get,
+};
 use rmcp::ServerHandler;
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, JsonObject,
@@ -49,6 +56,7 @@ use rmcp::transport::streamable_http_server::{
     StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
 };
 use serde_json::Value;
+use std::future::IntoFuture;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
@@ -58,10 +66,15 @@ pub async fn serve(cfg: Config, db_path: PathBuf) -> Result<()> {
         cfg: Arc::new(cfg.clone()),
         db_path: Arc::new(db_path),
     });
-    let factory = handler.clone();
-    // rmcp only accepts `Host: localhost|127.0.0.1|::1` by default; requests
-    // through the LAN address or the internal.example reverse proxy carry their own
-    // Host header, so extra names come from the environment.
+    let token = match std::env::var("SKILLROUTER_MCP_TOKEN") {
+        Ok(token) if !token.is_empty() => Some(token),
+        Ok(_) => anyhow::bail!("SKILLROUTER_MCP_TOKEN must not be empty"),
+        Err(std::env::VarError::NotPresent) => {
+            tracing::warn!("SKILLROUTER_MCP_TOKEN is unset; MCP authentication is disabled");
+            None
+        }
+        Err(error) => return Err(error.into()),
+    };
     let mut allowed_hosts = vec!["localhost".to_string(), "127.0.0.1".into(), "::1".into()];
     if let Ok(extra) = std::env::var("SKILLROUTER_MCP_ALLOWED_HOSTS") {
         allowed_hosts.extend(
@@ -72,22 +85,79 @@ pub async fn serve(cfg: Config, db_path: PathBuf) -> Result<()> {
                 .map(str::to_string),
         );
     }
-    let http_config = StreamableHttpServerConfig::default().with_allowed_hosts(allowed_hosts);
-    let service: StreamableHttpService<Mcp, LocalSessionManager> = StreamableHttpService::new(
-        move || Ok((*factory).clone()),
-        Default::default(),
-        http_config,
-    );
-
-    let app = Router::new()
-        .route("/healthz", get(healthz))
-        .route_service("/mcp", service);
     let listener = tokio::net::TcpListener::bind(&cfg.mcp_addr)
         .await
         .with_context(|| format!("bind {}", cfg.mcp_addr))?;
+    let internal = if let Ok(addr) = std::env::var("SKILLROUTER_MCP_INTERNAL_ADDR") {
+        let listener = tokio::net::TcpListener::bind(&addr)
+            .await
+            .with_context(|| format!("bind {addr}"))?;
+        tracing::info!("internal mcp on http://{addr}/mcp");
+        Some(listener)
+    } else {
+        None
+    };
     tracing::info!("mcp on http://{}/mcp", cfg.mcp_addr);
-    axum::serve(listener, app).await?;
+    let app = mcp_router(handler.clone(), allowed_hosts.clone(), token);
+    if let Some(internal) = internal {
+        let internal_app = mcp_router(handler, allowed_hosts, None);
+        tokio::try_join!(
+            axum::serve(listener, app).into_future(),
+            axum::serve(internal, internal_app).into_future()
+        )?;
+    } else {
+        axum::serve(listener, app).await?;
+    }
     Ok(())
+}
+
+fn mcp_router(handler: Arc<Mcp>, allowed_hosts: Vec<String>, token: Option<String>) -> Router {
+    let service: StreamableHttpService<Mcp, LocalSessionManager> = StreamableHttpService::new(
+        move || Ok((*handler).clone()),
+        Default::default(),
+        StreamableHttpServerConfig::default().with_allowed_hosts(allowed_hosts),
+    );
+    let mut mcp = Router::new().route_service("/mcp", service);
+    if let Some(token) = token {
+        mcp = mcp.layer(middleware::from_fn_with_state(
+            Arc::new(token),
+            require_bearer,
+        ));
+    }
+    mcp.route("/healthz", get(healthz))
+}
+
+async fn require_bearer(
+    State(token): State<Arc<String>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let supplied = request
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "));
+    let valid = supplied.is_some_and(|supplied| {
+        let expected = token.as_bytes();
+        let supplied = supplied.as_bytes();
+        if expected.len() != supplied.len() {
+            return false;
+        }
+        let mut diff = 0u8;
+        for (&a, &b) in expected.iter().zip(supplied) {
+            diff |= std::hint::black_box(a ^ b);
+        }
+        diff == 0
+    });
+    if valid {
+        next.run(request).await
+    } else {
+        (
+            StatusCode::UNAUTHORIZED,
+            [(header::WWW_AUTHENTICATE, "Bearer")],
+        )
+            .into_response()
+    }
 }
 
 async fn healthz() -> Json<Value> {
@@ -597,6 +667,77 @@ fn upload_skill(args: &JsonObject) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn external_auth_and_internal_listener() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        async fn request(addr: std::net::SocketAddr, path: &str, auth: Option<&str>) -> String {
+            let body = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}"#;
+            let (method, body) = if path == "/healthz" {
+                ("GET", "")
+            } else {
+                ("POST", body)
+            };
+            let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+            let authorization = auth
+                .map(|value| format!("Authorization: {value}\r\n"))
+                .unwrap_or_default();
+            let request = format!(
+                "{method} {path} HTTP/1.1\r\nHost: localhost\r\nAccept: application/json, text/event-stream\r\nContent-Type: application/json\r\n{authorization}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(request.as_bytes()).await.unwrap();
+            let mut response = String::new();
+            stream.read_to_string(&mut response).await.unwrap();
+            response
+        }
+
+        let handler = Arc::new(Mcp {
+            cfg: Arc::new(Config::from_env()),
+            db_path: Arc::new(PathBuf::from("unused")),
+        });
+        let hosts = vec!["localhost".to_string()];
+        let external = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let external_addr = external.local_addr().unwrap();
+        let internal = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let internal_addr = internal.local_addr().unwrap();
+        let external_app = mcp_router(handler.clone(), hosts.clone(), Some("test-token".into()));
+        let internal_app = mcp_router(handler, hosts, None);
+        let external_task =
+            tokio::spawn(async move { axum::serve(external, external_app).await.unwrap() });
+        let internal_task =
+            tokio::spawn(async move { axum::serve(internal, internal_app).await.unwrap() });
+        let missing = request(external_addr, "/mcp", None).await;
+        assert!(missing.starts_with("HTTP/1.1 401"), "{missing}");
+        assert!(
+            missing
+                .to_ascii_lowercase()
+                .contains("www-authenticate: bearer")
+        );
+        assert!(
+            request(external_addr, "/mcp", Some("Bearer wrong"))
+                .await
+                .starts_with("HTTP/1.1 401")
+        );
+        assert!(
+            request(external_addr, "/mcp", Some("Bearer test-token"))
+                .await
+                .starts_with("HTTP/1.1 200")
+        );
+        assert!(
+            request(external_addr, "/healthz", None)
+                .await
+                .starts_with("HTTP/1.1 200")
+        );
+        assert!(
+            request(internal_addr, "/mcp", None)
+                .await
+                .starts_with("HTTP/1.1 200")
+        );
+        external_task.abort();
+        internal_task.abort();
+    }
 
     fn enabled_tools() -> Value {
         serde_json::from_str(include_str!("../fixtures/tools-schema.json")).unwrap()

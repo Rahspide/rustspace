@@ -32,16 +32,22 @@ Back up the three SQLite databases consistently (SQLite backup API or stopped wr
 
 ## Container deployment
 
-compose can build `compose.yml` from the git host as `rustspace:latest`. Supply a host-local `.env` containing `SKILLROUTER_LLM_KEY`; it is not tracked or built into the image. compose must provision the file in the checked-out project directory before rendering. The named `/data` volume is writable by UID 65534; existing volumes and imported SQLite snapshots must be owned by that UID. The five host skill roots are read-only and must be traversable by UID 65534, including symlink targets. Run `docker compose run --rm skillrouter skillrouter index` initially and schedule reindexing separately; `serve` does not index. Import consistent SQLite backups into the volume if retaining history. The standalone `/search` page is available; the full dashboard requires a separately supplied `SKILLROUTER_DASHBOARD_DIST` mount. Host services referenced through `host.docker.internal` must listen on a Docker-reachable address, not only host loopback. Ports 8081 and 7788 conflict with existing listeners; coordinate cutover without running both on the same ports. Evolution apply cannot write to read-only skill roots. The compose service does not replace systemd index, evolution, metrics or parity timers.
+compose can build `compose.yml` from the git host as `rustspace:latest`. Supply a host-local `.env` containing `SKILLROUTER_LLM_KEY` and `SKILLROUTER_MCP_TOKEN`; it is not tracked or built into the image. compose must provision the file in the checked-out project directory before rendering. The named `/data` volume is writable by UID 65534; existing volumes and imported SQLite snapshots must be owned by that UID. The five host skill roots are read-only and must be traversable by UID 65534, including symlink targets. Run `docker compose run --rm skillrouter skillrouter index` initially and schedule reindexing separately; `serve` does not index. Import consistent SQLite backups into the volume if retaining history. The standalone `/search` page is available; the full dashboard requires a separately supplied `SKILLROUTER_DASHBOARD_DIST` mount. Host services referenced through `host.docker.internal` must listen on a Docker-reachable address, not only host loopback. Ports 8081 and 7788 conflict with existing listeners; coordinate cutover without running both on the same ports. Evolution apply cannot write to read-only skill roots. The compose service does not replace systemd index, evolution, metrics or parity timers.
 
 ## Network exposure
 
 - The dashboard listens on loopback and on `HOST_LAN_IP:7788`; the reverse proxy
   (`dashboard.example.invalid`) proxies to the LAN address.
-- The MCP endpoint listens on loopback and on `HOST_LAN_IP:8081` (route
-  `mcp.example.invalid`), published at the user's request. It has **no
-authentication** and exposes write tools (`fix_skill`, `upload_skill`), so it is
-  meant for the trusted home network only.
+- The main MCP listener (`SKILLROUTER_MCP_ADDR`, container port 8081) requires
+  `Authorization: Bearer <token>` on `/mcp` when `SKILLROUTER_MCP_TOKEN` is set;
+  `/healthz` stays open. When unset, authentication is disabled with a warning.
+  Compose requires the token in compose's host-local `.env`; it is supplied via
+  environment only. Rotate it by editing `.env` and recreating the container.
+- The optional internal listener (`SKILLROUTER_MCP_INTERNAL_ADDR`, container
+  port 8083) is unauthenticated and is published only on host loopback as
+  `127.0.0.1:8081`, preserving local clients. Do not expose it on the LAN.
+- LAN `http://HOST_LAN_IP:8081` transmits the bearer token in cleartext;
+  `https://mcp.example.invalid/mcp` uses HTTPS.
 - rmcp rejects unknown `Host` headers; `SKILLROUTER_MCP_ALLOWED_HOSTS` lists the
   LAN and proxy names it should accept.
 

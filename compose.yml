@@ -15,7 +15,7 @@ services:
       stack.owner: user
       com.example.stack.updater: "false"
     ports:
-      - "127.0.0.1:8081:8081"
+      - "127.0.0.1:8081:8083"
       - "HOST_LAN_IP:8081:8081"
       # The dashboard stays on loopback for local checks and is also published on
       # the LAN address only: the reverse proxy (dashboard.example.invalid) proxies to
@@ -44,6 +44,8 @@ services:
       SKILLROUTER_WORKFLOW_ROOTS: /data/store/recordings
       SKILLROUTER_EVOLUTION_EVIDENCE_DB_PATH: /data/store/evidence.db
       SKILLROUTER_MCP_ADDR: 0.0.0.0:8081
+      SKILLROUTER_MCP_INTERNAL_ADDR: 0.0.0.0:8083
+      SKILLROUTER_MCP_TOKEN: ${SKILLROUTER_MCP_TOKEN:?set SKILLROUTER_MCP_TOKEN in the compose .env}
       # rmcp rejects unknown Host headers; these are the LAN and proxy names.
       SKILLROUTER_MCP_ALLOWED_HOSTS: HOST_LAN_IP:8081,mcp.example.invalid
       SKILLROUTER_DASHBOARD_ADDR: 0.0.0.0:7788
