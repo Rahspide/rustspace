@@ -28,7 +28,7 @@ services:
       # whole directory is mounted (WAL/SHM live beside the databases).
       - /data/rustspace:/data/store
       # Built SPA from the retired Python repo; the Rust dashboard serves it as-is.
-      - /data/dashboard-dist:/dashboard:ro
+      - ./dashboard/dist:/dashboard:ro
       - /home/user/.agents/skills:/home/user/.agents/skills:ro
       - /data/skills-cache:/home/user/.config/opencode/skills:ro
       - /home/user/.claude/skills:/home/user/.claude/skills:ro
