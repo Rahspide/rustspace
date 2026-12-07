@@ -24,7 +24,7 @@ pub trait Chat: Send + Sync {
     fn complete(&self, system: &str, user: &str) -> Result<String, EngineError>;
 }
 
-/// The production `Chat`: local the gateway by default, `Config` decides.
+/// The production `Chat`, configured by `Config`.
 pub struct HttpChat {
     url: String,
     model: String,
@@ -34,7 +34,7 @@ pub struct HttpChat {
 impl HttpChat {
     pub fn new(cfg: &Config) -> Self {
         Self {
-            url: format!("{}/chat/completions", cfg.llm_url.trim_end_matches('/')),
+            url: cfg.llm_url.trim().trim_end_matches('/').to_string(),
             model: cfg.llm_model.clone(),
             key: cfg.llm_key.clone(),
         }
@@ -43,6 +43,9 @@ impl HttpChat {
 
 impl Chat for HttpChat {
     fn complete(&self, system: &str, user: &str) -> Result<String, EngineError> {
+        if self.url.is_empty() {
+            return Err(EngineError::Model("SKILLROUTER_LLM_URL is not set".into()));
+        }
         let payload = serde_json::json!({
             "model": self.model,
             "temperature": 0.2,
@@ -54,7 +57,12 @@ impl Chat for HttpChat {
         });
         // `post_json` owns the 120 s socket timeout. The key goes only into the
         // Authorization header and never into a log line or an error message.
-        index::post_json(&self.url, &payload, &self.key).map_err(http_error)
+        index::post_json(
+            &format!("{}/chat/completions", self.url),
+            &payload,
+            &self.key,
+        )
+        .map_err(http_error)
     }
 }
 

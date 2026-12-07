@@ -311,16 +311,21 @@ pub fn rebuild(cfg: &Config, conn: &mut rusqlite::Connection) -> Result<IndexSta
 
         // ponytail: sequential requests; ~70 ms each locally. Add a small
         // worker pool only if indexing grows past a few thousand skills.
-        match embed(cfg, &name, &description, &parsed.body) {
-            Ok(vec) => {
-                store_embedding(conn, &skill_id, &vec)?;
-                embedded_ids.insert(skill_id.clone());
-                stats.embedded += 1;
-            }
-            Err(err) => {
-                tracing::warn!(skill = %skill_id, %err, "embedding failed, lexical only");
-                conn.execute("DELETE FROM embeddings WHERE skill_id = ?1", [&skill_id])?;
-                embedded_ids.remove(&skill_id);
+        if cfg.embed_url.trim().is_empty() {
+            conn.execute("DELETE FROM embeddings WHERE skill_id = ?1", [&skill_id])?;
+            embedded_ids.remove(&skill_id);
+        } else {
+            match embed(cfg, &name, &description, &parsed.body) {
+                Ok(vec) => {
+                    store_embedding(conn, &skill_id, &vec)?;
+                    embedded_ids.insert(skill_id.clone());
+                    stats.embedded += 1;
+                }
+                Err(err) => {
+                    tracing::warn!(skill = %skill_id, %err, "embedding failed, lexical only");
+                    conn.execute("DELETE FROM embeddings WHERE skill_id = ?1", [&skill_id])?;
+                    embedded_ids.remove(&skill_id);
+                }
             }
         }
 

@@ -26,7 +26,7 @@ pub struct Config {
     /// Root that holds `staging/` and the evolution artifacts.
     pub evolution_root: PathBuf,
     /// OpenAI-compatible chat endpoint for `fix_skill` and the evolution
-    /// authoring path. Local the gateway by default.
+    /// authoring path. Empty when not configured.
     pub llm_url: String,
     pub llm_model: String,
     /// Bearer for the chat endpoint from `SKILLROUTER_LLM_KEY`.
@@ -100,11 +100,10 @@ impl Config {
             index_db: env_path("SKILLROUTER_DB")
                 .unwrap_or_else(|| data_home.join("skillrouter/index.db")),
             embed_url: std::env::var("EMBEDDING_BASE_URL")
-                .unwrap_or_else(|_| "http://127.0.0.1:PORT/v1".into())
+                .unwrap_or_default()
                 .trim_end_matches('/')
                 .to_string(),
-            embed_model: std::env::var("EMBEDDING_MODEL")
-                .unwrap_or_else(|_| "embedding-model".into()),
+            embed_model: std::env::var("EMBEDDING_MODEL").unwrap_or_default(),
             embed_key: std::env::var("EMBEDDING_API_KEY").unwrap_or_default(),
             mcp_addr: std::env::var("SKILLROUTER_MCP_ADDR")
                 .unwrap_or_else(|_| "127.0.0.1:8081".into()),
@@ -115,11 +114,10 @@ impl Config {
             evidence_db,
             evolution_root,
             llm_url: std::env::var("SKILLROUTER_LLM_URL")
-                .unwrap_or_else(|_| "http://127.0.0.1:PORT/v1".into())
+                .unwrap_or_default()
                 .trim_end_matches('/')
                 .to_string(),
-            llm_model: std::env::var("SKILLROUTER_LLM_MODEL")
-                .unwrap_or_else(|_| "OpenSpace".into()),
+            llm_model: std::env::var("SKILLROUTER_LLM_MODEL").unwrap_or_default(),
             llm_key: non_empty("SKILLROUTER_LLM_KEY").unwrap_or_default(),
         }
     }

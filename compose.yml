@@ -57,6 +57,7 @@ services:
       # thinking-block models (model-name, model-name) are not usable.
       SKILLROUTER_LLM_MODEL: model-name
       EMBEDDING_BASE_URL: http://host.docker.internal:PORT/v1
+      EMBEDDING_MODEL: embedding-model
     extra_hosts:
       - "host.docker.internal:host-gateway"
     healthcheck:

@@ -315,6 +315,9 @@ pub async fn fix_skill(cfg: &Config, db_path: &Path, args: &JsonObject) -> Strin
     if direction.is_empty() {
         return error_json("direction is required");
     }
+    if cfg.llm_url.trim().is_empty() {
+        return status_error("SKILLROUTER_LLM_URL is not set");
+    }
 
     let target = match resolve_target(cfg, db_path, args) {
         Ok(target) => target,

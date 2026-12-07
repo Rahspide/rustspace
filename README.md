@@ -59,7 +59,7 @@ extra_hosts:
 
 Run Compose with `-f compose.demo.yml -f <override-file>` on each command. The service must listen on an interface reachable from the container; host loopback is not container loopback. The HTTP client does not support HTTPS: use a local proxy or a plain-HTTP endpoint. Optional embedding settings are in `.env.example`.
 
-Outside the demo, the application defaults in `src/config.rs` are deployment-specific examples (`127.0.0.1:PORT`, `127.0.0.1:PORT`, `OpenSpace`, and `embedding-model`); set explicit values for your deployment.
+Without an embedding URL, indexing and search use lexical-only mode. `fix_skill` and `report_task_result` analysis require an LLM; a report is still recorded if analysis cannot run.
 
 ## Configuration
 
@@ -69,8 +69,10 @@ Outside the demo, the application defaults in `src/config.rs` are deployment-spe
 | `SKILLROUTER_DB` | `$XDG_DATA_HOME/skillrouter/index.db` | Search index |
 | `SKILLROUTER_W_LEX` | `0.1` | Lexical ranking weight, range 0–1; production uses 0.5. Other weights remain constants. |
 | `SKILLROUTER_MCP_ADDR` | `127.0.0.1:8081` | MCP listener |
-| `SKILLROUTER_LLM_URL` | `http://127.0.0.1:PORT/v1` | Chat endpoint |
-| `EMBEDDING_BASE_URL` | `http://127.0.0.1:PORT/v1` | Embedding endpoint |
+| `SKILLROUTER_LLM_URL` | unset | Chat endpoint; model-backed tools are disabled without it |
+| `SKILLROUTER_LLM_MODEL` | unset | Chat model |
+| `EMBEDDING_BASE_URL` | unset | Embedding endpoint; unset uses lexical search |
+| `EMBEDDING_MODEL` | unset | Embedding model |
 
 See [configuration](docs/CONFIGURATION.md) for all settings and fallback paths.
 

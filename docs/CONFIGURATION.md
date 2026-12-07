@@ -18,12 +18,12 @@ Environment is read by the process. Unless stated otherwise, unset variables use
 | `SKILLROUTER_SESSION_ID` | `local` | Session scope for intake idempotency; `src/evolution.rs:82` |
 | `SKILLROUTER_EVOLUTION_SEMANTIC` | false | Enable optional FIX semantic review, warnings only; `src/evolution_authoring.rs:92` |
 | `SKILLROUTER_EVOLUTION_BEHAVIOR_EVAL` | false | Enable behavior-evaluation path, whose built-in worker cannot approve; `src/evolution_authoring.rs:96` |
-| `SKILLROUTER_LLM_URL` | `http://127.0.0.1:PORT/v1` | OpenAI-compatible chat base URL; `src/config.rs:117` |
-| `SKILLROUTER_LLM_MODEL` | `OpenSpace` | Chat model; `src/config.rs:121` |
+| `SKILLROUTER_LLM_URL` | unset | OpenAI-compatible chat base URL; `src/config.rs:117` |
+| `SKILLROUTER_LLM_MODEL` | unset | Chat model; `src/config.rs:121` |
 | `SKILLROUTER_LLM_KEY` | empty | Chat bearer credential; `src/config.rs:123` |
 | `SKILLROUTER_PIDFILE` | unset | PID file used for process metrics; `src/metrics.rs:104` |
-| `EMBEDDING_BASE_URL` | `http://127.0.0.1:PORT/v1` | OpenAI-compatible embedding base URL; `src/config.rs:102` |
-| `EMBEDDING_MODEL` | `embedding-model` | Embedding model; `src/config.rs:106` |
+| `EMBEDDING_BASE_URL` | unset | OpenAI-compatible embedding base URL; `src/config.rs:102` |
+| `EMBEDDING_MODEL` | unset | Embedding model; `src/config.rs:106` |
 | `EMBEDDING_API_KEY` | empty | Embedding bearer credential; `src/config.rs:108` |
 | `XDG_DATA_HOME` | `$HOME/.local/share` | Base for default database paths; `src/config.rs:67` |
 | `HOME` | `.` | Base for default skill roots and data home; `src/config.rs:60`, `src/config.rs:70` |

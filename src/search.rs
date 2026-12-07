@@ -106,7 +106,11 @@ pub fn search(
         W_LEX_WEAK
     };
     // The query vector is optional: without it the ranking stays lexical.
-    let query_vec = embed_query(cfg, query).ok();
+    let query_vec = if cfg.embed_url.trim().is_empty() {
+        None
+    } else {
+        embed_query(cfg, query).ok()
+    };
     let query_words = words(query);
 
     let mut scored: Vec<(f64, SearchHit)> = Vec::with_capacity(head.len().max(limit));
