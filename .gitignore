@@ -6,3 +6,8 @@
 
 # Python scratch from the parity harness
 __pycache__/
+
+/dashboard/node_modules/
+/dashboard/*.tsbuildinfo
+/dashboard/vite.config.js
+/dashboard/vite.config.d.ts
