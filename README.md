@@ -27,10 +27,10 @@ flowchart LR
 
 ## Quick start
 
-Requires Docker Compose, curl, and Python 3. Clone the repository and start the demo with five bundled skills:
+Requires Docker Compose, curl, and Python 3. Replace `<repository-url>` with the real URL, which will be set at publication. Start the demo with five bundled skills:
 
 ```bash
-git clone "$SKILLROUTER_REPO_URL" # Set this to the URL of your SkillRouter repository.
+git clone <repository-url>
 cd skillrouter
 docker compose -f compose.demo.yml build
 docker compose -f compose.demo.yml run --rm skillrouter skillrouter index
@@ -48,7 +48,18 @@ curl -sS -H 'Content-Type: application/json' -H 'Accept: application/json, text/
 docker compose -f compose.demo.yml down
 ```
 
-The named volume persists the index. `/search` needs no dashboard assets; the full dashboard requires a separate assets mount and `SKILLROUTER_DASHBOARD_DIST` pointing to it. Copy `.env.example` to `.env` to configure optional endpoints reachable from the container; container loopback is not host loopback. Embeddings fall back to lexical search. The HTTP client does not support HTTPS: use a local proxy or a plain-HTTP endpoint.
+The named volume persists the index. `/search` needs no dashboard assets; the full dashboard requires a separate assets mount and `SKILLROUTER_DASHBOARD_DIST` pointing to it. The demo leaves the LLM and embedding settings empty: `search_skills` uses lexical search without an LLM. `execute_task` also needs no LLM: it returns skill guidance for the caller to execute; model-backed operations such as `fix_skill` need an LLM.
+
+To configure an LLM, copy `.env.example` to `.env`, set `SKILLROUTER_LLM_URL` to a reachable OpenAI-compatible base URL, `SKILLROUTER_LLM_MODEL` to its model, and `SKILLROUTER_LLM_KEY` if required. For a service on the Docker host, use `http://host.docker.internal:<port>/v1` on Docker Desktop. On Linux, add this mapping in a local Compose override under `services.skillrouter`:
+
+```yaml
+extra_hosts:
+  - "host.docker.internal:host-gateway"
+```
+
+Run Compose with `-f compose.demo.yml -f <override-file>` on each command. The service must listen on an interface reachable from the container; host loopback is not container loopback. The HTTP client does not support HTTPS: use a local proxy or a plain-HTTP endpoint. Optional embedding settings are in `.env.example`.
+
+Outside the demo, the application defaults in `src/config.rs` are deployment-specific examples (`127.0.0.1:PORT`, `127.0.0.1:PORT`, `OpenSpace`, and `embedding-model`); set explicit values for your deployment.
 
 ## Configuration
 

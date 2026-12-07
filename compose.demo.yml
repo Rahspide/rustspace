@@ -13,10 +13,10 @@ services:
       - ./fixtures/demo-skills:/demo-skills:ro
     environment:
       SKILLROUTER_DIRS: /demo-skills
-      SKILLROUTER_LLM_URL: ${SKILLROUTER_LLM_URL:-http://127.0.0.1:PORT/v1}
+      SKILLROUTER_LLM_URL: ${SKILLROUTER_LLM_URL:-}
       SKILLROUTER_LLM_KEY: ${SKILLROUTER_LLM_KEY:-}
-      SKILLROUTER_LLM_MODEL: ${SKILLROUTER_LLM_MODEL:-OpenSpace}
-      EMBEDDING_BASE_URL: ${EMBEDDING_BASE_URL:-http://127.0.0.1:PORT/v1}
-      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-embedding-model}
+      SKILLROUTER_LLM_MODEL: ${SKILLROUTER_LLM_MODEL:-}
+      EMBEDDING_BASE_URL: ${EMBEDDING_BASE_URL:-}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-}
 volumes:
   skillrouter-demo-data:
