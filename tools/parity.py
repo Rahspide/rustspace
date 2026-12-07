@@ -389,6 +389,92 @@ def prune(hist, keep):
 
 
 # ---------------------------------------------------------------------------
+# judged
+# ---------------------------------------------------------------------------
+
+def cmd_judged(args):
+    golden = json.loads(Path(args.golden).read_text(encoding="utf-8"))
+    entries = golden.get("queries", [])
+    if not entries or not any(not e.get("no_relevant") for e in entries):
+        print(f"golden {args.golden} has no scored queries", file=sys.stderr)
+        return 2
+    mcp = Mcp(args.endpoint)
+    rows, excluded, latencies = [], [], []
+    for entry in entries:
+        query = entry["query"]
+        row = {"query": query, "ok": False, "hits": 0, "unjudged": [],
+               "top": None, "latency_ms": None, "truth": []}
+        try:
+            results, latency = mcp.search(query, 10)
+            ids = [r["name"] for r in results[:10]]
+            truth = {c["skill_id"]: c["relevant"] for c in entry["candidates"]}
+            row.update(ok=True, latency_ms=latency, top=ids[0] if ids else None,
+                       truth=[bool(truth.get(name, False)) for name in ids],
+                       unjudged=[name for name in ids if name not in truth])
+            row["hits"] = sum(row["truth"])
+        except McpError as exc:
+            row["error"] = str(exc)
+        if entry.get("no_relevant"):
+            excluded.append(row)
+        else:
+            rows.append(row)
+            if row["ok"]:
+                latencies.append(row["latency_ms"])
+
+    n = len(rows)
+    overall = {"scored": n, "excluded": len(excluded),
+               "answered": sum(r["ok"] for r in rows),
+               "median_ms": statistics.median(latencies) if latencies else 0,
+               "p90_ms": p90(latencies)}
+    for k in (1, 3, 10):
+        overall[f"p{k}"] = 100 * sum(sum(r["truth"][:k]) / k for r in rows) / n
+        overall[f"h{k}"] = 100 * sum(any(r["truth"][:k]) for r in rows) / n
+    unjudged = [name for row in rows for name in row["unjudged"]]
+    thresholds = {"p1": args.min_p1, "p3": args.min_p3,
+                  "p10": args.min_p10, "h10": args.min_h10}
+    low = [f"{key.upper()} {overall[key]:.2f} < {floor:g}"
+           for key, floor in thresholds.items() if overall[key] < floor]
+    if overall["answered"] < n / 2:
+        verdict, code = f"inconclusive: only {overall['answered']}/{n} answered", 2
+    elif unjudged:
+        verdict, code = f"inconclusive: {len(unjudged)} unjudged candidate(s), extend the pool", 2
+    elif low:
+        verdict, code = "REGRESSION: " + ", ".join(low), 1
+    else:
+        verdict, code = "pass", 0
+    stamp = datetime.now().astimezone().isoformat(timespec="seconds")
+    rows.sort(key=lambda r: (r["ok"], r["hits"], -len(r["unjudged"]), r["query"]))
+    metrics = "  ".join(f"{key.upper()} {overall[key]:.2f}%" for key in ("p1", "p3", "p10", "h1", "h3", "h10"))
+    def cell(value):
+        return str(value).replace("|", "\\|").replace("\n", " ")
+    lines = ["# Judged skill search parity", "", f"- when: {stamp}",
+             f"- endpoint: `{args.endpoint}`", f"- baseline: `{args.golden}` (captured {golden.get('captured_at', '?')})",
+             f"- scored: {n}; answered: {overall['answered']}; excluded no_relevant: {len(excluded)}",
+             "- no_relevant queries: " + (", ".join(cell(r["query"]) for r in excluded) or "none"),
+             "- unjudged IDs: " + (", ".join(cell(x) for x in sorted(set(unjudged))) or "none"),
+             f"- metrics: {metrics}",
+             f"- latency: median {overall['median_ms']:.0f} ms; p90 {overall['p90_ms']} ms",
+             "- thresholds: " + ", ".join(f"{key.upper()} ≥ {value:g}%" for key, value in thresholds.items()),
+             f"- verdict: **{verdict}**", "", "| query | hits in top-10 | unjudged | latency ms | top result |",
+             "|---|---:|---|---:|---|"]
+    for r in rows:
+        lines.append(f"| {cell(r['query'])} | {r['hits'] if r['ok'] else 'error'} | {cell(', '.join(r['unjudged'])) or '-'} | {r['latency_ms'] if r['ok'] else '-'} | {cell(r.get('top') or r.get('error') or '-')} |")
+    payload = {"when": stamp, "endpoint": args.endpoint, "baseline": args.golden,
+               "baseline_captured_at": golden.get("captured_at"), "verdict": verdict,
+               "thresholds": thresholds, "overall": overall, "unjudged_ids": sorted(set(unjudged)),
+               "unjudged_count": len(unjudged), "queries": rows, "excluded": excluded}
+    report = "\n".join(lines) + "\n"
+    write_report(Path(args.report), report, payload)
+    if args.history_dir:
+        hist = Path(args.history_dir)
+        hist.mkdir(parents=True, exist_ok=True)
+        write_report(hist / f"parity-{utc_stamp()}.md", report, payload)
+        prune(hist, args.keep)
+    print(f"{metrics}  median {overall['median_ms']:.0f} ms  p90 {overall['p90_ms']} ms  n={overall['answered']}/{n}  unjudged={len(unjudged)}")
+    print(verdict)
+    return code
+
+# ---------------------------------------------------------------------------
 # CLI
 # ---------------------------------------------------------------------------
 
@@ -411,6 +497,16 @@ def main(argv=None):
     cmp_.add_argument("--history-dir", help="also write parity-<ts>.md here and prune")
     cmp_.add_argument("--keep", type=int, default=30)
     cmp_.set_defaults(func=cmd_compare)
+
+    judged = sub.add_parser("judged", help="score results against the judged golden pool")
+    judged.add_argument("--golden", required=True)
+    judged.add_argument("--endpoint", required=True)
+    judged.add_argument("--report", required=True)
+    judged.add_argument("--history-dir")
+    judged.add_argument("--keep", type=int, default=30)
+    for metric, default in (("p1", 74), ("p3", 56), ("p10", 31), ("h10", 98)):
+        judged.add_argument(f"--min-{metric}", type=float, default=default)
+    judged.set_defaults(func=cmd_judged)
 
     args = ap.parse_args(argv)
     return args.func(args)

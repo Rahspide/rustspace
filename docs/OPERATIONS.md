@@ -22,6 +22,10 @@ python3 tools/parity.py compare --baseline baseline.json --endpoint http://127.0
 
 Compare writes Markdown and JSON; exit 0 means within thresholds, 1 regression, 2 inconclusive. Optional `--history-dir` retains timestamped reports with `--keep`.
 
+## Judged parity timer
+
+Configure the six-hour parity service to run `judged --golden /home/user/.local/share/opencode/skill-search/golden-v2-pool.json` with its endpoint, report and history paths. This change does not update the installed unit. Extend the judged pool when a report lists unjudged candidates; that verdict is inconclusive.
+
 ## Backup and rollback
 
 Back up the three SQLite databases consistently (SQLite backup API or stopped writers), skill roots and evolution staging. Before an apply inspect its action and validation. FIX creates a timestamped file backup; restoring it does not roll back database lineage. For a full rollback stop writers, restore a mutually consistent snapshot of databases and files, and reindex. Apply is always an explicit operator action, never a timer action.
