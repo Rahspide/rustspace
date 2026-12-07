@@ -59,10 +59,24 @@ pub async fn serve(cfg: Config, db_path: PathBuf) -> Result<()> {
         db_path: Arc::new(db_path),
     });
     let factory = handler.clone();
+    // rmcp only accepts `Host: localhost|127.0.0.1|::1` by default; requests
+    // through the LAN address or the internal.example reverse proxy carry their own
+    // Host header, so extra names come from the environment.
+    let mut allowed_hosts = vec!["localhost".to_string(), "127.0.0.1".into(), "::1".into()];
+    if let Ok(extra) = std::env::var("SKILLROUTER_MCP_ALLOWED_HOSTS") {
+        allowed_hosts.extend(
+            extra
+                .split(',')
+                .map(str::trim)
+                .filter(|host| !host.is_empty())
+                .map(str::to_string),
+        );
+    }
+    let http_config = StreamableHttpServerConfig::default().with_allowed_hosts(allowed_hosts);
     let service: StreamableHttpService<Mcp, LocalSessionManager> = StreamableHttpService::new(
         move || Ok((*factory).clone()),
         Default::default(),
-        StreamableHttpServerConfig::default(),
+        http_config,
     );
 
     let app = Router::new()

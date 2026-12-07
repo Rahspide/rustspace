@@ -43,6 +43,8 @@ services:
       SKILLROUTER_LEGACY_STORE: /data/store/openspace.db
       SKILLROUTER_EVOLUTION_EVIDENCE_DB_PATH: /data/store/evidence.db
       SKILLROUTER_MCP_ADDR: 0.0.0.0:8081
+      # rmcp rejects unknown Host headers; these are the LAN and proxy names.
+      SKILLROUTER_MCP_ALLOWED_HOSTS: HOST_LAN_IP:8081,mcp.example.invalid
       SKILLROUTER_DASHBOARD_ADDR: 0.0.0.0:7788
       SKILLROUTER_DASHBOARD_DIST: /dashboard
       SKILLROUTER_LLM_URL: http://host.docker.internal:PORT/v1
