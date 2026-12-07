@@ -29,7 +29,7 @@ use std::collections::HashMap;
 /// 2.2k corpus a query that names a skill is already the cosine top — what the
 /// lexical term buys is the tail, and only the specific terms buy that.
 const W_COS: f64 = 0.85;
-const W_LEX: f64 = 0.1;
+const W_LEX: f64 = 0.5;
 /// How much of the lexical term the body table can add. Only a fraction: the
 /// body is noisy (examples, boilerplate) and must not outvote the head.
 const W_BODY: f64 = 0.3;
