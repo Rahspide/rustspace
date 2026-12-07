@@ -34,6 +34,8 @@ Back up the three SQLite databases consistently (SQLite backup API or stopped wr
 
 compose can build `compose.yml` from the git host as `rustspace:latest`. Supply a host-local `.env` containing `SKILLROUTER_LLM_KEY` and `SKILLROUTER_MCP_TOKEN`; it is not tracked or built into the image. compose must provision the file in the checked-out project directory before rendering. The named `/data` volume is writable by UID 65534; existing volumes and imported SQLite snapshots must be owned by that UID. The five host skill roots are read-only and must be traversable by UID 65534, including symlink targets. Run `docker compose run --rm skillrouter skillrouter index` initially and schedule reindexing separately; `serve` does not index. Import consistent SQLite backups into the volume if retaining history. The standalone `/search` page is available; the full dashboard requires a separately supplied `SKILLROUTER_DASHBOARD_DIST` mount. Host services referenced through `host.docker.internal` must listen on a Docker-reachable address, not only host loopback. Ports 8081 and 7788 conflict with existing listeners; coordinate cutover without running both on the same ports. Evolution apply cannot write to read-only skill roots. The compose service does not replace systemd index, evolution, metrics or parity timers.
 
+`SKILLROUTER_W_LEX` sets the lexical ranking weight (range 0–1, default 0.1); production uses 0.5. Other weights remain constants for now.
+
 ## Network exposure
 
 - The dashboard listens on loopback and on `HOST_LAN_IP:7788`; the reverse proxy

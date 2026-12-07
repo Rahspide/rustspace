@@ -23,13 +23,36 @@ use crate::model::SearchHit;
 use anyhow::Result;
 use rusqlite::Connection;
 use std::collections::HashMap;
+use std::sync::OnceLock;
 
 /// Hybrid weights, tuned by sweeping both golden sets (variant table in the lane
 /// report). Cosine carries the meaning; the BM25 share is small because on this
 /// 2.2k corpus a query that names a skill is already the cosine top — what the
 /// lexical term buys is the tail, and only the specific terms buy that.
 const W_COS: f64 = 0.85;
-const W_LEX: f64 = 0.5;
+const DEFAULT_W_LEX: f64 = 0.1;
+
+fn lexical_weight(value: Result<String, std::env::VarError>) -> f64 {
+    match value {
+        Ok(value) => match value.parse::<f64>() {
+            Ok(weight) if weight.is_finite() && (0.0..=1.0).contains(&weight) => weight,
+            _ => {
+                tracing::warn!("invalid SKILLROUTER_W_LEX; using default 0.1");
+                DEFAULT_W_LEX
+            }
+        },
+        Err(std::env::VarError::NotPresent) => DEFAULT_W_LEX,
+        Err(std::env::VarError::NotUnicode(_)) => {
+            tracing::warn!("invalid SKILLROUTER_W_LEX; using default 0.1");
+            DEFAULT_W_LEX
+        }
+    }
+}
+
+fn configured_lexical_weight() -> f64 {
+    static WEIGHT: OnceLock<f64> = OnceLock::new();
+    *WEIGHT.get_or_init(|| lexical_weight(std::env::var("SKILLROUTER_W_LEX")))
+}
 /// How much of the lexical term the body table can add. Only a fraction: the
 /// body is noisy (examples, boilerplate) and must not outvote the head.
 const W_BODY: f64 = 0.3;
@@ -77,7 +100,11 @@ pub fn search(
     // paraphrase) is answered by cosine alone: dropping docs below the floor on
     // the strength of a "search"-grade term only empties the useful list.
     let have_lexical = have_rare_term(conn, query)? && head.len().max(body.len()) >= MIN_LEX_HITS;
-    let w_lex = if have_lexical { W_LEX } else { W_LEX_WEAK };
+    let w_lex = if have_lexical {
+        configured_lexical_weight()
+    } else {
+        W_LEX_WEAK
+    };
     // The query vector is optional: without it the ranking stays lexical.
     let query_vec = embed_query(cfg, query).ok();
     let query_words = words(query);
@@ -268,6 +295,17 @@ fn cosine_bytes(query: &[f32], blob: &[u8]) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lexical_weight_defaults_and_validates() {
+        assert_eq!(lexical_weight(Err(std::env::VarError::NotPresent)), 0.1);
+        assert_eq!(lexical_weight(Ok("0.5".into())), 0.5);
+        for value in ["bad", "NaN", "inf", "-0.1", "1.1"] {
+            assert_eq!(lexical_weight(Ok(value.into())), 0.1);
+        }
+        assert_eq!(lexical_weight(Ok("0".into())), 0.0);
+        assert_eq!(lexical_weight(Ok("1".into())), 1.0);
+    }
 
     #[test]
     fn name_share_counts_whole_words_only() {

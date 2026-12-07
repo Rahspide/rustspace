@@ -58,6 +58,7 @@ The first index can be empty. Embeddings require a running compatible endpoint; 
 |---|---|---|
 | `SKILLROUTER_DIRS` | `$HOME/.agents/skills,$HOME/.claude/skills,$HOME/.local/optional-skills` | Skill roots |
 | `SKILLROUTER_DB` | `$XDG_DATA_HOME/skillrouter/index.db` | Search index |
+| `SKILLROUTER_W_LEX` | `0.1` | Lexical ranking weight, range 0–1; production uses 0.5. Other weights remain constants. |
 | `SKILLROUTER_MCP_ADDR` | `127.0.0.1:8081` | MCP listener |
 | `SKILLROUTER_LLM_URL` | `http://127.0.0.1:PORT/v1` | Chat endpoint |
 | `EMBEDDING_BASE_URL` | `http://127.0.0.1:PORT/v1` | Embedding endpoint |
