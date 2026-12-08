@@ -33,16 +33,14 @@ const W_COS: f64 = 0.85;
 const DEFAULT_W_LEX: f64 = 0.1;
 
 fn lexical_weight(value: Result<String, std::env::VarError>) -> f64 {
-    match value {
-        Ok(value) => match value.parse::<f64>() {
-            Ok(weight) if weight.is_finite() && (0.0..=1.0).contains(&weight) => weight,
-            _ => {
-                tracing::warn!("invalid SKILLROUTER_W_LEX; using default 0.1");
-                DEFAULT_W_LEX
-            }
-        },
-        Err(std::env::VarError::NotPresent) => DEFAULT_W_LEX,
-        Err(std::env::VarError::NotUnicode(_)) => {
+    let weight = match value {
+        Ok(value) => value.parse::<f64>().ok(),
+        Err(std::env::VarError::NotPresent) => return DEFAULT_W_LEX,
+        Err(std::env::VarError::NotUnicode(_)) => None,
+    };
+    match weight {
+        Some(weight) if weight.is_finite() && (0.0..=1.0).contains(&weight) => weight,
+        _ => {
             tracing::warn!("invalid SKILLROUTER_W_LEX; using default 0.1");
             DEFAULT_W_LEX
         }
@@ -303,6 +301,10 @@ mod tests {
     #[test]
     fn lexical_weight_defaults_and_validates() {
         assert_eq!(lexical_weight(Err(std::env::VarError::NotPresent)), 0.1);
+        assert_eq!(
+            lexical_weight(Err(std::env::VarError::NotUnicode("invalid".into()))),
+            0.1
+        );
         assert_eq!(lexical_weight(Ok("0.5".into())), 0.5);
         for value in ["bad", "NaN", "inf", "-0.1", "1.1"] {
             assert_eq!(lexical_weight(Ok(value.into())), 0.1);
