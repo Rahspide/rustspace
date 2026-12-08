@@ -317,13 +317,14 @@ mod tests {
             assert_eq!(configured_lexical_weight(), 0.37);
             return;
         }
-        let status = std::process::Command::new(std::env::current_exe().unwrap())
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "search::tests::configured_weight_is_cached"])
             .env("SKILLROUTER_WEIGHT_TEST_CHILD", "1")
             .env("SKILLROUTER_W_LEX", "0.37")
-            .status()
+            .output()
             .unwrap();
-        assert!(status.success());
+        assert!(output.status.success());
+        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
     }
 
     #[test]
