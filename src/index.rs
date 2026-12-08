@@ -204,6 +204,22 @@ pub fn rebuild(cfg: &Config, conn: &mut rusqlite::Connection) -> Result<IndexSta
             }
             if embedded_ids.contains(&skill_id) {
                 stats.embedded_cached += 1;
+            } else if !skill_id.is_empty() && !cfg.embed_url.trim().is_empty() {
+                let (name, description, body): (String, String, String) = conn.query_row(
+                    "SELECT name, description, body FROM docs WHERE path = ?1",
+                    [&path],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )?;
+                match embed(cfg, &name, &description, &body) {
+                    Ok(vec) => {
+                        store_embedding(conn, &skill_id, &vec)?;
+                        embedded_ids.insert(skill_id);
+                        stats.embedded += 1;
+                    }
+                    Err(err) => {
+                        tracing::warn!(skill = %skill_id, %err, "embedding failed, lexical only");
+                    }
+                }
             }
             continue;
         }

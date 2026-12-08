@@ -6,8 +6,6 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
-    "copy:packaged": "node ../../scripts/copy-dist-to-packaged.mjs dist ../../openspace/packaged/dashboard",
-    "build:packaged": "npm run build && npm run copy:packaged",
     "preview": "vite preview"
   },
   "dependencies": {

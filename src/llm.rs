@@ -7,7 +7,7 @@
 //!
 //! `Chat` has one production implementation and one scripted test double; that
 //! trait is the only abstraction in the crate, and it exists so the tests do
-//! not need a live the gateway.
+//! not need a live model endpoint.
 
 use crate::config::Config;
 use crate::index::{self, HttpError};

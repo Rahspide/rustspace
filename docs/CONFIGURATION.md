@@ -9,11 +9,16 @@ Environment is read by the process. Unless stated otherwise, unset variables use
 | `SKILLROUTER_LEGACY_STORE` | `$XDG_DATA_HOME/skillrouter/skillrouter.db` | Registry, trajectories and analysis store; `src/config.rs:75` |
 | `SKILLROUTER_EVOLUTION_EVIDENCE_DB_PATH` | `evidence.db` beside the store | Evolution evidence database; `src/config.rs:80`, `src/dashboard.rs:280` |
 | `SKILLROUTER_EVOLUTION_STORAGE_ROOT` | `evolution` beside the store | When set, uses `<value>/.openspace/evolution`; staging root; `src/config.rs:88` |
-| `SKILLROUTER_MCP_ADDR` | `127.0.0.1:8081` | MCP bind address; `src/config.rs:109` |
+| `SKILLROUTER_MCP_ADDR` | `127.0.0.1:8081` | MCP bind address |
+| `SKILLROUTER_MCP_TOKEN` | unset | Bearer token; unset permits anonymous access with a startup warning, empty fails startup |
+| `SKILLROUTER_MCP_INTERNAL_ADDR` | unset | Optional separate unauthenticated MCP listener |
+| `SKILLROUTER_MCP_ALLOWED_HOSTS` | unset | Additional comma-separated allowed Host headers |
+| `SKILLROUTER_W_LEX` | `0.1` | Lexical ranking weight from 0 to 1; invalid values warn and fall back |
 | `SKILLROUTER_DASHBOARD_ADDR` | `127.0.0.1:7788` | Dashboard bind address; `src/config.rs:111` |
 | `SKILLROUTER_DASHBOARD_DIST` | unset | Optional static dashboard distribution; `src/config.rs:113` |
 | `SKILLROUTER_DASHBOARD_AUTH` | unset | Dashboard Basic auth `user:password`; health remains open; malformed value fails closed; `src/dashboard.rs:177` |
 | `SKILLROUTER_WORKFLOW_ROOTS` | unset | Comma-separated workflow roots; unset disables workflow discovery; `src/dashboard.rs:306` |
+| `SKILLROUTER_RECORDINGS_DIR` | `recordings` beside the store | Root for task recordings |
 | `SKILLROUTER_EVOLUTION_ALLOWED_READ_ROOTS` | unset | Colon-separated additional allowed evidence preview roots; store and evidence parents are already allowed; `src/dashboard.rs:3198` |
 | `SKILLROUTER_SESSION_ID` | `local` | Session scope for intake idempotency; `src/evolution.rs:82` |
 | `SKILLROUTER_EVOLUTION_SEMANTIC` | false | Enable optional FIX semantic review, warnings only; `src/evolution_authoring.rs:92` |
@@ -30,3 +35,7 @@ Environment is read by the process. Unless stated otherwise, unset variables use
 | `RUST_LOG` | `info` | Tracing filter via `EnvFilter`; `src/main.rs:35` |
 
 Boolean flags accept `1`, `true`, or `yes` (case-sensitive). Socket read/write timeouts are fixed at 120 seconds, analysis waits at most 60 seconds, and SQLite busy timeout is 5 seconds; these are not environment settings. See [architecture](ARCHITECTURE.md).
+
+## MCP security
+
+The main MCP listener binds to loopback by default. When `SKILLROUTER_MCP_TOKEN` is unset, it permits anonymous access and emits only a startup warning; `fix_skill` can write skill files. Set a non-empty token for any non-loopback binding and use a protected transport. `SKILLROUTER_MCP_INTERNAL_ADDR` starts a separate tokenless listener even when the main listener has a token; restrict it to a trusted interface.

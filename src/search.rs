@@ -25,10 +25,8 @@ use rusqlite::Connection;
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
-/// Hybrid weights, tuned by sweeping both golden sets (variant table in the lane
-/// report). Cosine carries the meaning; the BM25 share is small because on this
-/// 2.2k corpus a query that names a skill is already the cosine top — what the
-/// lexical term buys is the tail, and only the specific terms buy that.
+/// Hybrid weights: cosine carries the semantic signal; BM25 helps rank
+/// documents that match specific query terms.
 const W_COS: f64 = 0.85;
 const DEFAULT_W_LEX: f64 = 0.1;
 
@@ -71,10 +69,9 @@ const COS_FLOOR: f64 = 0.35;
 /// — another script's stopwords ("что", "это") hit body text by chance — and
 /// the cosine ranking is the only signal worth trusting.
 const MIN_LEX_HITS: usize = 25;
-/// Document-frequency cap for "a term the corpus knows". A term matching a
-/// large share of 2.2k docs (`build`: 333, `search`: 154) behaves like a
-/// stopword: its BM25 hits are noise and must not pull unrelated skills into
-/// the tail. Below the cap (25 docs, ~1 %) the match is evidence.
+/// Document-frequency cap for a term specific enough to trust. Common terms
+/// behave like stopwords: their BM25 hits must not pull unrelated skills into
+/// the tail.
 const RARE_TERM_DF: i64 = 25;
 /// Lexical share when no rare term matched: a stopword match still nudges a
 /// doc, but must not outvote the cosine tail.
@@ -311,6 +308,22 @@ mod tests {
         }
         assert_eq!(lexical_weight(Ok("0".into())), 0.0);
         assert_eq!(lexical_weight(Ok("1".into())), 1.0);
+    }
+
+    #[test]
+    fn configured_weight_is_cached() {
+        if std::env::var_os("SKILLROUTER_WEIGHT_TEST_CHILD").is_some() {
+            assert_eq!(configured_lexical_weight(), 0.37);
+            assert_eq!(configured_lexical_weight(), 0.37);
+            return;
+        }
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "search::tests::configured_weight_is_cached"])
+            .env("SKILLROUTER_WEIGHT_TEST_CHILD", "1")
+            .env("SKILLROUTER_W_LEX", "0.37")
+            .status()
+            .unwrap();
+        assert!(status.success());
     }
 
     #[test]

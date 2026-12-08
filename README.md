@@ -76,6 +76,10 @@ Without an embedding URL, indexing and search use lexical-only mode. `fix_skill`
 
 See [configuration](docs/CONFIGURATION.md) for all settings and fallback paths.
 
+## MCP exposure
+
+MCP binds to `127.0.0.1:8081` by default. If `SKILLROUTER_MCP_TOKEN` is unset, the server only warns at startup and allows anonymous access, including the write tool `fix_skill`. Set a non-empty token before binding to a non-loopback address; use a protected transport for remote access. `SKILLROUTER_MCP_INTERNAL_ADDR` enables a separate **tokenless** listener: keep it on a trusted interface, preferably loopback. An explicitly empty token fails startup.
+
 ## MCP tools
 
 Each tool returns a text block containing a JSON payload; failures are payloads rather than MCP protocol errors. Required arguments are from `tools/list`.
