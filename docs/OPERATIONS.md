@@ -38,7 +38,7 @@ Compare writes Markdown and JSON; exit 0 means within thresholds, 1 regression, 
 
 ## Judged parity timer
 
-Configure the six-hour parity service to run `judged --golden /home/user/.local/share/opencode/skill-search/golden-v2-pool.json` with its endpoint, report and history paths. This change does not update the installed unit. Extend the judged pool when a report lists unjudged candidates; that verdict is inconclusive.
+Configure the six-hour parity service to run `judged --golden ~/.local/share/skillrouter/golden-v2-pool.json` with its endpoint, report and history paths. This change does not update the installed unit. Extend the judged pool when a report lists unjudged candidates; that verdict is inconclusive.
 
 ## Backup and rollback
 
@@ -46,7 +46,7 @@ Back up the three SQLite databases consistently (SQLite backup API or stopped wr
 
 ## Container deployment
 
-compose can build `compose.yml` from the git host as `rustspace:latest`. Supply a host-local `.env` containing `SKILLROUTER_LLM_KEY` and `SKILLROUTER_MCP_TOKEN`; it is not tracked or built into the image. compose must provision the file in the checked-out project directory before rendering. The named `/data` volume is writable by UID 65534; existing volumes and imported SQLite snapshots must be owned by that UID. The five host skill roots are read-only and must be traversable by UID 65534. Symlinks inside them are not followed and not indexed (see [Indexing](#indexing)); a skill reachable only through a link must be mounted at its real path. Run `docker compose run --rm skillrouter skillrouter index` initially and schedule reindexing separately; `serve` does not index. Import consistent SQLite backups into the volume if retaining history. The standalone `/search` page is available; the full dashboard requires a separately supplied `SKILLROUTER_DASHBOARD_DIST` mount. Host services referenced through `host.docker.internal` must listen on a Docker-reachable address, not only host loopback. Ports 8081 and 7788 conflict with existing listeners; coordinate cutover without running both on the same ports. Evolution apply cannot write to read-only skill roots. The compose service does not replace systemd index, evolution, metrics or parity timers.
+Docker Compose builds the image from the checked-out project directory (`docker compose build`). Supply a host-local `.env` containing `SKILLROUTER_LLM_KEY` and `SKILLROUTER_MCP_TOKEN`; it is not tracked or built into the image. Compose reads it from the project directory; it is optional, and the MCP token must be non-empty when it is set. The named `/data` volume is writable by UID 65534; existing volumes and imported SQLite snapshots must be owned by that UID. The mounted skill roots are read-only and must be traversable by UID 65534. Symlinks inside them are not followed and not indexed (see [Indexing](#indexing)); a skill reachable only through a link must be mounted at its real path. The skill root mount defaults to the bundled sample skills in `./fixtures/demo-skills`; set `SKILLS_DIR` to a host directory of skills. Run `docker compose run --rm skillrouter skillrouter index` initially and schedule reindexing separately; `serve` does not index. Import consistent SQLite backups into the volume if retaining history. The standalone `/search` page is available; the full dashboard requires a separately supplied `SKILLROUTER_DASHBOARD_DIST` mount. Host services referenced through `host.docker.internal` must listen on a Docker-reachable address, not only host loopback. Ports 8081 and 7788 conflict with existing listeners; coordinate cutover without running both on the same ports. Evolution apply cannot write to read-only skill roots. The compose service does not replace systemd index, evolution, metrics or parity timers.
 
 `SKILLROUTER_W_LEX` sets the lexical ranking weight (range 0–1, default 0.1); production uses 0.5. Other weights remain constants for now.
 
@@ -60,20 +60,21 @@ Diagnosing a skill that search cannot find: run `skillrouter index` and read the
 
 ## Network exposure
 
-- The dashboard listens on loopback and on `HOST_LAN_IP:7788`; the reverse proxy
-  (`dashboard.example.invalid`) proxies to the LAN address.
+- The dashboard listens on loopback (`127.0.0.1:7788`). Publishing the port on a
+  LAN address makes it reachable from the local network.
 - The main MCP listener (`SKILLROUTER_MCP_ADDR`, container port 8081) requires
   `Authorization: Bearer <token>` on `/mcp` when `SKILLROUTER_MCP_TOKEN` is set;
   `/healthz` stays open. When unset, authentication is disabled with a warning.
-  Compose requires the token in compose's host-local `.env`; it is supplied via
+  Compose requires the token in the host-local `.env`; it is supplied via
   environment only. Rotate it by editing `.env` and recreating the container.
 - The optional internal listener (`SKILLROUTER_MCP_INTERNAL_ADDR`, container
-  port 8083) is unauthenticated and is published only on host loopback as
-  `127.0.0.1:8081`, preserving local clients. Do not expose it on the LAN.
-- LAN `http://HOST_LAN_IP:8081` transmits the bearer token in cleartext;
-  `https://mcp.example.invalid/mcp` uses HTTPS.
+  port 8083) is unauthenticated and is off by default. The example Compose file
+  does not enable it; when you do, publish it on host loopback only. Do not
+  expose it on the LAN.
+- Publishing the MCP port on a LAN address transmits the bearer token in
+  cleartext; put a TLS-terminating reverse proxy in front of it for remote access.
 - rmcp rejects unknown `Host` headers; `SKILLROUTER_MCP_ALLOWED_HOSTS` lists the
-  LAN and proxy names it should accept.
+  host names it should accept.
 
 ### Workflow recordings
 
@@ -81,7 +82,7 @@ Diagnosing a skill that search cannot find: run `skillrouter index` and read the
 under `recordings/<task_id>/`. Set `SKILLROUTER_RECORDINGS_DIR` to override the
 write location. Set `SKILLROUTER_WORKFLOW_ROOTS` to that same directory (or a
 comma-separated list of roots) for the dashboard to discover recordings. The
-Compose configuration uses `/data/store/recordings`; an unset or missing
+Compose configuration uses `/data/recordings`; an unset or missing
 workflow root remains valid and shows no sessions. Recordings contain the task
 query and report summary: avoid putting secrets in either. Existing secret
 redaction is applied but cannot guarantee detection of every credential.

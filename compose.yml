@@ -1,6 +1,5 @@
 services:
   skillrouter:
-    image: rustspace:latest
     build:
       context: .
     container_name: skillrouter
@@ -13,51 +12,40 @@ services:
     user: "65534:65534"
     labels:
       stack.owner: user
-      com.example.stack.updater: "false"
     ports:
-      - "127.0.0.1:8081:8083"
-      - "HOST_LAN_IP:8081:8081"
-      # The dashboard stays on loopback for local checks and is also published on
-      # the LAN address only: the reverse proxy (dashboard.example.invalid) proxies to
-      # HOST_LAN_IP:7788.
+      # Loopback only. Publish explicitly to reach a host outside this machine.
+      - "127.0.0.1:8081:8081"
       - "127.0.0.1:7788:7788"
-      - "HOST_LAN_IP:7788:7788"
     volumes:
       - skillrouter-data:/data
-      # Evolution store lives on the host: the same SQLite files are used by
-      # manual `evolve --admit/--apply` runs and by the container, so the
-      # whole directory is mounted (WAL/SHM live beside the databases).
-      - /data/rustspace:/data/store
       # Built SPA from the retired Python repo; the Rust dashboard serves it as-is.
       - ./dashboard/dist:/dashboard:ro
-      - /home/user/.agents/skills:/home/user/.agents/skills:ro
-      - /data/skills-cache:/home/user/.config/opencode/skills:ro
-      - /home/user/.claude/skills:/home/user/.claude/skills:ro
-      - /home/user/.local/optional-skills:/home/user/.local/optional-skills:ro
-      - /data/skills-config:/data/skills-config:ro
-    # compose must supply this host-local file; never commit credentials.
-    env_file: .env
+      # Host skill roots are read-only. Point this at a directory of skills.
+      - ${SKILLS_DIR:-./fixtures/demo-skills}:/skills:ro
+    # Optional host-local .env with SKILLROUTER_LLM_KEY and SKILLROUTER_MCP_TOKEN.
+    # Never commit it. The MCP token is deliberately not set below: an empty
+    # SKILLROUTER_MCP_TOKEN aborts startup (src/mcp.rs).
+    env_file:
+      - path: .env
+        required: false
     environment:
       SKILLROUTER_W_LEX: "0.5"
-      SKILLROUTER_DIRS: /home/user/.agents/skills,/home/user/.config/opencode/skills,/home/user/.claude/skills,/home/user/.local/optional-skills,/data/skills-config
+      SKILLROUTER_DIRS: /skills
       SKILLROUTER_DB: /data/index.db
-      SKILLROUTER_LEGACY_STORE: /data/store/openspace.db
-      SKILLROUTER_WORKFLOW_ROOTS: /data/store/recordings
-      SKILLROUTER_EVOLUTION_EVIDENCE_DB_PATH: /data/store/evidence.db
+      SKILLROUTER_LEGACY_STORE: /data/skillrouter.db
+      SKILLROUTER_WORKFLOW_ROOTS: /data/recordings
+      SKILLROUTER_EVOLUTION_EVIDENCE_DB_PATH: /data/evidence.db
       SKILLROUTER_MCP_ADDR: 0.0.0.0:8081
-      SKILLROUTER_MCP_INTERNAL_ADDR: 0.0.0.0:8083
-      # SKILLROUTER_MCP_TOKEN comes from env_file above: compose does not use
-      # the project .env for compose interpolation, only for the container env.
-      # rmcp rejects unknown Host headers; these are the LAN and proxy names.
-      SKILLROUTER_MCP_ALLOWED_HOSTS: HOST_LAN_IP:8081,mcp.example.invalid
+      # SKILLROUTER_MCP_TOKEN comes from the optional host-local .env above.
+      # rmcp rejects unknown Host headers; these are the local names.
+      SKILLROUTER_MCP_ALLOWED_HOSTS: localhost:8081,127.0.0.1:8081
       SKILLROUTER_DASHBOARD_ADDR: 0.0.0.0:7788
       SKILLROUTER_DASHBOARD_DIST: /dashboard
-      SKILLROUTER_LLM_URL: http://host.docker.internal:PORT/v1
-      # Live model on the gateway; llm.rs requires a plain string `content`, so
-      # thinking-block models (model-name, model-name) are not usable.
-      SKILLROUTER_LLM_MODEL: model-name
-      EMBEDDING_BASE_URL: http://host.docker.internal:PORT/v1
-      EMBEDDING_MODEL: embedding-model
+      SKILLROUTER_LLM_URL: ${SKILLROUTER_LLM_URL:-}
+      SKILLROUTER_LLM_KEY: ${SKILLROUTER_LLM_KEY:-}
+      SKILLROUTER_LLM_MODEL: ${SKILLROUTER_LLM_MODEL:-}
+      EMBEDDING_BASE_URL: ${EMBEDDING_BASE_URL:-}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-}
     extra_hosts:
       - "host.docker.internal:host-gateway"
     healthcheck:
