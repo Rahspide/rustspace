@@ -308,7 +308,7 @@ fn target_of(cfg: &Config, engine: &Store, skill_id: &str) -> Result<Target, Str
         .ok_or_else(|| format!("unknown_target_skill:{skill_id}"))?;
     // The legacy store was written inside the OpenSpace container, where this
     // tree sat at `/legacy/skills`; those paths do not exist
-    // here. The index records what the sweep actually found on this host, so it
+    // here. The index records what the sweep actually found, so it
     // wins; a skill the sweep has not seen falls back to the legacy row.
     let path = live_path(cfg, skill_id, &name).unwrap_or(path);
     let file = if path.ends_with(".md") {

@@ -219,7 +219,7 @@ fn base64_encode(input: &[u8]) -> String {
     out
 }
 
-/// Same length, no early exit: enough for a tailnet dashboard.
+/// Same length, no early exit: fine for dashboard credential checks.
 fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
     if left.len() != right.len() {
         return false;

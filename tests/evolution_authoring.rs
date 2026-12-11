@@ -450,7 +450,7 @@ fn a_staged_fix_applies_with_a_backup_and_a_lineage_bump() {
 fn a_container_era_legacy_path_does_not_block_authoring() {
     let fixture = fixture("legacy-path");
     candidate(&fixture, "FIX");
-    // The legacy store remembers the container mount, not this host's tree.
+    // The legacy store remembers the container mount, not the local tree.
     fixture
         .engine
         .connect()

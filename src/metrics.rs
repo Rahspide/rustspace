@@ -2,7 +2,7 @@
 //! Prometheus text block to stdout.
 //!
 //! `--statsd HOST:PORT` also pushes the same numbers over UDP to Netdata's
-//! statsd listener (already running on this host at 127.0.0.1:8125), so the
+//! statsd listener (running on the loopback address, port 8125 by default), so the
 //! numbers become charts and reach Prometheus via netdata's `allmetrics`
 //! endpoint without a netdata config change or restart.
 //!
