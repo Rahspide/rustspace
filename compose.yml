@@ -29,7 +29,6 @@ services:
       - path: .env
         required: false
     environment:
-      SKILLROUTER_W_LEX: "0.5"
       SKILLROUTER_DIRS: /skills
       SKILLROUTER_DB: /data/index.db
       SKILLROUTER_LEGACY_STORE: /data/skillrouter.db
