@@ -69,6 +69,28 @@ fn non_empty(name: &'static str) -> Option<String> {
         .filter(|v| !v.is_empty())
 }
 
+/// `$XDG_DATA_HOME/rustspace`, unless only the pre-rename `skillrouter`
+/// directory exists: an install that never set a path keeps reading its old
+/// store instead of starting empty after the upgrade.
+fn data_dir(data_home: PathBuf) -> PathBuf {
+    let current = data_home.join("rustspace");
+    let previous = data_home.join("skillrouter");
+    if current.exists() || !previous.exists() {
+        return current;
+    }
+    let mut warned = WARNED_LEGACY
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !warned.contains(&"DATA_DIR") {
+        warned.push("DATA_DIR");
+        tracing::warn!(
+            path = %previous.display(),
+            "using the pre-rename data directory; set the RUSTSPACE_* paths to move to rustspace/"
+        );
+    }
+    previous
+}
+
 impl Config {
     pub fn from_env() -> Self {
         let skill_dirs = env_var("DIRS")
@@ -87,16 +109,17 @@ impl Config {
                     .collect()
             });
 
-        let data_home = std::env::var("XDG_DATA_HOME")
-            .map(PathBuf::from)
-            .unwrap_or_else(|_| {
-                let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
-                PathBuf::from(home).join(".local/share")
-            });
-
-        let legacy_store = Some(
-            env_path("LEGACY_STORE").unwrap_or_else(|| data_home.join("rustspace/skillrouter.db")),
+        let data_home = data_dir(
+            std::env::var("XDG_DATA_HOME")
+                .map(PathBuf::from)
+                .unwrap_or_else(|_| {
+                    let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+                    PathBuf::from(home).join(".local/share")
+                }),
         );
+
+        let legacy_store =
+            Some(env_path("LEGACY_STORE").unwrap_or_else(|| data_home.join("skillrouter.db")));
         // `evidence.db` sits beside `skillrouter.db` unless overridden, the same
         // rule the dashboard has used since the Python engine ran.
         let evidence_db = env_path("EVOLUTION_EVIDENCE_DB_PATH")
@@ -106,7 +129,7 @@ impl Config {
                     .and_then(std::path::Path::parent)
                     .map(|dir| dir.join("evidence.db"))
             })
-            .unwrap_or_else(|| data_home.join("rustspace/evidence.db"));
+            .unwrap_or_else(|| data_home.join("evidence.db"));
         let evolution_root = env_path("EVOLUTION_STORAGE_ROOT")
             .map(|root| root.join(".openspace/evolution"))
             .or_else(|| {
@@ -115,11 +138,11 @@ impl Config {
                     .and_then(std::path::Path::parent)
                     .map(|dir| dir.join("evolution"))
             })
-            .unwrap_or_else(|| data_home.join("rustspace/evolution"));
+            .unwrap_or_else(|| data_home.join("evolution"));
 
         Self {
             skill_dirs,
-            index_db: env_path("DB").unwrap_or_else(|| data_home.join("rustspace/index.db")),
+            index_db: env_path("DB").unwrap_or_else(|| data_home.join("index.db")),
             embed_url: std::env::var("EMBEDDING_BASE_URL")
                 .unwrap_or_default()
                 .trim_end_matches('/')
@@ -187,32 +210,113 @@ mod tests {
         unsafe { std::env::remove_var("RUSTSPACE_UNIT_BLANK") };
     }
 
-    #[test]
-    fn default_paths_live_under_the_rustspace_data_directory() {
-        let dir = std::env::temp_dir().join(format!("rustspace-xdg-{}", std::process::id()));
-        // SAFETY: this test owns XDG_DATA_HOME and the four path variables; it
-        // clears the overrides, sets the one value it asserts on, and restores
-        // the environment before returning. No other test asserts on them.
+    /// Distinct names per test: the process environment is shared, and these
+    /// tests write `XDG_DATA_HOME` and the path variables.
+    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    const PATH_VARS: [&str; 8] = [
+        "RUSTSPACE_DB",
+        "SKILLROUTER_DB",
+        "RUSTSPACE_LEGACY_STORE",
+        "SKILLROUTER_LEGACY_STORE",
+        "RUSTSPACE_EVOLUTION_EVIDENCE_DB_PATH",
+        "SKILLROUTER_EVOLUTION_EVIDENCE_DB_PATH",
+        "RUSTSPACE_EVOLUTION_STORAGE_ROOT",
+        "SKILLROUTER_EVOLUTION_STORAGE_ROOT",
+    ];
+
+    /// Runs `f` with `XDG_DATA_HOME` on a fresh directory and every path
+    /// variable cleared, then drops the directory and restores the environment.
+    fn under_data_home<T>(tag: &str, f: impl FnOnce(&std::path::Path) -> T) -> T {
+        let _guard = ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let dir = std::env::temp_dir().join(format!("rustspace-xdg-{}-{tag}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // SAFETY: `ENV_LOCK` makes this test the only writer of these names.
         unsafe {
-            for name in [
-                "RUSTSPACE_DB",
-                "SKILLROUTER_DB",
-                "RUSTSPACE_LEGACY_STORE",
-                "SKILLROUTER_LEGACY_STORE",
-                "RUSTSPACE_EVOLUTION_EVIDENCE_DB_PATH",
-                "RUSTSPACE_EVOLUTION_STORAGE_ROOT",
-            ] {
+            for name in PATH_VARS {
                 std::env::remove_var(name);
             }
             std::env::set_var("XDG_DATA_HOME", &dir);
         }
-        let cfg = Config::from_env();
-        unsafe { std::env::remove_var("XDG_DATA_HOME") };
+        let out = f(&dir);
+        // SAFETY: as above.
+        unsafe {
+            std::env::remove_var("XDG_DATA_HOME");
+            for name in PATH_VARS {
+                std::env::remove_var(name);
+            }
+        }
+        std::fs::remove_dir_all(&dir).ok();
+        out
+    }
 
-        assert_eq!(cfg.index_db, dir.join("rustspace/index.db"));
-        assert_eq!(cfg.legacy_store, Some(dir.join("rustspace/skillrouter.db")));
-        assert_eq!(cfg.evidence_db, dir.join("rustspace/evidence.db"));
-        assert_eq!(cfg.evolution_root, dir.join("rustspace/evolution"));
+    #[test]
+    fn default_paths_live_under_the_rustspace_data_directory() {
+        under_data_home("default", |dir| {
+            let cfg = Config::from_env();
+            assert_eq!(cfg.index_db, dir.join("rustspace/index.db"));
+            assert_eq!(cfg.legacy_store, Some(dir.join("rustspace/skillrouter.db")));
+            assert_eq!(cfg.evidence_db, dir.join("rustspace/evidence.db"));
+            assert_eq!(cfg.evolution_root, dir.join("rustspace/evolution"));
+        });
+    }
+
+    #[test]
+    fn an_install_with_only_the_old_directory_keeps_using_it() {
+        under_data_home("old-only", |dir| {
+            std::fs::create_dir_all(dir.join("skillrouter")).unwrap();
+            let cfg = Config::from_env();
+            assert_eq!(cfg.index_db, dir.join("skillrouter/index.db"));
+            assert_eq!(
+                cfg.legacy_store,
+                Some(dir.join("skillrouter/skillrouter.db"))
+            );
+            assert_eq!(cfg.evidence_db, dir.join("skillrouter/evidence.db"));
+            assert_eq!(cfg.evolution_root, dir.join("skillrouter/evolution"));
+        });
+    }
+
+    #[test]
+    fn the_new_directory_wins_once_it_exists() {
+        under_data_home("both", |dir| {
+            std::fs::create_dir_all(dir.join("skillrouter")).unwrap();
+            std::fs::create_dir_all(dir.join("rustspace")).unwrap();
+            let cfg = Config::from_env();
+            assert_eq!(cfg.index_db, dir.join("rustspace/index.db"));
+            assert_eq!(cfg.legacy_store, Some(dir.join("rustspace/skillrouter.db")));
+        });
+    }
+
+    #[test]
+    fn an_explicit_path_still_beats_the_old_directory() {
+        under_data_home("explicit", |dir| {
+            std::fs::create_dir_all(dir.join("skillrouter")).unwrap();
+            let explicit = dir.join("elsewhere/index.db");
+            // SAFETY: `ENV_LOCK` makes this test the only writer of this name.
+            unsafe { std::env::set_var("RUSTSPACE_DB", &explicit) };
+            let cfg = Config::from_env();
+            assert_eq!(cfg.index_db, explicit);
+            assert_eq!(
+                cfg.legacy_store,
+                Some(dir.join("skillrouter/skillrouter.db"))
+            );
+        });
+    }
+
+    #[test]
+    fn reusing_the_old_directory_warns_once() {
+        under_data_home("warned", |dir| {
+            std::fs::create_dir_all(dir.join("skillrouter")).unwrap();
+            let _ = Config::from_env();
+            let _ = Config::from_env();
+            let warned = WARNED_LEGACY
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            assert_eq!(warned.iter().filter(|name| **name == "DATA_DIR").count(), 1);
+        });
     }
 
     #[test]

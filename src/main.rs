@@ -32,10 +32,13 @@ use rustspace::{
 use std::path::PathBuf;
 
 fn main() -> Result<()> {
+    // Logs on stderr: stdout carries machine-readable output (`search --json`),
+    // and a warning must not break it.
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
         )
+        .with_writer(std::io::stderr)
         .init();
 
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -78,14 +81,16 @@ fn main() -> Result<()> {
             let stats = index::rebuild(&cfg, &mut conn)?;
             if !quiet {
                 println!("{}", serde_json::to_string_pretty(&stats)?);
-            } else if stats.added + stats.updated + stats.removed > 0 {
+            } else if stats.added + stats.updated + stats.removed > 0 || stats.skipped_symlinks > 0
+            {
                 println!(
-                    "index: scanned={} added={} updated={} removed={} embedded={} in {:?}",
+                    "index: scanned={} added={} updated={} removed={} embedded={} skipped_symlinks={} in {:?}",
                     stats.scanned,
                     stats.added,
                     stats.updated,
                     stats.removed,
                     stats.embedded,
+                    stats.skipped_symlinks,
                     started.elapsed()
                 );
             }
@@ -290,12 +295,8 @@ fn main() -> Result<()> {
                         limit,
                     );
                     println!(
-                        "evolve drain: authored={} staged={} rejected={} failed={} without_admission={}",
-                        report.authored,
-                        report.staged,
-                        report.rejected,
-                        report.failed,
-                        report.without_admission
+                        "evolve drain: authored={} staged={} rejected={} failed={}",
+                        report.authored, report.staged, report.rejected, report.failed
                     );
                     Ok(())
                 }

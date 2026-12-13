@@ -395,6 +395,14 @@ pub fn rebuild(cfg: &Config, conn: &mut rusqlite::Connection) -> Result<IndexSta
         tracing::warn!(%err, "skill_records not seeded from the index");
     }
 
+    if stats.skipped_symlinks > 0 {
+        // One line per rebuild, not one per link: the sweep runs every few
+        // minutes and the count is what the operator needs.
+        tracing::warn!(
+            skipped_symlinks = stats.skipped_symlinks,
+            "symlinks skipped, not indexed: links are never followed"
+        );
+    }
     tracing::info!(
         scanned = stats.scanned,
         added = stats.added,
@@ -465,7 +473,6 @@ fn seed_legacy(cfg: &Config, conn: &Connection) -> Result<usize> {
             name_clashes += 1;
             continue;
         }
-        named.insert(name.clone());
         // `docs` keeps no clock of its own. The SKILL.md mtime is when the file
         // landed on this host, which is what "first seen" means on a fresh
         // install, and it does not drift between rebuilds.
@@ -474,7 +481,7 @@ fn seed_legacy(cfg: &Config, conn: &Connection) -> Result<usize> {
             .ok()
             .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
             .map(|age| age.as_secs() as i64)
-            .unwrap_or(0);
+            .unwrap_or_else(crate::store::now_secs);
         // `trust_state` and `lineage_created_at` carry no schema default
         // (`trusted` would be a lie for an imported record), so both are set
         // here; everything else falls back to the DDL.
@@ -499,6 +506,11 @@ fn seed_legacy(cfg: &Config, conn: &Connection) -> Result<usize> {
                 secs,
             ],
         )?;
+        // The name only counts as taken once its row is in: an ignored insert
+        // (a skill_id the store already holds) must not hide a later skill.
+        if inserted > 0 {
+            named.insert(name);
+        }
         seeded += inserted;
     }
     tx.commit()?;
@@ -532,10 +544,6 @@ fn walk(dir: &Path, depth: usize, out: &mut Vec<PathBuf>, skipped: &mut usize) {
         // followed, and counted so the operator can see what the sweep left out.
         if file_type.is_symlink() {
             *skipped += 1;
-            tracing::warn!(
-                path = %entry.path().display(),
-                "symlink skipped, not indexed: links are never followed"
-            );
             continue;
         }
         let path = entry.path();

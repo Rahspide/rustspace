@@ -8,7 +8,9 @@ use std::{
     path::PathBuf,
 };
 
-fn root(cfg: &Config) -> PathBuf {
+/// Where recordings live: `RUSTSPACE_RECORDINGS_DIR`, else a `recordings`
+/// directory beside the legacy store. The dashboard reads the same default.
+pub(crate) fn root(cfg: &Config) -> PathBuf {
     env_var("RECORDINGS_DIR")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
@@ -57,7 +59,7 @@ fn start_inner(cfg: &Config, id: &str, query: &str, result: &Value) -> io::Resul
     let query = clean(query, 2000);
     let status = result["status"].as_str().unwrap_or("error");
     let skill = clean(result["skill"]["skill_id"].as_str().unwrap_or(""), 256);
-    let meta = json!({"id":id,"task_id":id,"title":query,"task_name":query,"query":query,"instruction":query,"status":status,"started_at":now,"start_time":now,"model":null,"skill_selection":{"selected":[skill]},"execution_outcome":{"status":if status == "success" {"running"} else {status}}});
+    let meta = json!({"id":id,"task_id":id,"title":query,"task_name":query,"query":query,"instruction":query,"status":status,"started_at":now,"start_time":now,"model":null,"skill_selection":{"selected":[skill]},"execution_outcome":{"status":if status == "success" {"running"} else {status}},"success_rate":0.0});
     fs::write(dir.join("metadata.json"), serde_json::to_vec(&meta)?)?;
     append(
         &dir,
@@ -88,6 +90,9 @@ fn finish_inner(
     meta["finished_at"] = json!(now);
     meta["end_time"] = json!(now);
     meta["execution_outcome"]["status"] = json!(status);
+    // The dashboard's overview reads this; a missing value counted every
+    // successful run as 0 %.
+    meta["success_rate"] = json!(if completed { 1.0 } else { 0.0 });
     if let (Some(start), Some(end)) = (
         meta["start_time"].as_str().and_then(dashboard::ts_micros),
         dashboard::ts_micros(&now),

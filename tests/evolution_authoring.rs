@@ -592,10 +592,11 @@ fn a_reply_that_never_finalizes_is_retried_once_then_leaves_the_candidate_pendin
 }
 
 #[test]
-fn a_candidate_without_an_admission_row_is_counted_and_never_authored() {
+fn a_candidate_without_an_admission_row_never_reaches_authoring() {
     let fixture = fixture("no-admission");
     candidate(&fixture, "FIX");
-    // The row the gate turns on. Gone, the candidate stays in the queue.
+    // The row the gate turns on. Gone, the candidate stays pending and the
+    // queue does not offer it.
     fixture
         .evidence
         .connect()
@@ -606,7 +607,6 @@ fn a_candidate_without_an_admission_row_is_counted_and_never_authored() {
     let chat = Scripted::with(vec![Err(EngineError::Model("must not be called".into()))]);
     let report =
         evolution_authoring::drain(&fixture.cfg, &chat, &fixture.engine, &fixture.evidence, 10);
-    assert_eq!(report.without_admission, 1, "the LEFT JOIN, not the gate");
     assert_eq!((report.authored, report.staged, report.failed), (0, 0, 0));
     assert_eq!(chat.calls.load(Ordering::SeqCst), 0);
     assert_eq!(
@@ -619,6 +619,44 @@ fn a_candidate_without_an_admission_row_is_counted_and_never_authored() {
     );
     assert_eq!(count(&fixture, "evolution_actions"), 0);
     assert_eq!(count(&fixture, "validation_results"), 0);
+}
+
+/// An orphan sorts first by `created_at`; the queue filters it out, so it does
+/// not take the only slot the drain was given.
+#[test]
+fn an_orphan_does_not_hold_the_only_queue_slot() {
+    let fixture = fixture("orphan-slot");
+    candidate(&fixture, "FIX");
+    fixture
+        .evidence
+        .connect()
+        .unwrap()
+        .execute(
+            "INSERT INTO evolution_candidates
+                (candidate_id, proposed_action, status, admission_id, source_task_ids_json,
+                 target_skill_ids_json, decision_id, decision_snapshot_json, merge_key,
+                 created_at, updated_at, blocked_reason)
+             VALUES ('cand_0', 'FIX', 'pending', 'adm_missing', '[\"task_0\"]',
+                     '[\"alpha__imp_1\"]', 'dec_0', '{\"reason_summary\":\"older\"}',
+                     'mk_0', '2026-12-05T00:00:00', '2026-12-05T00:00:00',
+                     'awaiting_authoring')",
+            [],
+        )
+        .unwrap();
+
+    let chat = Scripted::new(vec![staged_edit("2. Never pass --force.")]);
+    let report =
+        evolution_authoring::drain(&fixture.cfg, &chat, &fixture.engine, &fixture.evidence, 1);
+    assert_eq!((report.authored, report.staged, report.failed), (1, 1, 0));
+    assert_eq!(chat.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(count(&fixture, "evolution_actions"), 1);
+    assert_eq!(
+        row(
+            &fixture,
+            "SELECT status FROM evolution_candidates WHERE candidate_id = 'cand_0'"
+        ),
+        "pending"
+    );
 }
 
 #[test]

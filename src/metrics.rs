@@ -301,7 +301,7 @@ where
 /// pass the limit, then a single `write_all` on an append handle. One write on
 /// `O_APPEND` is what keeps two parallel timers from interleaving their blocks.
 fn append_snapshot(path: &Path, block: &str, limits: &LogLimits) -> Result<()> {
-    let entry = format!("# rustspace metrics {}\n{block}", utc_now());
+    let entry = format!("# rustspace metrics {}\n{block}", crate::store::stamp_iso());
     if let Some(parent) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
         fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
     }
@@ -343,24 +343,6 @@ fn rotate(path: &Path, keep: usize) -> Result<()> {
     }
     fs::rename(path, slot(1)).with_context(|| format!("rotate {}", path.display()))?;
     Ok(())
-}
-
-/// UTC timestamp for a block header. SQLite already links the date formatting
-/// that Prometheus consumers expect, so no date crate is added for one line.
-fn utc_now() -> String {
-    let unix = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|elapsed| elapsed.as_secs())
-        .unwrap_or(0);
-    rusqlite::Connection::open_in_memory()
-        .and_then(|conn| {
-            conn.query_row(
-                "SELECT strftime('%Y-%m-%dT%H:%M:%SZ', ?1, 'unixepoch')",
-                [unix as i64],
-                |row| row.get(0),
-            )
-        })
-        .unwrap_or_else(|_| unix.to_string())
 }
 
 #[cfg(test)]
@@ -433,7 +415,7 @@ mod tests {
             .collect();
         assert_eq!(headers.len(), 2);
         let stamp = headers[0].split(' ').nth(3).unwrap();
-        assert!(stamp.ends_with('Z') && stamp.contains('T'), "{stamp}");
+        assert!(stamp.contains('T') && stamp.len() == 19, "{stamp}");
         assert!(text.contains("# HELP a one") && text.contains("# HELP b two"));
         assert_eq!(rotated_count(&path), 0);
         let _ = fs::remove_dir_all(dir);

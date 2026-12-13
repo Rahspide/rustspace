@@ -48,18 +48,18 @@ Keep model credentials outside source control. The chat client places its key in
 
 | `RUSTSPACE_*` variable | Fallback | Default | Purpose and behavior | Read at |
 |---|---|---|---|---|
-| `RUSTSPACE_DIRS` | `SKILLROUTER_DIRS` | `$HOME/.agents/skills,$HOME/.claude/skills,$HOME/.local/optional-skills` | Comma-separated skill roots scanned for `SKILL.md`. An explicitly empty value produces no roots. | `src/config.rs:74-88` |
-| `RUSTSPACE_DB` | `SKILLROUTER_DB` | `$XDG_DATA_HOME/rustspace/index.db` | RustSpace search-index database. | `src/config.rs:122`; opened by `src/index.rs:61-65` |
-| `RUSTSPACE_LEGACY_STORE` | `SKILLROUTER_LEGACY_STORE` | `$XDG_DATA_HOME/rustspace/skillrouter.db` | OpenSpace-compatible registry and trajectory store. | `src/config.rs:97-99` |
-| `RUSTSPACE_EVOLUTION_EVIDENCE_DB_PATH` | `SKILLROUTER_EVOLUTION_EVIDENCE_DB_PATH` | `evidence.db` beside the legacy store | Evidence and evolution database path. | `src/config.rs:100-109`; `src/dashboard.rs:280-287` |
-| `RUSTSPACE_EVOLUTION_STORAGE_ROOT` | `SKILLROUTER_EVOLUTION_STORAGE_ROOT` | `evolution` beside the legacy store | Base directory; RustSpace appends `.openspace/evolution` to an explicit root. | `src/config.rs:110-118` |
-| `RUSTSPACE_WORKFLOW_ROOTS` | `SKILLROUTER_WORKFLOW_ROOTS` | Unset; no workflow roots | Comma-separated roots used to discover workflow recordings in dashboard views. | `src/dashboard.rs:306-313` |
-| `RUSTSPACE_RECORDINGS_DIR` | `SKILLROUTER_RECORDINGS_DIR` | `recordings` beside the legacy store | Task recording output directory. | `src/recording.rs:11-21` |
+| `RUSTSPACE_DIRS` | `SKILLROUTER_DIRS` | `$HOME/.agents/skills,$HOME/.claude/skills,$HOME/.local/optional-skills` | Comma-separated skill roots scanned for `SKILL.md`. An explicitly empty value produces no roots. | `src/config.rs:96-110` |
+| `RUSTSPACE_DB` | `SKILLROUTER_DB` | `$XDG_DATA_HOME/rustspace/index.db` | RustSpace search-index database. | `src/config.rs:145`; opened by `src/index.rs:61-65` |
+| `RUSTSPACE_LEGACY_STORE` | `SKILLROUTER_LEGACY_STORE` | `$XDG_DATA_HOME/rustspace/skillrouter.db` | OpenSpace-compatible registry and trajectory store. | `src/config.rs:121-122` |
+| `RUSTSPACE_EVOLUTION_EVIDENCE_DB_PATH` | `SKILLROUTER_EVOLUTION_EVIDENCE_DB_PATH` | `evidence.db` beside the legacy store | Evidence and evolution database path. | `src/config.rs:125-132`; `src/dashboard.rs:280-287` |
+| `RUSTSPACE_EVOLUTION_STORAGE_ROOT` | `SKILLROUTER_EVOLUTION_STORAGE_ROOT` | `evolution` beside the legacy store | Base directory; RustSpace appends `.openspace/evolution` to an explicit root. | `src/config.rs:133-144` |
+| `RUSTSPACE_WORKFLOW_ROOTS` | `SKILLROUTER_WORKFLOW_ROOTS` | Same root the recorder writes to: `RUSTSPACE_RECORDINGS_DIR`, else `recordings` beside the legacy store | Comma-separated roots used to discover workflow recordings in dashboard views. An explicit value replaces the default root entirely. | `src/dashboard.rs:306-317` |
+| `RUSTSPACE_RECORDINGS_DIR` | `SKILLROUTER_RECORDINGS_DIR` | `recordings` beside the legacy store | Task recording output directory. | `src/recording.rs:11-24` |
 | `RUSTSPACE_EVOLUTION_ALLOWED_READ_ROOTS` | `SKILLROUTER_EVOLUTION_ALLOWED_READ_ROOTS` | Unset | Colon-separated extra roots permitted for evidence previews. | `src/dashboard.rs:3161-3179` |
-| `HOME` | None | `.` when unset | Fallback for default skill roots and data path. | `src/config.rs:83-87,93-95` |
-| `XDG_DATA_HOME` | None | `$HOME/.local/share` | Base for default database paths. | `src/config.rs:90-95` |
+| `HOME` | None | `.` when unset | Fallback for default skill roots and data path. | `src/config.rs:102-106,112-116` |
+| `XDG_DATA_HOME` | None | `$HOME/.local/share` | Base for default database paths. | `src/config.rs:112-118` |
 
-`RUSTSPACE_DB` is separate from the legacy store because each database has a different schema and writer. Configuration parsing does not create data directories; `index` creates the index database's parent when it runs. The Compose service mounts persistent storage at `/data` and overrides database paths there.
+`RUSTSPACE_DB` is separate from the legacy store because each database has a different schema and writer. Configuration parsing does not create data directories; `index` creates the index database's parent when it runs. When `$XDG_DATA_HOME/rustspace` does not exist yet but the pre-rename `$XDG_DATA_HOME/skillrouter` does, the defaults resolve to the old directory and one warning is logged; an explicitly set variable always wins (`src/config.rs:75-89`). The Compose service mounts persistent storage at `/data` and overrides database paths there.
 
 RustSpace trims comma-separated roots and discards empty entries. If `RUSTSPACE_DIRS` is set to an empty string, it does not fall back to default roots. `HOME` and `XDG_DATA_HOME` are standard environment variables, not prefixed application settings.
 
@@ -78,7 +78,8 @@ RustSpace reads the lexical weight once and caches it for the process. Restart t
 | `RUSTSPACE_PIDFILE` | `SKILLROUTER_PIDFILE` | Unset | PID file path or numeric PID used to include another process's RSS in metrics. | `src/metrics.rs:103-108,237-244` |
 | `RUSTSPACE_METRICS_LOG_MAX_BYTES` | `SKILLROUTER_METRICS_LOG_MAX_BYTES` | `1048576` bytes | Metrics log size threshold before rotation when `metrics --out` writes a snapshot. | `src/metrics.rs:266-278` |
 | `RUSTSPACE_METRICS_LOG_KEEP` | `SKILLROUTER_METRICS_LOG_KEEP` | `10` rotated files | Number of rotated metrics files retained; rotation keeps at least one slot. | `src/metrics.rs:266-278,317-340` |
-| `RUSTSPACE_ANALYZE_RETRY_MINUTES` | `SKILLROUTER_ANALYZE_RETRY_MINUTES` | `30` minutes | Age threshold used when retrying failed or stale analyses during `evolve --drain`. | `src/analysis.rs:312-320` |
+| `RUSTSPACE_ANALYZE_RETRY_MINUTES` | `SKILLROUTER_ANALYZE_RETRY_MINUTES` | `30` minutes | Age threshold used when retrying failed or stale analyses during `evolve --drain`. | `src/analysis.rs:340-343` |
+| `RUSTSPACE_ANALYZE_RETRY_LIMIT` | `SKILLROUTER_ANALYZE_RETRY_LIMIT` | `10` rows | Rows one retry pass may hand to the model, capped by the drain `--limit`; the pass also stops after three failures in a row. | `src/analysis.rs:50,346-353` |
 | `RUSTSPACE_SESSION_ID` | `SKILLROUTER_SESSION_ID` | `local` | Session scope used for evolution evidence intake idempotency. | `src/evolution.rs:82-85` |
 | `RUSTSPACE_EVOLUTION_SEMANTIC` | `SKILLROUTER_EVOLUTION_SEMANTIC` | `false` | Enables the optional semantic review path for evolution authoring. | `src/evolution_authoring.rs:92-95` |
 | `RUSTSPACE_EVOLUTION_BEHAVIOR_EVAL` | `SKILLROUTER_EVOLUTION_BEHAVIOR_EVAL` | `false` | Enables the behavior-evaluation path for evolution authoring. | `src/evolution_authoring.rs:96-99` |
@@ -155,7 +156,7 @@ The metrics snapshot reads the index database read-only. It reports `rustspace_u
 
 ## Analysis and evolution switches
 
-`RUSTSPACE_ANALYZE_RETRY_MINUTES` accepts a positive integer. Missing, invalid, or non-positive values use the compiled retry window of 30 minutes. The command `evolve --drain` retries stale analysis entries before draining pending evolution work.
+`RUSTSPACE_ANALYZE_RETRY_MINUTES` accepts a positive integer. Missing, invalid, or non-positive values use the compiled retry window of 30 minutes. `RUSTSPACE_ANALYZE_RETRY_LIMIT` accepts a positive integer and defaults to 10. The command `evolve --drain` retries stale analysis entries before draining pending evolution work.
 
 `RUSTSPACE_EVOLUTION_SEMANTIC` and `RUSTSPACE_EVOLUTION_BEHAVIOR_EVAL` are opt-in switches. The parser recognizes the case-sensitive strings `1`, `true`, and `yes` after trimming whitespace. Missing values and all other strings evaluate to false. These settings select paths within evolution authoring; they do not themselves run an evolution command.
 

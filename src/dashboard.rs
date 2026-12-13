@@ -58,7 +58,7 @@ pub fn router(cfg: Config, db_path: PathBuf) -> Router {
         legacy: cfg.legacy_store.clone(),
         evidence: evidence_path_for(cfg.legacy_store.as_deref()),
         dist: cfg.dashboard_dist.clone(),
-        roots: workflow_roots(),
+        roots: workflow_roots(&cfg),
         project_root,
         index_db: db_path,
         cfg,
@@ -302,16 +302,18 @@ fn project_root_for(legacy: Option<&FsPath>) -> PathBuf {
     }
 }
 
-fn workflow_roots() -> Vec<PathBuf> {
-    env_var("WORKFLOW_ROOTS")
-        .filter(|raw| !raw.trim().is_empty())
-        .map(|raw| {
-            raw.split(',')
-                .filter(|part| !part.is_empty())
-                .map(PathBuf::from)
-                .collect()
-        })
-        .unwrap_or_default()
+/// Where the run recordings are read from. `RUSTSPACE_WORKFLOW_ROOTS` wins;
+/// without it the default is the writer's own root (`recording::root`), so a
+/// run recorded on this host is listed without extra configuration.
+fn workflow_roots(cfg: &Config) -> Vec<PathBuf> {
+    if let Some(raw) = env_var("WORKFLOW_ROOTS").filter(|raw| !raw.trim().is_empty()) {
+        return raw
+            .split(',')
+            .filter(|part| !part.is_empty())
+            .map(PathBuf::from)
+            .collect();
+    }
+    vec![crate::recording::root(cfg)]
 }
 
 // ---------------------------------------------------------------------------
@@ -3812,7 +3814,13 @@ fn summary_value(
         "end_time": if end_time.is_empty() { Value::Null } else { json!(end_time) },
         "total_steps": total_steps,
         "success_count": success_count,
-        "success_rate": statistics.get("success_rate").cloned().unwrap_or(json!(0.0)),
+        // A recording without a trajectory has no step statistics; the rate
+        // `recording::finish` wrote is the run's own outcome.
+        "success_rate": statistics
+            .get("success_rate")
+            .or_else(|| metadata.get("success_rate"))
+            .cloned()
+            .unwrap_or(json!(0.0)),
         "backend_counts": statistics.get("backends").cloned().unwrap_or(json!({})),
         "tool_counts": statistics.get("tools").cloned().unwrap_or(json!({})),
         "agent_action_count": session.agent_actions.len(),
@@ -5689,6 +5697,128 @@ mod tests {
             .unwrap();
         assert!(detail["trace"]["events"].as_array().unwrap().len() >= 2);
         assert_eq!(detail["status"], "success");
+    }
+
+    /// The writer and the reader agree on the recording root: a run recorded
+    /// with no `RUSTSPACE_WORKFLOW_ROOTS` set is still listed.
+    #[tokio::test]
+    async fn a_default_recording_root_is_listed_without_workflow_roots() {
+        // SAFETY: this test owns these names for its duration.
+        unsafe {
+            for name in [
+                "RUSTSPACE_WORKFLOW_ROOTS",
+                "SKILLROUTER_WORKFLOW_ROOTS",
+                "RUSTSPACE_RECORDINGS_DIR",
+                "SKILLROUTER_RECORDINGS_DIR",
+            ] {
+                std::env::remove_var(name);
+            }
+        }
+        let dir = std::env::temp_dir().join(crate::store::mint_id("default_root", "roots"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let legacy = dir.join("store.db");
+        crate::schema::init_store(&legacy).unwrap();
+        let db = dir.join("index.db");
+        crate::index::open(&db).unwrap();
+        let mut cfg = Config::from_env();
+        cfg.legacy_store = Some(legacy.clone());
+
+        let id = crate::trajectory::new_task_id("test workflow");
+        crate::recording::start(&cfg, &id, "test workflow", &json!({"status": "success"}));
+
+        let roots = workflow_roots(&cfg);
+        assert_eq!(roots, vec![dir.join("recordings")]);
+        let state = Arc::new(AppState {
+            legacy: Some(legacy),
+            evidence: dir.join("evidence.db"),
+            dist: None,
+            roots,
+            project_root: dir.clone(),
+            index_db: db,
+            cfg,
+            auth: None,
+        });
+        let Json(list) = list_workflows(State(state)).await.ok().unwrap();
+        assert_eq!(list["count"], 1, "{list}");
+        assert_eq!(list["items"][0]["instruction"], "test workflow");
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// `recording::finish` writes the run's own rate and the overview averages
+    /// it: a recording without a trajectory used to report 0 % forever.
+    #[tokio::test]
+    async fn overview_reports_the_success_rate_a_recording_wrote() {
+        for (status, expected) in [("success", 100.0), ("failed", 0.0)] {
+            let dir = std::env::temp_dir().join(crate::store::mint_id("overview_rate", status));
+            std::fs::create_dir_all(&dir).unwrap();
+            let db = dir.join("index.db");
+            let legacy = dir.join("store.db");
+            crate::schema::init_store(&legacy).unwrap();
+            let conn = crate::index::open(&db).unwrap();
+            conn.execute("INSERT INTO docs (skill_id,name,description,path,content_hash,body) VALUES ('alpha','alpha','demo','/demo','hash','body')", []).unwrap();
+            drop(conn);
+            let mut cfg = Config::from_env();
+            cfg.legacy_store = Some(legacy.clone());
+            cfg.llm_url = "invalid://no-network".into();
+            let mcp = crate::mcp::Mcp {
+                cfg: Arc::new(cfg.clone()),
+                db_path: Arc::new(db.clone()),
+            };
+            let started = mcp
+                .dispatch(
+                    "execute_task",
+                    json!({"task":"test workflow", "skill_name":"alpha"})
+                        .as_object()
+                        .unwrap(),
+                )
+                .await;
+            let started: Value = serde_json::from_str(&started).unwrap();
+            let task_id = started["task_id"].as_str().unwrap().to_string();
+            mcp.dispatch(
+                "report_task_result",
+                json!({"task_id":task_id, "status":status, "summary":"done"})
+                    .as_object()
+                    .unwrap(),
+            )
+            .await;
+
+            let recordings = dir.join("recordings");
+            let recording = std::fs::read_dir(&recordings)
+                .unwrap()
+                .flatten()
+                .next()
+                .unwrap()
+                .path();
+            let meta: Value = serde_json::from_str(
+                &std::fs::read_to_string(recording.join("metadata.json")).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(meta["success_rate"], json!(expected / 100.0), "{status}");
+
+            let state = Arc::new(AppState {
+                legacy: Some(legacy),
+                evidence: dir.join("evidence.db"),
+                dist: None,
+                roots: vec![recordings],
+                project_root: dir.clone(),
+                index_db: db,
+                cfg,
+                auth: None,
+            });
+            let response = overview(State(state)).await.ok().unwrap();
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            let overview: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(
+                overview["workflows"]["average_success_rate"],
+                json!(expected),
+                "{status}"
+            );
+
+            std::fs::remove_dir_all(&dir).ok();
+        }
     }
 
     #[test]

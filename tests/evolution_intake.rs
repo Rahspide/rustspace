@@ -203,11 +203,13 @@ fn analysis_for(fixture: &Fixture, task: &str, suggestions: Value) {
 }
 
 /// The drain's own scope, so the test writes the checkpoint the code reads.
+/// Both names are read, in the same order the code reads them.
 fn session() -> String {
-    std::env::var("RUSTSPACE_SESSION_ID")
-        .ok()
-        .map(|v| v.trim().to_string())
-        .filter(|v| !v.is_empty())
+    ["RUSTSPACE_SESSION_ID", "SKILLROUTER_SESSION_ID"]
+        .iter()
+        .filter_map(|name| std::env::var(name).ok())
+        .map(|value| value.trim().to_string())
+        .find(|value| !value.is_empty())
         .unwrap_or_else(|| "local".into())
 }
 

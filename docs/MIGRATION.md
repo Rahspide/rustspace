@@ -18,7 +18,7 @@ For renamed settings, `RUSTSPACE_<suffix>` replaces `SKILLROUTER_<suffix>`. The 
 
 ## Data and behavior differences
 
-The default legacy store is `$XDG_DATA_HOME/rustspace/skillrouter.db`; set `RUSTSPACE_LEGACY_STORE` to the existing Python store path to preserve registry and trajectory access. The default Rust search index is a separate `$XDG_DATA_HOME/rustspace/index.db`; run `rustspace index` to build it from configured skill roots. Evolution evidence defaults beside the legacy store as `evidence.db`.
+The default legacy store is `$XDG_DATA_HOME/rustspace/skillrouter.db`; set `RUSTSPACE_LEGACY_STORE` to the existing Python store path to preserve registry and trajectory access. When upgrading from a version before the rebrand, if the `rustspace` data directory does not exist yet and `skillrouter` does, RustSpace keeps using the old directory; set the `RUSTSPACE_*` paths explicitly to move the data. The default Rust search index is a separate `$XDG_DATA_HOME/rustspace/index.db`; run `rustspace index` to build it from configured skill roots. Evolution evidence defaults beside the legacy store as `evidence.db`.
 
 RustSpace skips symlinks during indexing, requires explicit indexing after skill changes, caps search results, and stages evolution changes for explicit apply. Cloud calls do not contact a cloud service. Review listener authentication and bind defaults before migration; an unset MCP token leaves MCP unauthenticated.
 
