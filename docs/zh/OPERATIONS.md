@@ -1,4 +1,4 @@
-English | [简体中文](../zh/OPERATIONS.md) | [Русский](../ru/OPERATIONS.md)
+[English](../OPERATIONS.md) | 简体中文 | [Русский](../ru/OPERATIONS.md)
 
 # 运维
 

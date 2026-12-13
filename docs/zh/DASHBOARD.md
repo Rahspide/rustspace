@@ -1,4 +1,4 @@
-English | 简体中文 | [Русский](../ru/DASHBOARD.md)
+[English](../DASHBOARD.md) | 简体中文 | [Русский](../ru/DASHBOARD.md)
 
 # 仪表板
 

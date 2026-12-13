@@ -1,4 +1,4 @@
-English | [简体中文](../zh/DASHBOARD.md) | [Русский](../ru/DASHBOARD.md)
+[English](../DASHBOARD.md) | [简体中文](../zh/DASHBOARD.md) | Русский
 
 # Панель
 

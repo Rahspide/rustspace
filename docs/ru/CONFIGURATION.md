@@ -1,4 +1,4 @@
-English | [简体中文](../zh/CONFIGURATION.md) | [Русский](../ru/CONFIGURATION.md)
+[English](../CONFIGURATION.md) | [简体中文](../zh/CONFIGURATION.md) | Русский
 
 # Конфигурация
 

@@ -1,4 +1,4 @@
-English | [简体中文](../zh/DEVELOPMENT.md) | [Русский](../ru/DEVELOPMENT.md)
+[English](../DEVELOPMENT.md) | [简体中文](../zh/DEVELOPMENT.md) | Русский
 
 # Разработка
 

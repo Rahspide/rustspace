@@ -1,4 +1,4 @@
-[English](../SEARCH.md) | [简体中文](../zh/SEARCH.md) | [Русский](../ru/SEARCH.md)
+[English](../SEARCH.md) | 简体中文 | [Русский](../ru/SEARCH.md)
 
 # 搜索与索引
 

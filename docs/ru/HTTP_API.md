@@ -1,4 +1,4 @@
-English | [简体中文](../zh/HTTP_API.md) | [Русский](../ru/HTTP_API.md)
+[English](../HTTP_API.md) | [简体中文](../zh/HTTP_API.md) | Русский
 
 # HTTP API
 

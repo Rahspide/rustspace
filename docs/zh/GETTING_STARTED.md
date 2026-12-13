@@ -1,4 +1,4 @@
-English | 简体中文 | [Русский](../ru/GETTING_STARTED.md)
+[English](../GETTING_STARTED.md) | 简体中文 | [Русский](../ru/GETTING_STARTED.md)
 
 # 快速开始
 

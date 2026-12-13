@@ -1,4 +1,4 @@
-English | [简体中文](../zh/EVOLUTION.md) | [Русский](../ru/EVOLUTION.md)
+[English](../EVOLUTION.md) | 简体中文 | [Русский](../ru/EVOLUTION.md)
 
 # 技能演进
 

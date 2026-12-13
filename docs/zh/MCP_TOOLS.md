@@ -1,4 +1,4 @@
-English | [简体中文](../zh/MCP_TOOLS.md) | [Русский](../ru/MCP_TOOLS.md)
+[English](../MCP_TOOLS.md) | 简体中文 | [Русский](../ru/MCP_TOOLS.md)
 
 # MCP 工具
 

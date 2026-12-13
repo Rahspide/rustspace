@@ -1,4 +1,4 @@
-English | 简体中文 | [Русский](../ru/CONFIGURATION.md)
+[English](../CONFIGURATION.md) | 简体中文 | [Русский](../ru/CONFIGURATION.md)
 
 # 配置
 

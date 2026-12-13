@@ -1,4 +1,4 @@
-English | 简体中文 | [Русский](../ru/CLI.md)
+[English](../CLI.md) | 简体中文 | [Русский](../ru/CLI.md)
 
 # CLI 参考
 

@@ -1,4 +1,4 @@
-English | [简体中文](../zh/TROUBLESHOOTING.md) | [Русский](../ru/TROUBLESHOOTING.md)
+[English](../TROUBLESHOOTING.md) | [简体中文](../zh/TROUBLESHOOTING.md) | Русский
 
 # Устранение неполадок
 
