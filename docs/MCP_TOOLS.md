@@ -268,10 +268,10 @@ Settings are `RUSTSPACE_CLOUD_URL` (the address), `RUSTSPACE_CLOUD_API_KEY` (opt
 
 `RUSTSPACE_CLOUD_URL` is required for any call, and the API key is not: a server of your own may want no credential. With mode `off` or no URL, every cloud action stops at `cloud is not configured: set RUSTSPACE_CLOUD_URL and RUSTSPACE_CLOUD_MODE=live (see docs/CONFIGURATION.md); the API key is optional and the address is yours to choose` (only the missing settings are named) and no request leaves the process.
 
-The base URL must be plain `http://`; the client appends `/api/v2`. An `https://` URL is refused with a message naming the reason, because TLS is left to whatever proxy you run in front of it:
+The base URL may be `http://` or `https://`; the client appends `/api/v2`. HTTPS presents the host as SNI (an IP literal sends none), verifies the chain against the Mozilla roots compiled into the binary (`webpki-roots`), and stops with a message naming the TLS failure when verification does not pass:
 
 ```json
-{"status":"error","code":"CLOUD_UNAVAILABLE","message":"https is not supported: this build speaks plain HTTP, so point the endpoint at a local proxy that terminates TLS and forwards to the service (e.g. http://127.0.0.1:PORT) instead of https://cloud.example","retryable":true}
+{"status":"error","code":"CLOUD_UNAVAILABLE","message":"TLS refused by cloud.example:443: invalid peer certificate: UnknownIssuer","retryable":true}
 ```
 
 Every call carries `User-Agent: RustSpace-Client/0.1` and `Accept: application/json`; `X-API-Key: <RUSTSPACE_CLOUD_API_KEY>` is sent only when the key is set, and a call without a key carries no authorization header at all. JSON bodies add `Content-Type: application/json`. The key is never logged, echoed, or returned: only `api_key_configured` and `key_configured` report its presence. JSON calls time out after 30 seconds.
@@ -305,7 +305,7 @@ A successful check returns:
 {"status":"error","action":"verify_agent_key","ok":false,"message":"сервер отклонил запрос (401/403): the server rejected the request; set RUSTSPACE_CLOUD_API_KEY if it requires one","key_configured":false,"response_code":401,"response":{"status":"error","status_code":401,"code":"UNAUTHORIZED","message":"denied"}}
 ```
 
-Any other status or a dead connection returns the error payload described above. An unsupported action returns a `status: "error"` payload listing valid actions. The remaining actions — `bootstrap_agent_key`, `list_agents`, `login_user`, `register_user`, `rotate_agent_key` — still validate `email` (empty returns `email is required`) and then report `cloud is configured, but this action is not ported into this build: it supports verify_agent_key, search_skills, fetch_skill_detail, import_skill, import_package_bundle and upload_skill over plain HTTP`. Password, name, agent, persistence, and credentials-path values are not used.
+Any other status or a dead connection returns the error payload described above. An unsupported action returns a `status: "error"` payload listing valid actions. The remaining actions — `bootstrap_agent_key`, `list_agents`, `login_user`, `register_user`, `rotate_agent_key` — still validate `email` (empty returns `email is required`) and then report `cloud is configured, but this action is not ported into this build: it supports verify_agent_key, search_skills, fetch_skill_detail, import_skill, import_package_bundle and upload_skill over HTTP or HTTPS`. Password, name, agent, persistence, and credentials-path values are not used.
 
 Example request:
 
@@ -370,7 +370,7 @@ Example response text:
 {"authored_metadata":{"name":"csv-row-validator","description":"Checks rows before import"},"title":"CSV row validator","summary":"Checks rows before import","package_id":"pk_3","package_path":"root/data/quality","manifest_hash":"mh_9c"}
 ```
 
-`query` and `cloud_skill_id` are required for their actions; without them the tool returns a `CLOUD_UNAVAILABLE` payload and sends nothing. `recall` and `pull_projection` are pipeline actions: they report `cloud is configured, but this action is not ported into this build: it supports verify_agent_key, search_skills, fetch_skill_detail, import_skill, import_package_bundle and upload_skill over plain HTTP` when settings are present, and the not-configured message when they are not.
+`query` and `cloud_skill_id` are required for their actions; without them the tool returns a `CLOUD_UNAVAILABLE` payload and sends nothing. `recall` and `pull_projection` are pipeline actions: they report `cloud is configured, but this action is not ported into this build: it supports verify_agent_key, search_skills, fetch_skill_detail, import_skill, import_package_bundle and upload_skill over HTTP or HTTPS` when settings are present, and the not-configured message when they are not.
 
 #### `import_skill` and `import_package_bundle`
 

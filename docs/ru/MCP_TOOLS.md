@@ -268,10 +268,10 @@ claude mcp add --transport http rustspace http://127.0.0.1:8081/mcp
 
 `RUSTSPACE_CLOUD_URL` обязателен для любого вызова, а ключ — нет: собственный сервер может не требовать учётных данных. При режиме `off` или без адреса любое облачное действие останавливается на `cloud is not configured: set RUSTSPACE_CLOUD_URL and RUSTSPACE_CLOUD_MODE=live (see docs/CONFIGURATION.md); the API key is optional and the address is yours to choose` (перечисляются только отсутствующие настройки), и ни один запрос не покидает процесс.
 
-Базовый адрес должен быть обычным `http://`; клиент дописывает `/api/v2`. Значение `https://` отклоняется с сообщением о причине, потому что TLS оставлен прокси, который вы поставите перед сервером:
+Базовый адрес может быть `http://` или `https://`; клиент дописывает `/api/v2`. Для HTTPS клиент отправляет SNI по имени хоста (для IP-литерала SNI не отправляется), проверяет цепочку по корневым сертификатам Mozilla, вкомпилированным в бинарник (`webpki-roots`), и при неудачной проверке останавливается, называя причину сбоя TLS:
 
 ```json
-{"status":"error","code":"CLOUD_UNAVAILABLE","message":"https is not supported: this build speaks plain HTTP, so point the endpoint at a local proxy that terminates TLS and forwards to the service (e.g. http://127.0.0.1:PORT) instead of https://cloud.example","retryable":true}
+{"status":"error","code":"CLOUD_UNAVAILABLE","message":"TLS refused by cloud.example:443: invalid peer certificate: UnknownIssuer","retryable":true}
 ```
 
 Каждый вызов несёт `User-Agent: RustSpace-Client/0.1` и `Accept: application/json`; `X-API-Key: <RUSTSPACE_CLOUD_API_KEY>` отправляется только при заданном ключе, а без ключа запрос не несёт заголовка авторизации вовсе. Тела JSON добавляют `Content-Type: application/json`. Ключ не пишется в журнал, не возвращается в ответе и не повторяется в нём: наличие сообщают только `api_key_configured` и `key_configured`. Вызовы JSON прерываются через 30 секунд.
@@ -305,7 +305,7 @@ claude mcp add --transport http rustspace http://127.0.0.1:8081/mcp
 {"status":"error","action":"verify_agent_key","ok":false,"message":"сервер отклонил запрос (401/403): the server rejected the request; set RUSTSPACE_CLOUD_API_KEY if it requires one","key_configured":false,"response_code":401,"response":{"status":"error","status_code":401,"code":"UNAUTHORIZED","message":"denied"}}
 ```
 
-Любой другой статус или мёртвое соединение возвращают полезную нагрузку ошибки, описанную выше. Недопустимое действие возвращает полезную нагрузку `status: "error"` со списком допустимых действий. Остальные действия — `bootstrap_agent_key`, `list_agents`, `login_user`, `register_user`, `rotate_agent_key` — по-прежнему проверяют `email` (пустой даёт `email is required`), а затем сообщают `cloud is configured, but this action is not ported into this build: it supports verify_agent_key, search_skills, fetch_skill_detail, import_skill, import_package_bundle and upload_skill over plain HTTP`. Пароль, имя, агент, сохранение и путь к учётным данным не используются.
+Любой другой статус или мёртвое соединение возвращают полезную нагрузку ошибки, описанную выше. Недопустимое действие возвращает полезную нагрузку `status: "error"` со списком допустимых действий. Остальные действия — `bootstrap_agent_key`, `list_agents`, `login_user`, `register_user`, `rotate_agent_key` — по-прежнему проверяют `email` (пустой даёт `email is required`), а затем сообщают `cloud is configured, but this action is not ported into this build: it supports verify_agent_key, search_skills, fetch_skill_detail, import_skill, import_package_bundle and upload_skill over HTTP or HTTPS`. Пароль, имя, агент, сохранение и путь к учётным данным не используются.
 
 Пример запроса:
 
@@ -370,7 +370,7 @@ claude mcp add --transport http rustspace http://127.0.0.1:8081/mcp
 {"authored_metadata":{"name":"csv-row-validator","description":"Checks rows before import"},"title":"CSV row validator","summary":"Checks rows before import","package_id":"pk_3","package_path":"root/data/quality","manifest_hash":"mh_9c"}
 ```
 
-Для своих действий `query` и `cloud_skill_id` обязательны; без них инструмент возвращает полезную нагрузку `CLOUD_UNAVAILABLE` и ничего не отправляет. `recall` и `pull_projection` — поточные действия: при заданных настройках они сообщают `cloud is configured, but this action is not ported into this build: it supports verify_agent_key, search_skills, fetch_skill_detail, import_skill, import_package_bundle and upload_skill over plain HTTP`, а без настроек — сообщение о ненастроенном облаке.
+Для своих действий `query` и `cloud_skill_id` обязательны; без них инструмент возвращает полезную нагрузку `CLOUD_UNAVAILABLE` и ничего не отправляет. `recall` и `pull_projection` — поточные действия: при заданных настройках они сообщают `cloud is configured, but this action is not ported into this build: it supports verify_agent_key, search_skills, fetch_skill_detail, import_skill, import_package_bundle and upload_skill over HTTP or HTTPS`, а без настроек — сообщение о ненастроенном облаке.
 
 #### `import_skill` и `import_package_bundle`
 

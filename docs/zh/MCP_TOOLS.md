@@ -268,10 +268,10 @@ claude mcp add --transport http rustspace http://127.0.0.1:8081/mcp
 
 任何调用都需要 `RUSTSPACE_CLOUD_URL`，而 API 密钥不需要：自建服务器可能不要求凭据。模式为 `off` 或没有地址时，所有云端操作都停在 `cloud is not configured: set RUSTSPACE_CLOUD_URL and RUSTSPACE_CLOUD_MODE=live (see docs/CONFIGURATION.md); the API key is optional and the address is yours to choose`（只列出真正缺少的设置），不会有任何请求离开进程。
 
-基地址必须是纯 `http://`；客户端会追加 `/api/v2`。`https://` 会被拒绝并说明原因，因为 TLS 由你放在前面的代理负责：
+基地址可以是 `http://` 或 `https://`；客户端会追加 `/api/v2`。使用 HTTPS 时按主机名发送 SNI（IP 字面量不发送），并按编译进二进制的 Mozilla 根证书（`webpki-roots`）校验证书链，校验不通过时停止并说明 TLS 失败原因：
 
 ```json
-{"status":"error","code":"CLOUD_UNAVAILABLE","message":"https is not supported: this build speaks plain HTTP, so point the endpoint at a local proxy that terminates TLS and forwards to the service (e.g. http://127.0.0.1:PORT) instead of https://cloud.example","retryable":true}
+{"status":"error","code":"CLOUD_UNAVAILABLE","message":"TLS refused by cloud.example:443: invalid peer certificate: UnknownIssuer","retryable":true}
 ```
 
 每个调用都携带 `User-Agent: RustSpace-Client/0.1` 和 `Accept: application/json`；`X-API-Key: <RUSTSPACE_CLOUD_API_KEY>` 仅在设置了密钥时发送，没有密钥的调用完全不带授权头。JSON 请求体另外加上 `Content-Type: application/json`。密钥从不写入日志、不回显也不出现在响应中：只有 `api_key_configured` 和 `key_configured` 报告它是否存在。JSON 调用在 30 秒后超时。
@@ -305,7 +305,7 @@ claude mcp add --transport http rustspace http://127.0.0.1:8081/mcp
 {"status":"error","action":"verify_agent_key","ok":false,"message":"сервер отклонил запрос (401/403): the server rejected the request; set RUSTSPACE_CLOUD_API_KEY if it requires one","key_configured":false,"response_code":401,"response":{"status":"error","status_code":401,"code":"UNAUTHORIZED","message":"denied"}}
 ```
 
-其他状态码或连接中断会返回上文描述的错误负载。不支持的操作返回 `status: "error"` 负载并列出有效操作。其余操作——`bootstrap_agent_key`、`list_agents`、`login_user`、`register_user`、`rotate_agent_key`——仍会校验 `email`（为空时返回 `email is required`），然后报告 `cloud is configured, but this action is not ported into this build: it supports verify_agent_key, search_skills, fetch_skill_detail, import_skill, import_package_bundle and upload_skill over plain HTTP`。密码、名称、智能体、持久化和凭据路径值均不被使用。
+其他状态码或连接中断会返回上文描述的错误负载。不支持的操作返回 `status: "error"` 负载并列出有效操作。其余操作——`bootstrap_agent_key`、`list_agents`、`login_user`、`register_user`、`rotate_agent_key`——仍会校验 `email`（为空时返回 `email is required`），然后报告 `cloud is configured, but this action is not ported into this build: it supports verify_agent_key, search_skills, fetch_skill_detail, import_skill, import_package_bundle and upload_skill over HTTP or HTTPS`。密码、名称、智能体、持久化和凭据路径值均不被使用。
 
 请求示例：
 
@@ -370,7 +370,7 @@ claude mcp add --transport http rustspace http://127.0.0.1:8081/mcp
 {"authored_metadata":{"name":"csv-row-validator","description":"Checks rows before import"},"title":"CSV row validator","summary":"Checks rows before import","package_id":"pk_3","package_path":"root/data/quality","manifest_hash":"mh_9c"}
 ```
 
-各自的操作用到 `query` 和 `cloud_skill_id` 时它们是必需的；缺少时工具返回 `CLOUD_UNAVAILABLE` 负载，且不发送任何内容。`recall` 和 `pull_projection` 是流水线操作：已有设置时报告 `cloud is configured, but this action is not ported into this build: it supports verify_agent_key, search_skills, fetch_skill_detail, import_skill, import_package_bundle and upload_skill over plain HTTP`，未配置时则报告云端未配置。
+各自的操作用到 `query` 和 `cloud_skill_id` 时它们是必需的；缺少时工具返回 `CLOUD_UNAVAILABLE` 负载，且不发送任何内容。`recall` 和 `pull_projection` 是流水线操作：已有设置时报告 `cloud is configured, but this action is not ported into this build: it supports verify_agent_key, search_skills, fetch_skill_detail, import_skill, import_package_bundle and upload_skill over HTTP or HTTPS`，未配置时则报告云端未配置。
 
 #### `import_skill` 与 `import_package_bundle`
 

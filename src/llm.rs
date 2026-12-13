@@ -1,7 +1,8 @@
 //! The one chat client: an OpenAI-compatible completion plus the rewrite
 //! prompt that `fix_skill` and the evolution authoring path share.
 //!
-//! Transport is `index::post_json` (120 s socket timeout, no new dependency).
+//! Transport is `index::post_json` (120 s socket timeout), so an `http://` or
+//! `https://` endpoint both work and TLS is verified against the shipped roots.
 //! Retry policy — one retry on 429/5xx, 2 s apart — lives here so neither the
 //! validator nor the analyzer has to parse an error string.
 //!
