@@ -5,11 +5,14 @@
 use crate::config::Config;
 use anyhow::{Context, Result};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+use rustls::pki_types::ServerName;
+use rustls::{ClientConfig, RootCertStore};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
-use std::net::TcpStream;
+use std::net::{IpAddr, TcpStream};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 /// Hard cap so a symlink loop cannot spin the walker forever.
@@ -1005,39 +1008,153 @@ impl HttpResponse {
     }
 }
 
-/// Minimal HTTP/1.1 client. No new dependency is allowed: plain `http://`
-/// only, one request per connection (`Connection: close`), read to EOF.
-/// `https://` is refused with a hint, because TLS is a proxy's job here.
-pub(crate) fn http_request(request: &HttpRequest<'_>) -> Result<HttpResponse, HttpError> {
-    let (scheme, rest) = request
-        .url
+/// A parsed absolute URL: scheme, the authority as written (for `Host`), the
+/// bare host (for TLS), the port and the path.
+struct Target<'a> {
+    secure: bool,
+    authority: &'a str,
+    host: &'a str,
+    port: u16,
+    path: &'a str,
+}
+
+/// `http://host[:port]/path` or `https://host[:port]/path`. `https` defaults
+/// to 443 and `http` to 80; an explicit port wins. A bracketed IPv6 host is
+/// unwrapped for TLS while `Host` keeps the brackets.
+fn parse_target(url: &str) -> Result<Target<'_>, HttpError> {
+    let (scheme, rest) = url
         .split_once("://")
-        .ok_or_else(|| HttpError::Other(format!("not an absolute URL: {}", request.url)))?;
-    if scheme.eq_ignore_ascii_case("https") {
-        return Err(HttpError::Other(format!(
-            "https is not supported: this build speaks plain HTTP, so point the endpoint at a \
-             local proxy that terminates TLS and forwards to the service (e.g. \
-             http://127.0.0.1:PORT) instead of {}",
-            request.url
-        )));
-    }
-    if !scheme.eq_ignore_ascii_case("http") {
-        return Err(HttpError::Other(format!(
-            "unsupported scheme '{scheme}': only http:// endpoints are supported"
-        )));
-    }
+        .ok_or_else(|| HttpError::Other(format!("not an absolute URL: {url}")))?;
+    let secure = match scheme.to_ascii_lowercase().as_str() {
+        "http" => false,
+        "https" => true,
+        _ => {
+            return Err(HttpError::Other(format!(
+                "unsupported scheme '{scheme}': only http:// and https:// URLs are supported"
+            )));
+        }
+    };
     let (authority, path) = match rest.find('/') {
         Some(idx) => (&rest[..idx], &rest[idx..]),
         None => (rest, "/"),
     };
     if authority.is_empty() {
-        return Err(HttpError::Other(format!("no host in URL: {}", request.url)));
+        return Err(HttpError::Other(format!("no host in URL: {url}")));
     }
-    let addr = if authority.contains(':') {
-        authority.to_string()
-    } else {
-        format!("{authority}:80")
-    };
+    let (host, port) = split_host_port(authority, if secure { 443 } else { 80 })
+        .map_err(|e| HttpError::Other(format!("{e} in URL: {url}")))?;
+    Ok(Target {
+        secure,
+        authority,
+        host,
+        port,
+        path,
+    })
+}
+
+fn split_host_port(authority: &str, default_port: u16) -> Result<(&str, u16), String> {
+    if let Some(rest) = authority.strip_prefix('[') {
+        let (host, tail) = rest
+            .split_once(']')
+            .ok_or_else(|| format!("unclosed IPv6 host '{authority}'"))?;
+        let port = match tail.strip_prefix(':') {
+            Some(port) => port.parse().map_err(|_| format!("bad port '{port}'"))?,
+            None => default_port,
+        };
+        return Ok((host, port));
+    }
+    match authority.rsplit_once(':') {
+        Some((host, port)) if !port.is_empty() => Ok((
+            host,
+            port.parse().map_err(|_| format!("bad port '{port}'"))?,
+        )),
+        _ => Ok((authority, default_port)),
+    }
+}
+
+/// The TLS name to present: SNI for a DNS name, `ServerName::IpAddress` for a
+/// literal IP, which also skips SNI as the RFC wants.
+fn server_name(host: &str) -> Result<ServerName<'static>, HttpError> {
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        return Ok(ServerName::IpAddress(ip.into()));
+    }
+    ServerName::try_from(host.to_string())
+        .map_err(|e| HttpError::Other(format!("invalid TLS server name '{host}': {e}")))
+}
+
+/// The root store is built once and shared: webpki-roots is the Mozilla set,
+/// compiled in, so no system certificate store is consulted at runtime.
+fn tls_config() -> Arc<ClientConfig> {
+    static CONFIG: OnceLock<Arc<ClientConfig>> = OnceLock::new();
+    CONFIG
+        .get_or_init(|| {
+            let roots = RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+            Arc::new(
+                ClientConfig::builder()
+                    .with_root_certificates(roots)
+                    .with_no_client_auth(),
+            )
+        })
+        .clone()
+}
+
+/// A rustls failure hides inside an `io::Error`; unwrap it so the message says
+/// what actually went wrong (an unknown issuer, a name mismatch) instead of
+/// "invalid data".
+fn rustls_cause(error: &std::io::Error) -> Option<String> {
+    let inner = error.get_ref()?;
+    if let Some(tls) = inner.downcast_ref::<rustls::Error>() {
+        return Some(tls.to_string());
+    }
+    let mut source = inner.source();
+    while let Some(cause) = source {
+        if let Some(tls) = cause.downcast_ref::<rustls::Error>() {
+            return Some(tls.to_string());
+        }
+        source = cause.source();
+    }
+    None
+}
+
+fn exchange<S: Read + Write>(
+    mut stream: S,
+    out: &[u8],
+    addr: &str,
+    timeout: Duration,
+) -> Result<HttpResponse, HttpError> {
+    stream.write_all(out).map_err(|e| {
+        if let Some(tls) = rustls_cause(&e) {
+            return HttpError::Other(format!("TLS refused by {addr}: {tls}"));
+        }
+        HttpError::Other(format!("write {addr}: {e}"))
+    })?;
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw).map_err(|e| {
+        if let Some(tls) = rustls_cause(&e) {
+            return HttpError::Other(format!("TLS with {addr}: {tls}"));
+        }
+        if matches!(
+            e.kind(),
+            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+        ) {
+            HttpError::Other(format!(
+                "timeout: {addr} sent nothing within {}s",
+                timeout.as_secs_f32()
+            ))
+        } else {
+            HttpError::Other(format!("read {addr}: {e}"))
+        }
+    })?;
+    parse_http_response(&raw)
+}
+
+/// Minimal HTTP/1.1 client: `http://` and `https://`, one request per
+/// connection (`Connection: close`), read to EOF. HTTPS runs over the same
+/// `TcpStream` wrapped in `rustls::StreamOwned`; the certificate chain and the
+/// server name are always verified against the compiled-in Mozilla roots.
+pub(crate) fn http_request(request: &HttpRequest<'_>) -> Result<HttpResponse, HttpError> {
+    let target = parse_target(request.url)?;
+    let (authority, path) = (target.authority, target.path);
 
     let mut head = format!(
         "{} {path} HTTP/1.1\r\nHost: {authority}\r\nConnection: close\r\n",
@@ -1059,30 +1176,24 @@ pub(crate) fn http_request(request: &HttpRequest<'_>) -> Result<HttpResponse, Ht
         out.extend_from_slice(body);
     }
 
-    let mut stream =
+    let addr = format!("{}:{}", target.host, target.port);
+    let stream =
         TcpStream::connect(&addr).map_err(|e| HttpError::Other(format!("connect {addr}: {e}")))?;
     let timeout = Some(request.timeout);
     let _ = stream.set_read_timeout(timeout);
     let _ = stream.set_write_timeout(timeout);
-    stream
-        .write_all(&out)
-        .map_err(|e| HttpError::Other(format!("write {addr}: {e}")))?;
-
-    let mut raw = Vec::new();
-    stream.read_to_end(&mut raw).map_err(|e| {
-        if matches!(
-            e.kind(),
-            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-        ) {
-            HttpError::Other(format!(
-                "timeout: {addr} sent nothing within {}s",
-                request.timeout.as_secs_f32()
-            ))
-        } else {
-            HttpError::Other(format!("read {addr}: {e}"))
-        }
-    })?;
-    parse_http_response(&raw)
+    if target.secure {
+        let conn = rustls::ClientConnection::new(tls_config(), server_name(target.host)?)
+            .map_err(|e| HttpError::Other(format!("TLS setup for {addr}: {e}")))?;
+        exchange(
+            rustls::StreamOwned::new(conn, stream),
+            &out,
+            &addr,
+            request.timeout,
+        )
+    } else {
+        exchange(stream, &out, &addr, request.timeout)
+    }
 }
 
 fn parse_http_response(raw: &[u8]) -> Result<HttpResponse, HttpError> {
@@ -1232,5 +1343,87 @@ mod tests {
             .get("/home/u/.agents/skills/cat/x/SKILL.md")
             .expect("the tail matches, so the host path finds the record");
         assert_eq!(found.total_selections, 4);
+    }
+
+    #[test]
+    fn url_scheme_picks_the_default_port_and_keeps_an_explicit_one() {
+        let https = parse_target("https://api.example/v1/chat").unwrap();
+        assert!(https.secure);
+        assert_eq!(
+            (https.host, https.port, https.path),
+            ("api.example", 443, "/v1/chat")
+        );
+
+        let http = parse_target("http://api.example").unwrap();
+        assert!(!http.secure);
+        assert_eq!((http.host, http.port, http.path), ("api.example", 80, "/"));
+
+        let explicit = parse_target("https://api.example:8443/v1").unwrap();
+        assert_eq!((explicit.host, explicit.port), ("api.example", 8443));
+        assert_eq!(
+            explicit.authority, "api.example:8443",
+            "Host keeps the port"
+        );
+
+        let ipv6 = parse_target("https://[::1]:9443/x").unwrap();
+        assert_eq!((ipv6.host, ipv6.port), ("::1", 9443));
+
+        assert!(parse_target("ftp://host/x").is_err());
+        assert!(parse_target("https://host:notaport/x").is_err());
+    }
+
+    #[test]
+    fn tls_server_name_is_a_dns_name_for_a_host_and_an_ip_for_an_address() {
+        assert!(matches!(
+            server_name("api.openai.com").unwrap(),
+            ServerName::DnsName(_)
+        ));
+        assert!(matches!(
+            server_name("127.0.0.1").unwrap(),
+            ServerName::IpAddress(_)
+        ));
+        assert!(matches!(
+            server_name("::1").unwrap(),
+            ServerName::IpAddress(_)
+        ));
+    }
+
+    #[test]
+    fn https_to_a_self_signed_server_reports_a_certificate_error() {
+        use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+        use std::net::TcpListener;
+
+        let issued = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
+        let certs = vec![CertificateDer::from(issued.cert.der().to_vec())];
+        let key =
+            PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(issued.signing_key.serialize_der()));
+        let server_config = rustls::ServerConfig::builder()
+            .with_no_client_auth()
+            .with_single_cert(certs, key)
+            .unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            if let Ok((socket, _)) = listener.accept() {
+                let conn = rustls::ServerConnection::new(Arc::new(server_config)).unwrap();
+                let mut stream = rustls::StreamOwned::new(conn, socket);
+                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+            }
+        });
+
+        let url = format!("https://127.0.0.1:{port}/");
+        let Err(error) = http_request(&HttpRequest {
+            method: "GET",
+            url: &url,
+            headers: Vec::new(),
+            body: None,
+            timeout: Duration::from_secs(5),
+        }) else {
+            panic!("a self-signed certificate must be refused");
+        };
+        server.join().unwrap();
+        let message = error.to_string();
+        assert!(message.to_lowercase().contains("certificate"), "{message}");
     }
 }

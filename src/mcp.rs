@@ -676,7 +676,7 @@ fn cloud_unavailable(cfg: &Config) -> String {
     if missing.is_empty() {
         return "cloud is configured, but this action is not ported into this build: it supports \
                 verify_agent_key, search_skills, fetch_skill_detail, import_skill, \
-                import_package_bundle and upload_skill over plain HTTP"
+                import_package_bundle and upload_skill over HTTP or HTTPS"
             .into();
     }
     format!(
@@ -731,7 +731,7 @@ fn cloud_status(cfg: &Config) -> String {
         reason: "six cloud actions are ported against the address you set: key check \
                  (GET /smoke), skill search, skill detail, skill and package bundle import, and \
                  skill upload. Packages navigation, pull projections and the other auth flows \
-                 are not. Plain http:// only: TLS is a proxy's job",
+                 are not. The address may be http:// or https://; certificates are checked                   against the compiled-in Mozilla roots",
     })
     .unwrap_or_else(|e| error_json(&format!("serialize: {e}")))
 }
@@ -1237,7 +1237,7 @@ mod tests {
             std::env::temp_dir().join(format!("rustspace-mcp-import-{}", std::process::id()));
         let unreachable = "cloud is configured, but this action is not ported into this build: it supports \
              verify_agent_key, search_skills, fetch_skill_detail, import_skill, \
-             import_package_bundle and upload_skill over plain HTTP";
+             import_package_bundle and upload_skill over HTTP or HTTPS";
         assert_eq!(
             cloud_auth_flow(
                 &cfg,

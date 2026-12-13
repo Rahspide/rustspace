@@ -1,4 +1,4 @@
-//! Three cloud API reads over plain HTTP, against the address the operator set.
+//! Three cloud API reads over HTTP or HTTPS, against the address the operator set.
 //!
 //! The wire protocol is the OpenSpace cloud API v2 — a compatibility target
 //! taken from `openspace/cloud/client.py` + `base.py` + `transport.py`, not a
@@ -1629,13 +1629,15 @@ mod tests {
     }
 
     #[test]
-    fn https_is_refused_with_a_proxy_hint() {
+    fn https_is_tried_instead_of_refused_by_scheme() {
+        // Port 1 on loopback refuses at once: the scheme is accepted and the
+        // failure is the connection, not a "https is not supported" refusal.
         let out: Value =
-            serde_json::from_str(&verify_key(&cfg("https://cloud.example", KEY))).unwrap();
+            serde_json::from_str(&verify_key(&cfg("https://127.0.0.1:1", KEY))).unwrap();
         assert_eq!(out["code"], "CLOUD_UNAVAILABLE");
         let message = out["message"].as_str().unwrap();
-        assert!(message.contains("https is not supported"), "{message}");
-        assert!(message.contains("proxy"), "{message}");
+        assert!(message.contains("connect 127.0.0.1:1"), "{message}");
+        assert!(!message.contains("https is not supported"), "{message}");
     }
 
     #[test]
