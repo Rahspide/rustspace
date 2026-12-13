@@ -21,13 +21,13 @@ RustSpace is a Rust service for developers who want to index, search, and review
 
 ## Quick start
 
-The installer is non-interactive: it creates a token, builds the image, indexes skills, starts the service, waits for health, and checks MCP. It prints the MCP URL, dashboard address, and ready-to-use client snippets. Use `--json` for machine-readable output or `--dry-run` to preview the plan. See the [agent installation guide](docs/AGENT_INSTALL.md) for client setup and verification details.
+Copy this line and give it to your agent, or run it yourself.
 
 ```sh
-git clone https://github.com/Rahspide/rustspace.git
-cd rustspace
-./scripts/install.sh --skills-dir /path/to/skills
+git clone https://github.com/Rahspide/rustspace.git && cd rustspace && ./scripts/install.sh
 ```
+
+The non-interactive script creates a token, starts the service, indexes skills, and prints connection details; see the [agent installation guide](docs/AGENT_INSTALL.md) for details and options.
 
 <details><summary>Manual setup</summary>
 

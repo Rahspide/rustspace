@@ -25,7 +25,7 @@ Replace `<directory>` with the path to one or more skill directories (comma-sepa
 
 | Option | Default / effect |
 |---|---|
-| `--skills-dir DIR` | `fixtures/demo-skills`; multiple directories may be comma-separated |
+| `--skills-dir DIR` | Existing directories among `$HOME/.agents/skills`, `$HOME/.claude/skills`, and `$HOME/.local/optional-skills`; if none exist, `fixtures/demo-skills`; multiple directories may be comma-separated |
 | `--mcp-port N` | `8081` |
 | `--dashboard-port N` | `7788` |
 | `--token-file PATH` | `.env` in repository root |

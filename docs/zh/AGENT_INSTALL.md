@@ -25,7 +25,7 @@
 
 | 选项 | 默认值 / 作用 |
 |---|---|
-| `--skills-dir DIR` | `fixtures/demo-skills`；多个目录可用逗号分隔 |
+| `--skills-dir DIR` | `$HOME/.agents/skills`、`$HOME/.claude/skills` 和 `$HOME/.local/optional-skills` 中现有的目录；如果这些目录都不存在，则使用 `fixtures/demo-skills`；多个目录可用逗号分隔 |
 | `--mcp-port N` | `8081` |
 | `--dashboard-port N` | `7788` |
 | `--token-file PATH` | 仓库根目录下的 `.env` |

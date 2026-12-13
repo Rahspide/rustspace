@@ -21,13 +21,13 @@ RustSpace 是一个用 Rust 编写的服务，供开发者通过 MCP 和 Web 仪
 
 ## 快速开始
 
-安装脚本无需交互：创建令牌、构建镜像、索引技能、启动服务、等待健康检查并验证 MCP。脚本会打印 MCP URL、仪表板地址以及可直接使用的客户端配置片段。使用 `--json` 可获取机器可读输出，使用 `--dry-run` 可预览计划。客户端配置和验证详情请参阅[智能体安装指南](docs/zh/AGENT_INSTALL.md)。
+复制此命令并交给智能体，或自行运行。
 
 ```sh
-git clone https://github.com/Rahspide/rustspace.git
-cd rustspace
-./scripts/install.sh --skills-dir /path/to/skills
+git clone https://github.com/Rahspide/rustspace.git && cd rustspace && ./scripts/install.sh
 ```
+
+该脚本无需交互，会自行创建令牌、启动服务、索引技能并打印连接参数；详情和选项请参阅[智能体安装指南](docs/zh/AGENT_INSTALL.md)。
 
 <details><summary>手动安装</summary>
 

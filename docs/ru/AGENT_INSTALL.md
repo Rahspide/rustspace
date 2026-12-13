@@ -25,7 +25,7 @@
 
 | Параметр | Значение по умолчанию / действие |
 |---|---|
-| `--skills-dir DIR` | `fixtures/demo-skills`; несколько каталогов можно перечислить через запятую |
+| `--skills-dir DIR` | Существующие каталоги из `$HOME/.agents/skills`, `$HOME/.claude/skills` и `$HOME/.local/optional-skills`; если их нет — `fixtures/demo-skills`; несколько каталогов можно перечислить через запятую |
 | `--mcp-port N` | `8081` |
 | `--dashboard-port N` | `7788` |
 | `--token-file PATH` | `.env` в корне репозитория |
