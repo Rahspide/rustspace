@@ -1,4 +1,4 @@
-English | [简体中文](../zh/CONFIGURATION.md) | [Русский](../ru/CONFIGURATION.md)
+English | [简体中文](zh/CONFIGURATION.md) | [Русский](ru/CONFIGURATION.md)
 
 # Configuration
 
@@ -36,9 +36,9 @@ Dashboard Basic authentication applies to dashboard routes and API routes, with 
 | `RUSTSPACE_LLM_URL` | `SKILLROUTER_LLM_URL` | Empty | Base URL for the OpenAI-compatible chat-completions endpoint. The client appends `/chat/completions`. | `src/config.rs:135-138`; used in `src/llm.rs:37-65` |
 | `RUSTSPACE_LLM_MODEL` | `SKILLROUTER_LLM_MODEL` | Empty | Chat model name sent in the completion request. | `src/config.rs:139`; `src/llm.rs:39-46` |
 | `RUSTSPACE_LLM_KEY` | `SKILLROUTER_LLM_KEY` | Empty | Bearer credential for chat requests. Empty values are treated as unset. | `src/config.rs:140`; `src/llm.rs:57-65` |
-| `EMBEDDING_BASE_URL` | None | Empty | Base URL for the OpenAI-compatible embeddings endpoint; trailing slash is removed. | `src/config.rs:123-126`; `src/index.rs` |
-| `EMBEDDING_MODEL` | None | Empty | Embedding model name. | `src/config.rs:127`; `src/index.rs` |
-| `EMBEDDING_API_KEY` | None | Empty | Bearer credential for embedding requests. | `src/config.rs:128`; `src/index.rs` |
+| `EMBEDDING_BASE_URL` | None | Empty | Base URL for the OpenAI-compatible embeddings endpoint; trailing slash is removed. | `src/config.rs:146-149`; `src/index.rs` |
+| `EMBEDDING_MODEL` | None | Empty | Embedding model name. | `src/config.rs:150`; `src/index.rs` |
+| `EMBEDDING_API_KEY` | None | Empty | Bearer credential for embedding requests. | `src/config.rs:151`; `src/index.rs` |
 
 The `EMBEDDING_*` names have no prefixes. Chat settings configure task execution, `fix_skill`, and evolution authoring. Embedding settings configure vector generation during indexing and semantic search. Without a chat URL, model-backed operations that require chat return a configuration error. Without an embedding endpoint, indexing maintains lexical data but cannot create vectors through that endpoint.
 

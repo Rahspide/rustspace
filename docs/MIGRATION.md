@@ -1,4 +1,4 @@
-English | [简体中文](../zh/MIGRATION.md) | [Русский](../ru/MIGRATION.md)
+English | [简体中文](zh/MIGRATION.md) | [Русский](ru/MIGRATION.md)
 
 # Migration from Python OpenSpace
 

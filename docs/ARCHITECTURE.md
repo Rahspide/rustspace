@@ -1,4 +1,4 @@
-English | [简体中文](../zh/ARCHITECTURE.md) | [Русский](../ru/ARCHITECTURE.md)
+English | [简体中文](zh/ARCHITECTURE.md) | [Русский](ru/ARCHITECTURE.md)
 
 # Architecture
 

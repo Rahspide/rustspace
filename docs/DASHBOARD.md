@@ -1,4 +1,4 @@
-English | [简体中文](../zh/DASHBOARD.md) | [Русский](../ru/DASHBOARD.md)
+English | [简体中文](zh/DASHBOARD.md) | [Русский](ru/DASHBOARD.md)
 
 # Dashboard
 

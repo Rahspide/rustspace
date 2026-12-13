@@ -1,4 +1,4 @@
-English | [简体中文](../zh/EVOLUTION.md) | [Русский](../ru/EVOLUTION.md)
+English | [简体中文](zh/EVOLUTION.md) | [Русский](ru/EVOLUTION.md)
 
 # Skill evolution
 

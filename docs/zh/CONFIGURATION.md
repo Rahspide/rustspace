@@ -36,9 +36,9 @@ MCP 令牌保护主 `/mcp` 路由。内部监听器不会接收令牌，因此�
 | `RUSTSPACE_LLM_URL` | `SKILLROUTER_LLM_URL` | 空 | 兼容 OpenAI 的聊天补全端点的基础 URL。客户端会追加 `/chat/completions`。 | `src/config.rs:135-138`；由 `src/llm.rs:37-65` 使用 |
 | `RUSTSPACE_LLM_MODEL` | `SKILLROUTER_LLM_MODEL` | 空 | 在补全请求中发送的聊天模型名称。 | `src/config.rs:139`；`src/llm.rs:39-46` |
 | `RUSTSPACE_LLM_KEY` | `SKILLROUTER_LLM_KEY` | 空 | 聊天请求的 Bearer 凭据。空值视为未设置。 | `src/config.rs:140`；`src/llm.rs:57-65` |
-| `EMBEDDING_BASE_URL` | 无 | 空 | 兼容 OpenAI 的向量嵌入端点基础 URL；末尾斜杠会被移除。 | `src/config.rs:123-126`；`src/index.rs` |
-| `EMBEDDING_MODEL` | 无 | 空 | 向量嵌入模型名称。 | `src/config.rs:127`；`src/index.rs` |
-| `EMBEDDING_API_KEY` | 无 | 空 | 向量嵌入请求的 Bearer 凭据。 | `src/config.rs:128`；`src/index.rs` |
+| `EMBEDDING_BASE_URL` | 无 | 空 | 兼容 OpenAI 的向量嵌入端点基础 URL；末尾斜杠会被移除。 | `src/config.rs:146-149`；`src/index.rs` |
+| `EMBEDDING_MODEL` | 无 | 空 | 向量嵌入模型名称。 | `src/config.rs:150`；`src/index.rs` |
+| `EMBEDDING_API_KEY` | 无 | 空 | 向量嵌入请求的 Bearer 凭据。 | `src/config.rs:151`；`src/index.rs` |
 
 `EMBEDDING_*` 名称没有前缀。聊天设置用于任务执行、`fix_skill` 和演进内容编写。向量嵌入设置用于索引期间生成向量和进行语义搜索。未设置聊天 URL 时，需要聊天的模型操作会返回配置错误。未配置向量嵌入端点时，索引仍会维护词法数据，但无法通过该端点创建向量。
 
