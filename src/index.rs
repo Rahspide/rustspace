@@ -388,6 +388,13 @@ pub fn rebuild(cfg: &Config, conn: &mut rusqlite::Connection) -> Result<IndexSta
         [chrono_stamp()],
     )?;
 
+    // The dashboard lists skills from the legacy store, not from `docs`; on a
+    // fresh install that store is empty. Best effort, like the legacy read: a
+    // store that cannot be written must not fail the index.
+    if let Err(err) = seed_legacy(cfg, conn) {
+        tracing::warn!(%err, "skill_records not seeded from the index");
+    }
+
     tracing::info!(
         scanned = stats.scanned,
         added = stats.added,
@@ -399,6 +406,110 @@ pub fn rebuild(cfg: &Config, conn: &mut rusqlite::Connection) -> Result<IndexSta
         "index rebuilt"
     );
     Ok(stats)
+}
+
+/// Copy indexed docs into `skill_records` so the dashboard has something to
+/// list. A row is skipped when its path normalizes to one already in the store
+/// (`seed_key`, not exact paths: the store was written inside the OpenSpace
+/// container and the host tree names the same file differently) or when the
+/// store already holds the same `name` under another path. Rows already
+/// covered are left untouched, so a second run is a no-op.
+fn seed_legacy(cfg: &Config, conn: &Connection) -> Result<usize> {
+    let Some(path) = cfg.legacy_store.as_deref() else {
+        return Ok(0);
+    };
+    crate::schema::init_store(path)
+        .map_err(|e| anyhow::anyhow!("create store schema in {}: {e}", path.display()))?;
+    let mut store = Connection::open(path)
+        .with_context(|| format!("open legacy store for seeding {}", path.display()))?;
+    store.busy_timeout(Duration::from_millis(5000))?;
+
+    let mut known: HashSet<String> = HashSet::new();
+    let mut named: HashSet<String> = HashSet::new();
+    {
+        let mut stmt = store.prepare("SELECT path, name FROM skill_records")?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+        for row in rows {
+            let (path, name) = row?;
+            known.insert(seed_key(&path));
+            named.insert(name);
+        }
+    }
+
+    let mut docs_stmt = conn.prepare(
+        "SELECT skill_id, name, description, path, category, is_active, enabled,
+                content_hash
+         FROM docs ORDER BY skill_id",
+    )?;
+    let mut docs = docs_stmt.query([])?;
+
+    let tx = store.transaction()?;
+    let mut seeded = 0usize;
+    let mut name_clashes = 0usize;
+    while let Some(row) = docs.next()? {
+        let skill_id: String = row.get(0)?;
+        let name: String = row.get(1)?;
+        let description: String = row.get(2)?;
+        let doc_path: String = row.get(3)?;
+        let category: String = row.get(4)?;
+        let is_active: i64 = row.get(5)?;
+        let enabled: i64 = row.get(6)?;
+        let content_hash: String = row.get(7)?;
+        if !known.insert(seed_key(&doc_path)) {
+            continue;
+        }
+        // A different path under the same name is the same skill: the legacy
+        // store already lists it, and a second row would either duplicate the
+        // dashboard entry or trip the skill_id key.
+        if named.contains(&name) {
+            name_clashes += 1;
+            continue;
+        }
+        named.insert(name.clone());
+        // `docs` keeps no clock of its own. The SKILL.md mtime is when the file
+        // landed on this host, which is what "first seen" means on a fresh
+        // install, and it does not drift between rebuilds.
+        let secs = std::fs::metadata(&doc_path)
+            .and_then(|meta| meta.modified())
+            .ok()
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|age| age.as_secs() as i64)
+            .unwrap_or(0);
+        // `trust_state` and `lineage_created_at` carry no schema default
+        // (`trusted` would be a lie for an imported record), so both are set
+        // here; everything else falls back to the DDL.
+        let inserted = tx.execute(
+            "INSERT OR IGNORE INTO skill_records
+                (skill_id, name, description, path, category, is_active, enabled,
+                 trust_state, lineage_content_hash,
+                 lineage_created_at, first_seen, last_updated)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'provisional', ?8,
+                     strftime('%Y-%m-%dT%H:%M:%S', ?9, 'unixepoch'),
+                     strftime('%Y-%m-%dT%H:%M:%S', ?9, 'unixepoch'),
+                     strftime('%Y-%m-%dT%H:%M:%S', ?9, 'unixepoch'))",
+            params![
+                skill_id,
+                name,
+                description,
+                doc_path,
+                category,
+                is_active,
+                enabled,
+                content_hash,
+                secs,
+            ],
+        )?;
+        seeded += inserted;
+    }
+    tx.commit()?;
+    if seeded > 0 || name_clashes > 0 {
+        tracing::info!(
+            seeded,
+            skipped_by_name = name_clashes,
+            "skill_records seeded from the index"
+        );
+    }
+    Ok(seeded)
 }
 
 // ---------------------------------------------------------------- scanning
@@ -639,6 +750,24 @@ fn path_key(path: &str) -> String {
     for marker in ["/optional-skills/", "/.agents/skills/", "/agents-skills/"] {
         if let Some(idx) = path.find(marker) {
             return path[idx + 1..].to_string();
+        }
+    }
+    path.to_string()
+}
+
+/// The same idea as `path_key`, but the whole marker is cut, so
+/// `/agents-skills/cat/x/SKILL.md` and `/.agents/skills/cat/x/SKILL.md` land on
+/// one key. `path_key` keeps the marker's first character, which is why the two
+/// never meet; the seed normalizes on its own until that is fixed separately.
+fn seed_key(path: &str) -> String {
+    for marker in [
+        "/legacy/skills/",
+        "/optional-skills/",
+        "/.agents/skills/",
+        "/agents-skills/",
+    ] {
+        if let Some(idx) = path.find(marker) {
+            return path[idx + marker.len()..].to_string();
         }
     }
     path.to_string()
