@@ -44,6 +44,15 @@ pub const REPORT_ANALYZED_BY: [&str; 2] = ["task_result", "report_task_result"];
 /// `RUSTSPACE_ANALYZE_RETRY_MINUTES` overrides it.
 pub const RETRY_MINUTES: i64 = 30;
 
+/// Rows one retry pass hands to the model at most, whatever `limit` the drain
+/// was given: a model outage must not burn a hundred 60 s calls.
+/// `RUSTSPACE_ANALYZE_RETRY_LIMIT` overrides it.
+pub const RETRY_LIMIT: usize = 10;
+
+/// A pass stops after this many failures in a row: the model is down or the
+/// prompt is broken, and the remaining rows would fail the same way.
+const RETRY_MAX_FAILURES: usize = 3;
+
 /// Hard bound on the one model call. The transport's own socket timeout is
 /// 120 s, so the call runs on a detached thread and the caller stops waiting
 /// here; the thread is left to finish (and be dropped) on its own.
@@ -286,6 +295,16 @@ pub struct Retried {
 /// call `report_task_result` makes, run again: `analyze` is idempotent, and a
 /// row it already upgraded is not in the window (`analyzed_by` is `ANALYZER`).
 pub fn retry_stale(store: &Store, chat: &Arc<dyn Chat>, limit: usize) -> Retried {
+    retry_stale_with(store, chat, limit.min(retry_limit()), RETRY_MAX_FAILURES)
+}
+
+/// [`retry_stale`] with both bounds explicit, for the tests.
+fn retry_stale_with(
+    store: &Store,
+    chat: &Arc<dyn Chat>,
+    limit: usize,
+    max_failures: usize,
+) -> Retried {
     let mut done = Retried::default();
     let tasks = match stale(store, retry_minutes(), limit) {
         Ok(tasks) => tasks,
@@ -294,16 +313,23 @@ pub fn retry_stale(store: &Store, chat: &Arc<dyn Chat>, limit: usize) -> Retried
             return done;
         }
     };
+    let mut consecutive = 0usize;
     for task_id in tasks {
         let analyzed = analyze(store, chat, &task_id);
         if analyzed.analyzed {
             done.analyzed += 1;
-        } else {
-            done.failed += 1;
-            tracing::warn!(
-                "analysis retry: task {task_id} still unanalyzed: {}",
-                analyzed.reason.unwrap_or_default()
-            );
+            consecutive = 0;
+            continue;
+        }
+        done.failed += 1;
+        consecutive += 1;
+        tracing::warn!(
+            "analysis retry: task {task_id} still unanalyzed: {}",
+            analyzed.reason.unwrap_or_default()
+        );
+        if consecutive >= max_failures {
+            tracing::warn!("analysis retry: {consecutive} failures in a row, stopping this pass");
+            break;
         }
     }
     done
@@ -313,6 +339,18 @@ pub fn retry_stale(store: &Store, chat: &Arc<dyn Chat>, limit: usize) -> Retried
 /// parses to a positive integer, [`RETRY_MINUTES`] otherwise.
 pub fn retry_minutes() -> i64 {
     retry_minutes_of(crate::config::env_var("ANALYZE_RETRY_MINUTES").as_deref())
+}
+
+/// The per-pass retry bound: `RUSTSPACE_ANALYZE_RETRY_LIMIT` when it parses to
+/// a positive integer, [`RETRY_LIMIT`] otherwise.
+pub fn retry_limit() -> usize {
+    retry_limit_of(crate::config::env_var("ANALYZE_RETRY_LIMIT").as_deref())
+}
+
+fn retry_limit_of(raw: Option<&str>) -> usize {
+    raw.and_then(|value| value.trim().parse::<usize>().ok())
+        .filter(|limit| *limit > 0)
+        .unwrap_or(RETRY_LIMIT)
 }
 
 fn retry_minutes_of(raw: Option<&str>) -> i64 {
@@ -1732,6 +1770,71 @@ mod tests {
         assert_eq!(scripted.calls(), 1);
 
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// A failing model is bounded twice: by the pass's own limit and by three
+    /// failures in a row, so a drain cannot collect a hundred 60 s timeouts.
+    #[test]
+    fn a_retry_pass_honours_its_limit_and_stops_after_three_failures() {
+        let (dir, store) = store("retry-bounds");
+        let tasks = ["task_a", "task_b", "task_c", "task_d", "task_e", "task_f"];
+        for task in tasks {
+            store
+                .connect()
+                .unwrap()
+                .execute(
+                    "INSERT INTO skill_events
+                        (skill_id, skill_name, event_type, source, task_id, query, created_at)
+                     VALUES ('alpha__imp_1', 'alpha', 'invoked', 'mcp_execute_task', ?1,
+                             'bump the version', '2026-12-06T00:00:00')",
+                    [task],
+                )
+                .unwrap();
+            report_result(&store, task, true, "it worked", None).unwrap();
+        }
+        store
+            .connect()
+            .unwrap()
+            .execute(
+                "UPDATE execution_analyses SET analyzed_at = '2026-01-01T00:00:00'",
+                [],
+            )
+            .unwrap();
+        let failing = || {
+            Scripted::new(
+                tasks
+                    .iter()
+                    .map(|_| Err(EngineError::Model("model is down".into())))
+                    .collect(),
+            )
+        };
+
+        // The pass limit, with the failure bound out of the way.
+        let scripted = failing();
+        let chat: Arc<dyn Chat> = scripted.clone();
+        let capped = retry_stale_with(&store, &chat, 2, usize::MAX);
+        assert_eq!((capped.analyzed, capped.failed), (0, 2));
+        assert_eq!(scripted.calls(), 2);
+
+        // Three failures in a row end the pass even with room left.
+        let scripted = failing();
+        let chat: Arc<dyn Chat> = scripted.clone();
+        let stopped = retry_stale_with(&store, &chat, 10, RETRY_MAX_FAILURES);
+        assert_eq!((stopped.analyzed, stopped.failed), (0, 3));
+        assert_eq!(scripted.calls(), 3);
+
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn the_retry_limit_reads_the_env_override_and_ignores_junk() {
+        assert_eq!(retry_limit_of(None), RETRY_LIMIT);
+        assert_eq!(retry_limit_of(Some("3")), 3);
+        assert_eq!(retry_limit_of(Some(" 25 ")), 25);
+        assert_eq!(retry_limit_of(Some("0")), RETRY_LIMIT);
+        assert_eq!(retry_limit_of(Some("-5")), RETRY_LIMIT);
+        assert_eq!(retry_limit_of(Some("ten")), RETRY_LIMIT);
+        assert_eq!(retry_limit_of(Some("")), RETRY_LIMIT);
     }
 
     #[test]
