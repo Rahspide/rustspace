@@ -1,11 +1,14 @@
-//! OpenSpace cloud API over plain HTTP: three reads only.
+//! Three cloud API reads over plain HTTP, against the address the operator set.
 //!
-//! Ported from `openspace/cloud/client.py` + `base.py` + `transport.py`:
-//! `smoke()` (`GET /api/v2/smoke`), `search_skills()` (`POST
+//! The wire protocol is the OpenSpace cloud API v2 — a compatibility target
+//! taken from `openspace/cloud/client.py` + `base.py` + `transport.py`, not a
+//! service this build points at. The base URL is `RUSTSPACE_CLOUD_URL`, and
+//! the paths are `smoke()` (`GET /api/v2/smoke`), `search_skills()` (`POST
 //! /api/v2/skills/search`), `fetch_cloud_skill()` (`GET /api/v2/skills/{id}`).
-//! `X-API-Key` carries the credential; error bodies keep the server's own
-//! shape (`code|error_code|error|type`, `message|detail`, `retryable`,
-//! `field_errors`, `suggested_action`, `request_id`).
+//! `X-API-Key` carries the credential only when one is configured; error
+//! bodies keep the server's own shape (`code|error_code|error|type`,
+//! `message|detail`, `retryable`, `field_errors`, `suggested_action`,
+//! `request_id`).
 //!
 //! Not ported: bundles, uploads, packages, telemetry, local mapping.
 //! The key is never logged and never echoed: only its presence is reported.
@@ -49,8 +52,11 @@ fn call(
     let mut headers = vec![
         ("User-Agent".to_string(), USER_AGENT.to_string()),
         ("Accept".to_string(), "application/json".to_string()),
-        ("X-API-Key".to_string(), cfg.cloud_api_key.clone()),
     ];
+    // Optional: a server the operator runs may ask for no key at all.
+    if !cfg.cloud_api_key.is_empty() {
+        headers.push(("X-API-Key".to_string(), cfg.cloud_api_key.clone()));
+    }
     let payload = body.map(|v| v.to_string());
     if payload.is_some() {
         headers.push(("Content-Type".to_string(), "application/json".to_string()));
@@ -185,7 +191,7 @@ pub(crate) fn verify_key(cfg: &Config) -> String {
             "action": "verify_agent_key",
             "ok": true,
             "method": "v2_smoke",
-            "key_configured": true,
+            "key_configured": !cfg.cloud_api_key.is_empty(),
             "response_code": response.status,
             "body": response.text(500),
         })
@@ -194,8 +200,9 @@ pub(crate) fn verify_key(cfg: &Config) -> String {
             "status": "error",
             "action": "verify_agent_key",
             "ok": false,
-            "message": "ключ неверен: the cloud API rejected RUSTSPACE_CLOUD_API_KEY",
-            "key_configured": true,
+            "message": "сервер отклонил запрос (401/403): the server rejected the request; \
+                        set RUSTSPACE_CLOUD_API_KEY if it requires one",
+            "key_configured": !cfg.cloud_api_key.is_empty(),
             "response_code": failure.status,
             "response": serde_json::from_str::<Value>(&failure.payload).unwrap_or(Value::Null),
         })
@@ -420,25 +427,65 @@ mod tests {
     }
 
     #[test]
-    fn verify_key_calls_401_and_403_a_wrong_key() {
+    fn verify_key_reports_401_and_403_neutrally() {
         for status in [401, 403] {
             let seen = Seen::default();
             let url = serve(
                 Some(http(
                     status,
-                    r#"{"code":"UNAUTHORIZED","message":"bad key"}"#,
+                    r#"{"code":"UNAUTHORIZED","message":"denied"}"#,
                 )),
                 seen,
             );
             let out: Value = serde_json::from_str(&verify_key(&cfg(&url, KEY))).unwrap();
             assert_eq!(out["ok"], false);
             assert_eq!(out["response_code"], status);
+            let message = out["message"].as_str().unwrap();
             assert!(
-                out["message"].as_str().unwrap().contains("ключ неверен"),
+                message.contains("сервер отклонил запрос (401/403)"),
                 "{out}"
             );
-            assert!(!out.to_string().contains(KEY), "{out}");
+            assert!(!message.contains(KEY), "{out}");
         }
+    }
+
+    #[test]
+    fn no_key_means_no_authorization_header() {
+        let seen = Seen::default();
+        let url = serve(Some(http(200, r#"{"ok":true}"#)), seen.clone());
+        let out: Value = serde_json::from_str(&verify_key(&cfg(&url, ""))).unwrap();
+        assert_eq!(out["ok"], true);
+        assert_eq!(out["key_configured"], false);
+        let request = seen.last();
+        assert!(
+            !request.to_ascii_lowercase().contains("x-api-key"),
+            "no key header without a key: {request}"
+        );
+        assert!(
+            !request.to_ascii_lowercase().contains("authorization"),
+            "{request}"
+        );
+
+        // With a key the header is there, and only then.
+        let seen = Seen::default();
+        let url = serve(Some(http(200, r#"{"ok":true}"#)), seen.clone());
+        let out: Value = serde_json::from_str(&verify_key(&cfg(&url, KEY))).unwrap();
+        assert_eq!(out["key_configured"], true);
+        assert!(seen.last().contains(&format!("X-API-Key: {KEY}")));
+    }
+
+    #[test]
+    fn no_url_means_no_request_and_no_endpoint_in_the_answer() {
+        // `mode=live` without a URL is a configuration answer, never a call to
+        // anything baked into this build.
+        let out: Value = serde_json::from_str(&verify_key(&cfg("", KEY))).unwrap();
+        assert_eq!(out["code"], "CLOUD_UNAVAILABLE");
+        let message = out["message"].as_str().unwrap();
+        assert!(message.contains("not an absolute URL"), "{message}");
+        assert!(
+            !out.to_string().contains("://"),
+            "no endpoint is named: {out}"
+        );
     }
 
     #[test]
@@ -628,7 +675,7 @@ mod tests {
     #[test]
     fn https_is_refused_with_a_proxy_hint() {
         let out: Value =
-            serde_json::from_str(&verify_key(&cfg("https://open-space.cloud", KEY))).unwrap();
+            serde_json::from_str(&verify_key(&cfg("https://cloud.example", KEY))).unwrap();
         assert_eq!(out["code"], "CLOUD_UNAVAILABLE");
         let message = out["message"].as_str().unwrap();
         assert!(message.contains("https is not supported"), "{message}");
@@ -655,8 +702,8 @@ mod tests {
     #[test]
     fn api_url_joins_the_version_prefix() {
         assert_eq!(
-            api_url("https://open-space.cloud/", "/skills/search"),
-            "https://open-space.cloud/api/v2/skills/search"
+            api_url("https://cloud.example/", "/skills/search"),
+            "https://cloud.example/api/v2/skills/search"
         );
         assert_eq!(
             api_url("http://127.0.0.1:8080", "smoke"),

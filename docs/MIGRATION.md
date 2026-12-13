@@ -10,7 +10,7 @@ RustSpace retains local skill indexing and hybrid search, the MCP tool surface, 
 
 ## Not ported
 
-Cloud settings are available, but the original cloud client has not been ported; this build has no HTTPS client. The cloud service is operational. MCP compatibility tools report status from configuration; cloud operations remain unavailable. Local taxonomy/placement actions and their richer cloud flows are also incomplete. The Python TUI, Python API, and original benchmark suite are not provided as RustSpace equivalents. The parity harness in this repository is a separate comparison tool, not a port of the full benchmark suite.
+Cloud settings are available: three reads (key check, skill search, skill detail) work against the endpoint set in `RUSTSPACE_CLOUD_URL`, which you supply — no address is built in and this build has no HTTPS client. The rest of the original cloud client, including downloads, uploads and package flows, is not ported; those MCP compatibility tools report status from configuration. Local taxonomy/placement actions and their richer cloud flows are also incomplete. The Python TUI, Python API, and original benchmark suite are not provided as RustSpace equivalents. The parity harness in this repository is a separate comparison tool, not a port of the full benchmark suite.
 
 ## Configuration names
 

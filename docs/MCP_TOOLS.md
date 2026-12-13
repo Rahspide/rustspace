@@ -264,15 +264,17 @@ Example response text:
 
 ## Cloud compatibility tools
 
-Cloud settings are available through `RUSTSPACE_CLOUD_URL`, `RUSTSPACE_CLOUD_API_KEY`, `RUSTSPACE_CLOUD_AGENT_NAME`, and `RUSTSPACE_CLOUD_MODE`. This build ports three reads of the OpenSpace cloud API v2: the key check, the skill search, and the skill detail. `cloud_auth_flow` with action `status` reports the configured mode and missing settings. With mode `off` or no API key, every cloud action stops at `cloud is not configured: set RUSTSPACE_CLOUD_MODE=live and RUSTSPACE_CLOUD_API_KEY (see docs/CONFIGURATION.md)` and no request leaves the process.
+Settings are `RUSTSPACE_CLOUD_URL` (the address), `RUSTSPACE_CLOUD_API_KEY` (optional), `RUSTSPACE_CLOUD_AGENT_NAME`, and `RUSTSPACE_CLOUD_MODE`. The address is not baked in and no service is implied: you run the server, you name it. The wire protocol is compatible with the OpenSpace cloud API v2 — the original project's service is the source of the protocol only, and nothing here points at it. This build ports three reads: the key check, the skill search, and the skill detail. `cloud_auth_flow` with action `status` reports the configured mode and what is still missing.
 
-The base URL must be plain `http://`; the client appends `/api/v2`. An `https://` URL is refused with a message naming the reason, because TLS is left to a local proxy:
+`RUSTSPACE_CLOUD_URL` is required for any call, and the API key is not: a server of your own may want no credential. With mode `off` or no URL, every cloud action stops at `cloud is not configured: set RUSTSPACE_CLOUD_URL and RUSTSPACE_CLOUD_MODE=live (see docs/CONFIGURATION.md); the API key is optional and the address is yours to choose` (only the missing settings are named) and no request leaves the process.
+
+The base URL must be plain `http://`; the client appends `/api/v2`. An `https://` URL is refused with a message naming the reason, because TLS is left to whatever proxy you run in front of it:
 
 ```json
-{"status":"error","code":"CLOUD_UNAVAILABLE","message":"https is not supported: this build speaks plain HTTP, so point the endpoint at a local proxy that terminates TLS and forwards to the service (e.g. http://127.0.0.1:PORT) instead of https://open-space.cloud","retryable":true}
+{"status":"error","code":"CLOUD_UNAVAILABLE","message":"https is not supported: this build speaks plain HTTP, so point the endpoint at a local proxy that terminates TLS and forwards to the service (e.g. http://127.0.0.1:PORT) instead of https://cloud.example","retryable":true}
 ```
 
-Every call carries `X-API-Key: <RUSTSPACE_CLOUD_API_KEY>`, `User-Agent: RustSpace-Client/0.1`, and `Accept: application/json`. JSON bodies add `Content-Type: application/json`. The key is never logged, echoed, or returned: only `api_key_configured` and `key_configured` report its presence. JSON calls time out after 30 seconds.
+Every call carries `User-Agent: RustSpace-Client/0.1` and `Accept: application/json`; `X-API-Key: <RUSTSPACE_CLOUD_API_KEY>` is sent only when the key is set, and a call without a key carries no authorization header at all. JSON bodies add `Content-Type: application/json`. The key is never logged, echoed, or returned: only `api_key_configured` and `key_configured` report its presence. JSON calls time out after 30 seconds.
 
 A server error keeps its own shape: `status: "error"`, `status_code`, plus whichever of `code` (`code`, `error_code`, `error`, `type`), `message` (`message` or `detail`), `retryable`, `field_errors`, `suggested_action`, and `request_id` (`request_id`, `trace_id`, or the `X-Request-ID` header) the body or headers carry. `retryable` defaults to `true` for a 5xx. A local failure (connection refused, timeout, non-JSON body) reports `code: "CLOUD_UNAVAILABLE"` or `"CLOUD_NON_JSON_RESPONSE"` with a message naming the cause.
 
@@ -289,7 +291,7 @@ A server error keeps its own shape: `status: "error"`, `status_code`, plus which
 | `persist` | boolean | No | `true` |
 | `credentials_path` | string or null | No | `null` |
 
-The `status` action reports the configured mode, whether a URL and a key are set, the agent name, the settings still missing for `live`, and which cloud actions this build ports. The only other action that calls out is `verify_agent_key`, which sends `GET /api/v2/smoke` with the key the process already holds and needs no `email`.
+The `status` action reports the configured mode, whether a URL and a key are set, the agent name, the settings still missing for `live` (`RUSTSPACE_CLOUD_URL` first, `RUSTSPACE_CLOUD_MODE=live` second), and which cloud actions this build ports. The only other action that calls out is `verify_agent_key`, which sends `GET /api/v2/smoke` to the configured address, with the key only if one is set, and needs no `email`.
 
 A successful check returns:
 
@@ -297,10 +299,10 @@ A successful check returns:
 {"status":"success","action":"verify_agent_key","ok":true,"method":"v2_smoke","key_configured":true,"response_code":200,"body":"{\"principal\":{\"agent_id\":\"agent_01\"}}"}
 ```
 
-`body` is the first 500 characters of the response. A 401 or 403 means the key is wrong or revoked:
+`body` is the first 500 characters of the response. A 401 or 403 means the server refused the request; the answer says so without guessing why, because the key is optional:
 
 ```json
-{"status":"error","action":"verify_agent_key","ok":false,"message":"ключ неверен: the cloud API rejected RUSTSPACE_CLOUD_API_KEY","key_configured":true,"response_code":401,"response":{"status":"error","status_code":401,"code":"UNAUTHORIZED","message":"bad key"}}
+{"status":"error","action":"verify_agent_key","ok":false,"message":"сервер отклонил запрос (401/403): the server rejected the request; set RUSTSPACE_CLOUD_API_KEY if it requires one","key_configured":false,"response_code":401,"response":{"status":"error","status_code":401,"code":"UNAUTHORIZED","message":"denied"}}
 ```
 
 Any other status or a dead connection returns the error payload described above. An unsupported action returns a `status: "error"` payload listing valid actions. The remaining actions — `bootstrap_agent_key`, `list_agents`, `login_user`, `register_user`, `rotate_agent_key` — still validate `email` (empty returns `email is required`) and then report `cloud is configured, but this action is not ported into this build: it supports verify_agent_key, search_skills and fetch_skill_detail over plain HTTP`. Password, name, agent, persistence, and credentials-path values are not used.

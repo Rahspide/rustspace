@@ -661,15 +661,26 @@ const CLOUD_AUTH_ACTIONS: [&str; 7] = [
 ];
 
 /// The config answer every cloud action gives, in one place: either a setting
-/// is missing, or the action is one this build does not port.
-fn cloud_unavailable(cfg: &Config) -> &'static str {
-    if cfg.cloud_mode == CloudMode::Off || cfg.cloud_api_key.is_empty() {
-        "cloud is not configured: set RUSTSPACE_CLOUD_MODE=live and \
-         RUSTSPACE_CLOUD_API_KEY (see docs/CONFIGURATION.md)"
-    } else {
-        "cloud is configured, but this action is not ported into this build: it supports \
-         verify_agent_key, search_skills and fetch_skill_detail over plain HTTP"
+/// is missing (the address always is the operator's, the key never is), or the
+/// action is one this build does not port.
+fn cloud_unavailable(cfg: &Config) -> String {
+    let mut missing: Vec<&str> = Vec::new();
+    if cfg.cloud_url.is_empty() {
+        missing.push("RUSTSPACE_CLOUD_URL");
     }
+    if cfg.cloud_mode == CloudMode::Off {
+        missing.push("RUSTSPACE_CLOUD_MODE=live");
+    }
+    if missing.is_empty() {
+        return "cloud is configured, but this action is not ported into this build: it supports \
+                verify_agent_key, search_skills and fetch_skill_detail over plain HTTP"
+            .into();
+    }
+    format!(
+        "cloud is not configured: set {} (see docs/CONFIGURATION.md); the API key is optional \
+         and the address is yours to choose",
+        missing.join(" and ")
+    )
 }
 
 /// A report of the local settings plus what this build can actually do.
@@ -679,6 +690,7 @@ fn cloud_status(cfg: &Config) -> String {
         status: &'static str,
         mode: &'static str,
         url_configured: bool,
+        /// Optional: a self-hosted server may require no key at all.
         api_key_configured: bool,
         agent_name: &'a str,
         /// Settings that still block `live`; empty once both are set.
@@ -689,10 +701,8 @@ fn cloud_status(cfg: &Config) -> String {
     }
 
     let missing = [
+        cfg.cloud_url.is_empty().then_some("RUSTSPACE_CLOUD_URL"),
         (cfg.cloud_mode == CloudMode::Off).then_some("RUSTSPACE_CLOUD_MODE=live"),
-        cfg.cloud_api_key
-            .is_empty()
-            .then_some("RUSTSPACE_CLOUD_API_KEY"),
     ]
     .into_iter()
     .flatten()
@@ -708,9 +718,9 @@ fn cloud_status(cfg: &Config) -> String {
         missing_for_live: missing,
         cloud_client: "http/api-v2",
         cloud_actions: vec!["verify_agent_key", "search_skills", "fetch_skill_detail"],
-        reason: "three cloud reads are ported: key check (GET /smoke), skill search and skill \
-                 detail. Downloads, uploads, packages and the other auth flows are not. \
-                 Plain http:// only: TLS is a proxy's job",
+        reason: "three cloud reads are ported against the address you set: key check \
+                 (GET /smoke), skill search and skill detail. Downloads, uploads, packages and \
+                 the other auth flows are not. Plain http:// only: TLS is a proxy's job",
     })
     .unwrap_or_else(|e| error_json(&format!("serialize: {e}")))
 }
@@ -735,13 +745,13 @@ fn cloud_auth_flow(cfg: &Config, args: &JsonObject) -> String {
             "Unsupported cloud auth action '{action}'; expected one of [{expected}]"
         ));
     }
-    // `verify_agent_key` needs no email in the original either: it checks the
-    // key the process already has.
+    // `verify_agent_key` needs no email in the original either: it asks the
+    // configured server whether the request gets through.
     if action == "verify_agent_key" {
         return if cloud_configured(cfg) {
             cloud::verify_key(cfg)
         } else {
-            status_error(cloud_unavailable(cfg))
+            status_error(&cloud_unavailable(cfg))
         };
     }
     if args
@@ -751,7 +761,7 @@ fn cloud_auth_flow(cfg: &Config, args: &JsonObject) -> String {
     {
         return status_error("email is required");
     }
-    status_error(cloud_unavailable(cfg))
+    status_error(&cloud_unavailable(cfg))
 }
 
 const CLOUD_BROWSE_ACTIONS: [&str; 8] = [
@@ -811,19 +821,20 @@ fn cloud_browse_skills(cfg: &Config, args: &JsonObject) -> String {
         };
     }
     if !cloud_configured(cfg) {
-        return status_error(cloud_unavailable(cfg));
+        return status_error(&cloud_unavailable(cfg));
     }
     match action {
         "search_skills" => cloud::search_skills(cfg, args),
         "fetch_skill_detail" => cloud::fetch_skill_detail(cfg, args),
         // recall, pull_projection and the imports need more than three reads.
-        _ => status_error(cloud_unavailable(cfg)),
+        _ => status_error(&cloud_unavailable(cfg)),
     }
 }
 
-/// `live` plus a key: the only state in which a cloud call is attempted.
+/// `live` plus an address: the only state in which a cloud call is attempted.
+/// A key is optional, so a server that needs none works without one.
 fn cloud_configured(cfg: &Config) -> bool {
-    cfg.cloud_mode == CloudMode::Live && !cfg.cloud_api_key.is_empty()
+    cfg.cloud_mode == CloudMode::Live && !cfg.cloud_url.is_empty()
 }
 
 fn upload_skill(cfg: &Config, args: &JsonObject) -> String {
@@ -833,7 +844,7 @@ fn upload_skill(cfg: &Config, args: &JsonObject) -> String {
     if !Path::new(dir).join("SKILL.md").is_file() {
         return error_json(&format!("SKILL.md not found in {dir}"));
     }
-    error_json(cloud_unavailable(cfg))
+    error_json(&cloud_unavailable(cfg))
 }
 
 #[cfg(test)]
@@ -1077,7 +1088,8 @@ mod tests {
         Config {
             cloud_mode: mode,
             cloud_api_key: api_key.into(),
-            cloud_url: crate::config::DEFAULT_CLOUD_URL.into(),
+            // No endpoint is baked in; a test that wants a call sets one.
+            cloud_url: String::new(),
             cloud_agent_name: crate::config::DEFAULT_CLOUD_AGENT_NAME.into(),
             // No store, so `local_taxonomy` keeps the fixture's payload.
             legacy_store: None,
@@ -1114,18 +1126,26 @@ mod tests {
         );
     }
 
+    /// The not-configured answer for a given set of missing settings.
+    fn not_configured(missing: &str) -> String {
+        format!(
+            "cloud is not configured: set {missing} (see docs/CONFIGURATION.md); the API key is \
+             optional and the address is yours to choose"
+        )
+    }
+
     #[test]
-    fn cloud_status_reports_configuration_and_the_missing_client() {
+    fn cloud_status_reports_configuration_and_what_is_missing() {
         let status: Value = serde_json::from_str(&cloud_status(&cloud_cfg(CloudMode::Off, "")))
             .expect("status is JSON");
         assert_eq!(status["status"], "ok");
         assert_eq!(status["mode"], "off");
-        assert_eq!(status["url_configured"], true);
+        assert_eq!(status["url_configured"], false, "no endpoint is assumed");
         assert_eq!(status["api_key_configured"], false);
         assert_eq!(status["agent_name"], "rustspace-local-agent");
         assert_eq!(
             status["missing_for_live"],
-            serde_json::json!(["RUSTSPACE_CLOUD_MODE=live", "RUSTSPACE_CLOUD_API_KEY"])
+            serde_json::json!(["RUSTSPACE_CLOUD_URL", "RUSTSPACE_CLOUD_MODE=live"])
         );
         assert_eq!(status["cloud_client"], "http/api-v2");
         assert!(
@@ -1134,48 +1154,59 @@ mod tests {
                 .unwrap()
                 .contains("three cloud reads")
         );
+
+        // A key is optional: `live` with an address needs nothing else.
+        let mut cfg = cloud_cfg(CloudMode::Live, "");
+        cfg.cloud_url = "http://127.0.0.1:1".into();
+        let status: Value = serde_json::from_str(&cloud_status(&cfg)).unwrap();
+        assert_eq!(status["url_configured"], true);
+        assert_eq!(status["api_key_configured"], false);
+        assert_eq!(status["missing_for_live"], serde_json::json!([]));
     }
 
     #[test]
-    fn cloud_actions_ask_for_settings_when_off_or_keyless() {
+    fn cloud_actions_ask_for_settings_when_off_or_without_a_url() {
         let dir = std::env::temp_dir().join(format!("rustspace-cloud-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("SKILL.md"), "---\nname: x\n---\n").unwrap();
-        let missing = status_error(
-            "cloud is not configured: set RUSTSPACE_CLOUD_MODE=live and \
-             RUSTSPACE_CLOUD_API_KEY (see docs/CONFIGURATION.md)",
-        );
-        for cfg in [
-            cloud_cfg(CloudMode::Off, "key"),
-            cloud_cfg(CloudMode::Live, ""),
+        // A key alone configures nothing: the address is the operator's.
+        let both = not_configured("RUSTSPACE_CLOUD_URL and RUSTSPACE_CLOUD_MODE=live");
+        let url_only = not_configured("RUSTSPACE_CLOUD_URL");
+        for (cfg, missing) in [
+            (cloud_cfg(CloudMode::Off, "key"), &both),
+            (cloud_cfg(CloudMode::Live, ""), &url_only),
         ] {
             assert_eq!(
                 cloud_auth_flow(
                     &cfg,
                     &args(serde_json::json!({"action": "list_agents", "email": "a@b.c"}))
                 ),
-                missing
+                status_error(missing)
             );
             assert_eq!(
                 cloud_browse_skills(&cfg, &args(serde_json::json!({"action": "search_skills"}))),
-                missing
+                status_error(missing)
             );
             assert_eq!(
-                upload_skill(
+                cloud_auth_flow(
                     &cfg,
-                    &args(serde_json::json!({"skill_dir": dir.to_str().unwrap()}))
+                    &args(serde_json::json!({"action": "verify_agent_key"}))
                 ),
-                error_json(
-                    "cloud is not configured: set RUSTSPACE_CLOUD_MODE=live and \
-                     RUSTSPACE_CLOUD_API_KEY (see docs/CONFIGURATION.md)"
-                )
+                status_error(missing)
             );
+            let upload = upload_skill(
+                &cfg,
+                &args(serde_json::json!({"skill_dir": dir.to_str().unwrap()})),
+            );
+            assert_eq!(upload, error_json(missing));
+            // No default endpoint is named anywhere in the answer.
+            assert!(!missing.contains("://"), "{missing}");
         }
         std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
-    fn live_with_a_key_ports_three_reads_and_nothing_else() {
+    fn live_with_a_url_ports_three_reads_and_nothing_else() {
         // A dead local port: the point is which actions reach the network, not
         // what comes back (cloud.rs tests the wire).
         let mut cfg = cloud_cfg(CloudMode::Live, "secret");
@@ -1227,30 +1258,27 @@ mod tests {
     }
 
     #[test]
-    fn verify_agent_key_needs_no_email_but_needs_settings() {
-        for cfg in [
-            cloud_cfg(CloudMode::Off, "key"),
-            cloud_cfg(CloudMode::Live, ""),
-        ] {
-            assert_eq!(
-                cloud_auth_flow(
-                    &cfg,
-                    &args(serde_json::json!({"action": "verify_agent_key"}))
-                ),
-                status_error(
-                    "cloud is not configured: set RUSTSPACE_CLOUD_MODE=live and \
-                     RUSTSPACE_CLOUD_API_KEY (see docs/CONFIGURATION.md)"
-                )
-            );
-        }
-        // With settings it calls out rather than asking for an email.
-        let mut cfg = cloud_cfg(CloudMode::Live, "secret");
+    fn verify_agent_key_needs_no_email_and_no_key() {
+        // Without an address it is a configuration answer, even with a key.
+        let off = cloud_cfg(CloudMode::Off, "key");
+        assert_eq!(
+            cloud_auth_flow(
+                &off,
+                &args(serde_json::json!({"action": "verify_agent_key"}))
+            ),
+            status_error(&not_configured(
+                "RUSTSPACE_CLOUD_URL and RUSTSPACE_CLOUD_MODE=live"
+            ))
+        );
+        // With an address and no key it calls out: the key is optional.
+        let mut cfg = cloud_cfg(CloudMode::Live, "");
         cfg.cloud_url = "http://127.0.0.1:1".into();
         let out = cloud_auth_flow(
             &cfg,
             &args(serde_json::json!({"action": "verify_agent_key"})),
         );
         assert!(!out.contains("email is required"), "{out}");
+        assert!(!out.contains("not configured"), "{out}");
         assert_eq!(
             serde_json::from_str::<Value>(&out).unwrap()["code"],
             "CLOUD_UNAVAILABLE"

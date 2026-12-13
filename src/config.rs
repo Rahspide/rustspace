@@ -32,20 +32,19 @@ pub struct Config {
     /// Bearer for the chat endpoint from `RUSTSPACE_LLM_KEY` (legacy
     /// `SKILLROUTER_LLM_KEY` still reads).
     pub llm_key: String,
-    /// OpenSpace cloud base URL. Not a secret.
+    /// Cloud API base URL, set by the operator. Empty means "not configured":
+    /// nothing is assumed, no service is baked in. Not a secret.
     pub cloud_url: String,
-    /// Bearer for the cloud API. Never logged: the tools report only whether
-    /// it is set.
+    /// Optional credential for that API. Never logged: the tools report only
+    /// whether it is set, and a request carries no auth header without it.
     pub cloud_api_key: String,
     /// Agent name the cloud tools report; same default as the fixture schema.
     pub cloud_agent_name: String,
-    /// `off` leaves every cloud call at a configuration answer; the client
-    /// itself is not part of this build.
+    /// `off` leaves every cloud call at a configuration answer. `live` needs
+    /// `cloud_url`; the key stays optional.
     pub cloud_mode: CloudMode,
 }
 
-/// Cloud base URL used when `RUSTSPACE_CLOUD_URL` is unset.
-pub const DEFAULT_CLOUD_URL: &str = "https://open-space.cloud";
 /// Agent name used when `RUSTSPACE_CLOUD_AGENT_NAME` is unset.
 pub const DEFAULT_CLOUD_AGENT_NAME: &str = "rustspace-local-agent";
 
@@ -217,8 +216,9 @@ impl Config {
                 .to_string(),
             llm_model: env_var("LLM_MODEL").unwrap_or_default(),
             llm_key: non_empty("LLM_KEY").unwrap_or_default(),
+            // No default endpoint: the address belongs to whoever runs this.
             cloud_url: non_empty("CLOUD_URL")
-                .unwrap_or_else(|| DEFAULT_CLOUD_URL.into())
+                .unwrap_or_default()
                 .trim_end_matches('/')
                 .to_string(),
             cloud_api_key: non_empty("CLOUD_API_KEY").unwrap_or_default(),
@@ -408,10 +408,18 @@ mod tests {
         unsafe {
             std::env::remove_var("SKILLROUTER_CLOUD_MODE");
             std::env::remove_var("RUSTSPACE_CLOUD_MODE");
+            std::env::remove_var("SKILLROUTER_CLOUD_URL");
+            std::env::remove_var("RUSTSPACE_CLOUD_URL");
         }
         let cfg = Config::from_env();
         assert_eq!(cfg.cloud_mode, CloudMode::Off);
-        assert_eq!(cfg.cloud_url, DEFAULT_CLOUD_URL);
+        assert_eq!(cfg.cloud_url, "", "no endpoint is assumed");
+        // The address is the operator's, so a set value is taken as is.
+        // SAFETY: as above.
+        unsafe { std::env::set_var("RUSTSPACE_CLOUD_URL", "http://127.0.0.1:9000/") };
+        assert_eq!(Config::from_env().cloud_url, "http://127.0.0.1:9000");
+        // SAFETY: as above.
+        unsafe { std::env::remove_var("RUSTSPACE_CLOUD_URL") };
         assert_eq!(cfg.cloud_agent_name, DEFAULT_CLOUD_AGENT_NAME);
         assert_eq!(cfg.cloud_api_key, "");
         // SAFETY: as above.
