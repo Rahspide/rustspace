@@ -14,7 +14,7 @@ RustSpace is a Rust service for developers who want to index, search, and review
 ## Features
 
 - Indexes local `SKILL.md` files in SQLite and searches them with FTS5 and optional embeddings; falls back to lexical search when embeddings are not configured.
-- Exposes skill search, task execution, task-result reporting, and skill repair over Streamable HTTP MCP. The OpenSpace cloud tool names remain available as compatibility entries; three reads are ported (key check, skill search, skill detail) against the endpoint you configure in `RUSTSPACE_CLOUD_URL`, and the rest stay configuration answers.
+- Exposes skill search, task execution, task-result reporting, and skill repair over Streamable HTTP MCP. The OpenSpace cloud tool names remain available as compatibility entries and work against a compatible server you name in `RUSTSPACE_CLOUD_URL`: key check, skill search, skill detail, skill and package bundle import, and skill upload. No address is built in, the API key is optional, and the rest stay configuration answers.
 - Serves a dashboard for skills, runs, evidence, and evolution candidates.
 - Records task evidence and stages proposed skill changes for explicit review; applying staged changes requires an explicit `evolve --apply` command.
 - Provides CLI commands for indexing, searching, metrics, and evolution workflows.

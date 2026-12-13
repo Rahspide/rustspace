@@ -264,7 +264,19 @@ claude mcp add --transport http rustspace http://127.0.0.1:8081/mcp
 
 ## Инструменты облачной совместимости
 
-Настройки облака задаются через `RUSTSPACE_CLOUD_URL`, `RUSTSPACE_CLOUD_API_KEY`, `RUSTSPACE_CLOUD_AGENT_NAME` и `RUSTSPACE_CLOUD_MODE`. `cloud_auth_flow` с действием `status` показывает режим и недостающие настройки. При режиме `off` или без ключа инструменты сообщают «облако не настроено»; при `live` и заданном ключе — «настроено, но клиент не входит в эту сборку». Клиент облака исходного проекта не перенесён, поэтому в этой сборке нет HTTPS-клиента. Сервис `open-space.cloud` работает. Остальные облачные операции не выполняют аутентификацию, просмотр, импорт или загрузку и не обращаются к облаку.
+Настройки: `RUSTSPACE_CLOUD_URL` (адрес), `RUSTSPACE_CLOUD_API_KEY` (необязательно), `RUSTSPACE_CLOUD_AGENT_NAME` и `RUSTSPACE_CLOUD_MODE`. Адрес не встроен и никакой сервис не подразумевается: сервер запускаете вы и имя даёте вы. Протокол на проводе совместим с OpenSpace cloud API v2 — сервис исходного проекта здесь только источник протокола, и ничто в этой сборке на него не указывает. Перенесено шесть действий: проверка ключа, поиск навыка, деталь навыка, импорт пакета навыка и пакета дерева, загрузка навыка. `cloud_auth_flow` с действием `status` сообщает режим и недостающие настройки.
+
+`RUSTSPACE_CLOUD_URL` обязателен для любого вызова, а ключ — нет: собственный сервер может не требовать учётных данных. При режиме `off` или без адреса любое облачное действие останавливается на `cloud is not configured: set RUSTSPACE_CLOUD_URL and RUSTSPACE_CLOUD_MODE=live (see docs/CONFIGURATION.md); the API key is optional and the address is yours to choose` (перечисляются только отсутствующие настройки), и ни один запрос не покидает процесс.
+
+Базовый адрес должен быть обычным `http://`; клиент дописывает `/api/v2`. Значение `https://` отклоняется с сообщением о причине, потому что TLS оставлен прокси, который вы поставите перед сервером:
+
+```json
+{"status":"error","code":"CLOUD_UNAVAILABLE","message":"https is not supported: this build speaks plain HTTP, so point the endpoint at a local proxy that terminates TLS and forwards to the service (e.g. http://127.0.0.1:PORT) instead of https://cloud.example","retryable":true}
+```
+
+Каждый вызов несёт `User-Agent: RustSpace-Client/0.1` и `Accept: application/json`; `X-API-Key: <RUSTSPACE_CLOUD_API_KEY>` отправляется только при заданном ключе, а без ключа запрос не несёт заголовка авторизации вовсе. Тела JSON добавляют `Content-Type: application/json`. Ключ не пишется в журнал, не возвращается в ответе и не повторяется в нём: наличие сообщают только `api_key_configured` и `key_configured`. Вызовы JSON прерываются через 30 секунд.
+
+Ошибка сервера сохраняет свою форму: `status: "error"`, `status_code` и те из полей, которые несут тело или заголовки, — `code` (`code`, `error_code`, `error`, `type`), `message` (`message` или `detail`), `retryable`, `field_errors`, `suggested_action`, `request_id` (`request_id`, `trace_id` или заголовок `X-Request-ID`). `retryable` по умолчанию `true` для 5xx. Локальный сбой (отказ в соединении, таймаут, не-JSON тело) сообщается кодом `CLOUD_UNAVAILABLE` или `CLOUD_NON_JSON_RESPONSE` с причиной в сообщении.
 
 ### `cloud_auth_flow`
 
@@ -279,25 +291,33 @@ claude mcp add --transport http rustspace http://127.0.0.1:8081/mcp
 | `persist` | boolean | Нет | `true` |
 | `credentials_path` | string or null | Нет | `null` |
 
-Действие `status` показывает режим облака и недостающие настройки. Остальные допустимые действия: `bootstrap_agent_key`, `list_agents`, `login_user`, `register_user`, `rotate_agent_key`, `verify_agent_key`. При недопустимом действии возвращаются данные `status: "error"` со списком допустимых действий. Для допустимого действия также требуется непустой `email`; иначе возвращается `email is required`. При корректных аргументах возвращается в точности:
+Допустимые действия: `status`, `verify_agent_key`, `bootstrap_agent_key`, `list_agents`, `login_user`, `register_user`, `rotate_agent_key`. Действие `status` сообщает режим, задан ли адрес и задан ли ключ, имя агента, недостающие для `live` настройки (сначала `RUSTSPACE_CLOUD_URL`, затем `RUSTSPACE_CLOUD_MODE=live`) и какие облачные действия перенесены в эту сборку. Из остальных в сеть выходит только `verify_agent_key`: он отправляет `GET /api/v2/smoke` на заданный адрес, с ключом только если он задан, и не требует `email`.
+
+Успешная проверка возвращает:
 
 ```json
-{"error":"cloud auth is not configured: this build runs without the OpenSpace cloud backend","status":"error"}
+{"status":"success","action":"verify_agent_key","ok":true,"method":"v2_smoke","key_configured":true,"response_code":200,"body":"{\"principal\":{\"agent_id\":\"agent_01\"}}"}
 ```
+
+`body` — первые 500 символов ответа. Ответ 401 или 403 означает, что сервер отклонил запрос; причина не додумывается, потому что ключ необязателен:
+
+```json
+{"status":"error","action":"verify_agent_key","ok":false,"message":"сервер отклонил запрос (401/403): the server rejected the request; set RUSTSPACE_CLOUD_API_KEY if it requires one","key_configured":false,"response_code":401,"response":{"status":"error","status_code":401,"code":"UNAUTHORIZED","message":"denied"}}
+```
+
+Любой другой статус или мёртвое соединение возвращают полезную нагрузку ошибки, описанную выше. Недопустимое действие возвращает полезную нагрузку `status: "error"` со списком допустимых действий. Остальные действия — `bootstrap_agent_key`, `list_agents`, `login_user`, `register_user`, `rotate_agent_key` — по-прежнему проверяют `email` (пустой даёт `email is required`), а затем сообщают `cloud is configured, but this action is not ported into this build: it supports verify_agent_key, search_skills, fetch_skill_detail, import_skill, import_package_bundle and upload_skill over plain HTTP`. Пароль, имя, агент, сохранение и путь к учётным данным не используются.
 
 Пример запроса:
 
 ```json
-{"action":"list_agents","email":"user@example.invalid"}
+{"action":"verify_agent_key"}
 ```
 
 Пример текста ответа:
 
 ```json
-{"error":"cloud auth is not configured: this build runs without the OpenSpace cloud backend","status":"error"}
+{"status":"success","action":"verify_agent_key","ok":true,"method":"v2_smoke","key_configured":true,"response_code":200,"body":"{\"ok\":true}"}
 ```
-
-В этой сборке инструмент не использует пароль, имя, данные агента, параметр сохранения или путь к учётным данным для облачных операций.
 
 ### `cloud_browse_skills`
 
@@ -320,23 +340,63 @@ claude mcp add --transport http rustspace http://127.0.0.1:8081/mcp
 
 Допустимые действия: `local_placement`, `local_taxonomy`, `recall`, `pull_projection`, `search_skills`, `fetch_skill_detail`, `import_skill`, `import_package_bundle`. Для неизвестного действия возвращаются `status: "error"`, код `UNKNOWN_CLOUD_BROWSE_ACTION`, переданное действие, список допустимых действий и рекомендуемая последовательность. Рекомендуемая последовательность: `recall`, `pull_projection`, `search_skills`, `fetch_skill_detail`, `local_placement`, `import_skill`.
 
-Для `local_taxonomy` и `local_placement`, если настроенное legacy-хранилище существует, возвращается `{"error":"local taxonomy is not ported: use the dashboard skills list in this build","status":"error"}`. Если хранилище отсутствует или не существует, возвращается `{"error":"unable to open database file","status":"error"}`. Для любого другого допустимого действия возвращается:
+Для `local_taxonomy` и `local_placement`, если настроенное legacy-хранилище существует, возвращается `{"error":"local taxonomy is not ported: use the dashboard skills list in this build","status":"error"}`. Если хранилище отсутствует или не существует, возвращается `{"error":"unable to open database file","status":"error"}`. Эти два действия остаются локальными и облачных настроек не требуют.
 
-```json
-{"error":"cloud browsing is not configured: this build runs without the OpenSpace cloud backend","status":"error"}
-```
+`search_skills` отправляет `POST /api/v2/skills/search` с `request_id` (генерируется как `skill-search-<hex>`), `query` (обрезанный, обязательный), `audience`, `limit` в пределах 1–50, `artifact_filter` и `package_id`, только если он задан. Ответ облака возвращается как пришёл: `results[]` (`cloud_skill_id`, `title`, `summary`, `package_id`, `package_path`, `effective_visibility`, `manifest_hash`, `downloadable`, `metadata_only`, `score`, `snippet`), а также `audience`, `root_package_id`, `root_package_path`, `skill_search_id`, `requested_mode`, `served_mode`, `semantic_status`, `fallback_reason`.
 
 Пример запроса:
 
 ```json
-{"action":"search_skills","query":"testing","limit":8}
+{"action":"search_skills","query":"validate imported CSV rows","limit":5}
 ```
 
 Пример текста ответа:
 
 ```json
-{"error":"cloud browsing is not configured: this build runs without the OpenSpace cloud backend","status":"error"}
+{"results":[{"cloud_skill_id":"cs_7f21","title":"CSV row validator","summary":"Checks rows before import","package_id":"pk_3","package_path":"root/data/quality","effective_visibility":"public","manifest_hash":"mh_9c","downloadable":true,"metadata_only":false,"score":0.83,"snippet":"validate rows"}],"audience":"requester_visible","root_package_id":"pk_1","root_package_path":"root","skill_search_id":"ss_5b","requested_mode":"semantic","served_mode":"lexical","semantic_status":"degraded","fallback_reason":"embedding_unavailable"}
 ```
+
+`fetch_skill_detail` отправляет `GET /api/v2/skills/{cloud_skill_id}`, кодируя идентификатор так же, как `urllib.parse.quote(value, safe="")`, и возвращает ответ облака без изменений: `authored_metadata{name,description}`, `title`, `summary`, `package_id`, `package_path`, `manifest_hash`.
+
+Пример запроса:
+
+```json
+{"action":"fetch_skill_detail","cloud_skill_id":"cs_7f21"}
+```
+
+Пример текста ответа:
+
+```json
+{"authored_metadata":{"name":"csv-row-validator","description":"Checks rows before import"},"title":"CSV row validator","summary":"Checks rows before import","package_id":"pk_3","package_path":"root/data/quality","manifest_hash":"mh_9c"}
+```
+
+Для своих действий `query` и `cloud_skill_id` обязательны; без них инструмент возвращает полезную нагрузку `CLOUD_UNAVAILABLE` и ничего не отправляет. `recall` и `pull_projection` — поточные действия: при заданных настройках они сообщают `cloud is configured, but this action is not ported into this build: it supports verify_agent_key, search_skills, fetch_skill_detail, import_skill, import_package_bundle and upload_skill over plain HTTP`, а без настроек — сообщение о ненастроенном облаке.
+
+#### `import_skill` и `import_package_bundle`
+
+Оба скачивают zip и пишут его содержимое в `target_dir`: `import_skill` отправляет `GET /api/v2/skills/{cloud_skill_id}/bundle?audience=…` (предел 120 с), `import_package_bundle` — `GET /api/v2/packages/{cloud_package_id}/bundle?audience=…` (предел 180 с). `audience` по умолчанию `requester_visible`, оба идентификатора кодируются процентно. Если `target_dir` не задан, пакет попадает в `imports/` рядом с базой индекса (в каталог из `RUSTSPACE_DB`), и этот каталог создаётся.
+
+Распаковка ограничена и отклоняет всё, что могло бы оказаться вне `target_dir`: абсолютные имена, компоненты `..`, обратные слэши, `:` и управляющие символы в имени, записи-символьные ссылки. Каждое имя проверяется до записи первого байта, поэтому враждебный пакет не оставляет следов на диске. Пределы: 64 МиБ zip, 2000 файлов, 32 МиБ на файл, 64 МиБ распакованного суммарно. Не перенесено: проверка CRC (границей служат ограничения размера и проверки имён), локальные классификаторы категорий и привязка соответствий локальных навыков облачным.
+
+Пример запроса:
+
+```json
+{"action":"import_skill","cloud_skill_id":"cs_7f21","audience":"requester_visible","target_dir":"/data/skills/cloud"}
+```
+
+Пример текста ответа:
+
+```json
+{"status":"success","action":"import_skill","api_version":"v2","audience":"requester_visible","target_dir":"/data/skills/cloud","target_dir_defaulted":false,"bundle_bytes":1841,"file_count":2,"files":["SKILL.md","refs/rows.md"],"next":"run `rustspace index` so the imported skills reach the search index","cloud_skill_id":"cs_7f21"}
+```
+
+Поддерево пакета отвечает так же, с `"action":"import_package_bundle"` и `"cloud_package_id"`:
+
+```json
+{"action":"import_package_bundle","cloud_package_id":"pk_3","target_dir":"/data/skills/cloud"}
+```
+
+Отказы имеют `status: "error"` и не повторяются, а код называет причину: `CLOUD_BUNDLE_UNSAFE_PATH`, `CLOUD_BUNDLE_TOO_LARGE`, `CLOUD_BUNDLE_INVALID`, `CLOUD_BUNDLE_EMPTY`, `CLOUD_IMPORT_TARGET`, `CLOUD_IMPORT_WRITE`. Ошибка сервера сообщается в обычной форме, с `status_code`.
 
 ### `upload_skill`
 
@@ -358,23 +418,40 @@ claude mcp add --transport http rustspace http://127.0.0.1:8081/mcp
 | `submitted_skill_id` | string or null | Нет | `null` |
 | `content_diff` | string or null | Нет | `null` |
 
-Инструмент проверяет, что `skill_dir` содержит файл `SKILL.md`, затем сообщает, что загрузка недоступна. Если `skill_dir` не указан, возвращается `{"error":"skill_dir is required"}`; если файл отсутствует — `{"error":"SKILL.md not found in <dir>"}`. Если файл есть, ответ выглядит так:
+Инструмент проверяет, что в `skill_dir` есть файл `SKILL.md`. Без `skill_dir` возвращается `{"error":"skill_dir is required"}`; без файла — `{"error":"SKILL.md not found in <dir>"}`. Если файл есть, а облако не настроено, ответ такой:
 
 ```json
-{"error":"cloud upload is not configured: this build runs without the OpenSpace cloud backend"}
+{"error":"cloud is not configured: set RUSTSPACE_CLOUD_URL and RUSTSPACE_CLOUD_MODE=live (see docs/CONFIGURATION.md); the API key is optional and the address is yours to choose"}
 ```
+
+С заданными настройками загрузка идёт в одном порядке и останавливается на первой непройденной проверке:
+
+1. **Аргументы.** `visibility` — `public` или `private` (по умолчанию `private`); `origin` — `imported`, `captured`/`capture`, `derived`/`derive` или `fixed`/`fix` (по умолчанию `imported`). Размещение задаётся либо `cloud_package_id`, либо парой `cloud_parent_package_id` и `cloud_new_package_segment` — никогда обеими формами сразу. Для origin, отличного от `fix`, размещение в пакете обязательно. `imported` и `capture` не должны нести `parent_local_skill_ids`.
+2. **Локальное доверие.** У каталога навыка должна быть запись в legacy-хранилище (`RUSTSPACE_LEGACY_STORE`, по умолчанию `skillrouter.db` рядом с индексом) с `trust_state` = `trusted` и путём, равным этому каталогу (или его `SKILL.md`). Запись ищется по сайдкару `.skill_id`, если он есть в каталоге, иначе по пути и `is_active = 1`. Хранилище, созданное до появления столбца `trust_state`, считается доверенным — так же, как в оригинале. Отказы: `SKILL_TRUST_UNKNOWN`, `SKILL_RECORD_PATH_MISMATCH`, `SKILL_NOT_TRUSTED` (с `required_trust_state` и `actual_trust_state`).
+3. **Секреты.** Каждый текстовый файл (`SKILL.md` и обычные текстовые расширения) проверяется теми же двумя детекторами, что и остальной крейт: маркерами приватных ключей и префиксов токенов из эволюционного гейта и набором шаблонов редактора. Совпадение даёт `SKILL_UPLOAD_REDACTION_BLOCKED` со списком файлов — имена файлов, никогда значения.
+4. **Сеть.** `POST /api/v2/skills/upload` как `multipart/form-data` (предел 180 с): `submitted_skill_id`, `origin_type`, `requested_visibility`, а также, если заданы, `owner_agent_id`, `requested_package_id`, `requested_parent_package_id`, `requested_new_package_segment`, `snapshot_version_used`, `content_diff`, плюс одна часть `files` на каждый файл с путём внутри каталога навыка. Сайдкары (`.skill_id`, `.cloud_skill.json`, `.upload_meta.json`) не отправляются, символьные ссылки внутри каталога пропускаются. Каталог ограничен 64 МиБ.
+
+Ответ несёт то, что вернул сервер: `cloud_skill_id`, `package_id`, `package_path`, `manifest_hash`.
 
 Пример запроса:
 
 ```json
-{"skill_dir":"/skills/testing","visibility":"private"}
+{"skill_dir":"/skills/testing","visibility":"private","origin":"imported","cloud_package_id":"pk_3"}
 ```
 
 Пример текста ответа:
 
 ```json
-{"error":"cloud upload is not configured: this build runs without the OpenSpace cloud backend"}
+{"status":"success","action":"upload_skill","api_version":"v2","cloud_skill_id":"cs_9","package_id":"pk_3","package_path":"root/data/quality","manifest_hash":"mh_1","local_skill_id":"testing__imp_1a2b","requested_visibility":"private","file_count":3}
 ```
+
+Каталог с `API_KEY=…` или блоком приватного ключа отвечает:
+
+```json
+{"status":"error","code":"SKILL_UPLOAD_REDACTION_BLOCKED","message":"skill upload blocked: secret-like content was found in skill files; remove or redact it before uploading","files":["SKILL.md"],"suggested_action":"remove_or_redact_skill_secrets_then_retry_upload_skill","retryable":false}
+```
+
+Не перенесено: разрешение `parent_local_skill_ids` в облачные идентификаторы при загрузке `fix` или `derive` (для этого нужно локальное хранилище сопоставлений, которого эта сборка не ведёт), запись сайдкаров `.upload_meta.json` и `.cloud_skill.json` после успеха и навигация по пакетам. Поэтому загрузка `fix`/`derive` останавливается с `CLOUD_PARENT_IDS_UNRESOLVED`.
 
 ## Типичные сценарии
 

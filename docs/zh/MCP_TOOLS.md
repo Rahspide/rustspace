@@ -264,7 +264,19 @@ claude mcp add --transport http rustspace http://127.0.0.1:8081/mcp
 
 ## 云端兼容工具
 
-云端设置通过 `RUSTSPACE_CLOUD_URL`、`RUSTSPACE_CLOUD_API_KEY`、`RUSTSPACE_CLOUD_AGENT_NAME` 和 `RUSTSPACE_CLOUD_MODE` 配置。`cloud_auth_flow` 的 `status` 操作会显示模式和缺少的设置。模式为 `off` 或未配置密钥时，工具报告“云端未配置”；模式为 `live` 且已配置密钥时，报告“已配置，但客户端不属于此构建”。原项目的云端客户端尚未移植，因此此构建没有 HTTPS 客户端。`open-space.cloud` 服务正常运行。其他云端操作不会进行身份验证、浏览、导入或上传，也不会联系云服务。
+云端设置包括 `RUSTSPACE_CLOUD_URL`（地址）、`RUSTSPACE_CLOUD_API_KEY`（可选）、`RUSTSPACE_CLOUD_AGENT_NAME` 和 `RUSTSPACE_CLOUD_MODE`。地址不内置，也不暗示任何服务：服务器由你运行，名称由你给出。线上协议兼容 OpenSpace cloud API v2——原项目的服务只是协议来源，此构建中的任何内容都不指向它。本次移植六项操作：密钥校验、技能搜索、技能详情、技能包与包树导入、技能上传。`cloud_auth_flow` 的 `status` 操作会报告模式和缺少的设置。
+
+任何调用都需要 `RUSTSPACE_CLOUD_URL`，而 API 密钥不需要：自建服务器可能不要求凭据。模式为 `off` 或没有地址时，所有云端操作都停在 `cloud is not configured: set RUSTSPACE_CLOUD_URL and RUSTSPACE_CLOUD_MODE=live (see docs/CONFIGURATION.md); the API key is optional and the address is yours to choose`（只列出真正缺少的设置），不会有任何请求离开进程。
+
+基地址必须是纯 `http://`；客户端会追加 `/api/v2`。`https://` 会被拒绝并说明原因，因为 TLS 由你放在前面的代理负责：
+
+```json
+{"status":"error","code":"CLOUD_UNAVAILABLE","message":"https is not supported: this build speaks plain HTTP, so point the endpoint at a local proxy that terminates TLS and forwards to the service (e.g. http://127.0.0.1:PORT) instead of https://cloud.example","retryable":true}
+```
+
+每个调用都携带 `User-Agent: RustSpace-Client/0.1` 和 `Accept: application/json`；`X-API-Key: <RUSTSPACE_CLOUD_API_KEY>` 仅在设置了密钥时发送，没有密钥的调用完全不带授权头。JSON 请求体另外加上 `Content-Type: application/json`。密钥从不写入日志、不回显也不出现在响应中：只有 `api_key_configured` 和 `key_configured` 报告它是否存在。JSON 调用在 30 秒后超时。
+
+服务器错误保留自己的形状：`status: "error"`、`status_code`，以及响应体或响应头中带有的 `code`（`code`、`error_code`、`error`、`type`）、`message`（`message` 或 `detail`）、`retryable`、`field_errors`、`suggested_action`、`request_id`（`request_id`、`trace_id` 或 `X-Request-ID` 头）。5xx 的 `retryable` 默认为 `true`。本地失败（连接被拒绝、超时、非 JSON 响应体）以 `CLOUD_UNAVAILABLE` 或 `CLOUD_NON_JSON_RESPONSE` 报告，并在消息中说明原因。
 
 ### `cloud_auth_flow`
 
@@ -279,25 +291,33 @@ claude mcp add --transport http rustspace http://127.0.0.1:8081/mcp
 | `persist` | boolean | 否 | `true` |
 | `credentials_path` | string 或 null | 否 | `null` |
 
-`status` 操作会显示云端模式和缺少的设置。其他有效操作包括：`bootstrap_agent_key`、`list_agents`、`login_user`、`register_user`、`rotate_agent_key`、`verify_agent_key`。不支持的操作会返回 `status: "error"` 负载，并列出有效操作。有效操作仍要求 `email` 非空；否则返回 `email is required`。参数有效时，返回内容恰为：
+有效操作：`status`、`verify_agent_key`、`bootstrap_agent_key`、`list_agents`、`login_user`、`register_user`、`rotate_agent_key`。`status` 报告模式、是否设置了地址、是否设置了密钥、智能体名称、`live` 仍缺少的设置（先 `RUSTSPACE_CLOUD_URL`，后 `RUSTSPACE_CLOUD_MODE=live`），以及此构建移植了哪些云端操作。其余操作中只有 `verify_agent_key` 会访问网络：它向指定地址发送 `GET /api/v2/smoke`，仅在设置了密钥时携带密钥，并且不需要 `email`。
+
+校验成功时返回：
 
 ```json
-{"error":"cloud auth is not configured: this build runs without the OpenSpace cloud backend","status":"error"}
+{"status":"success","action":"verify_agent_key","ok":true,"method":"v2_smoke","key_configured":true,"response_code":200,"body":"{\"principal\":{\"agent_id\":\"agent_01\"}}"}
 ```
+
+`body` 是响应的前 500 个字符。401 或 403 表示服务器拒绝了请求；由于密钥是可选的，回答不会猜测原因：
+
+```json
+{"status":"error","action":"verify_agent_key","ok":false,"message":"сервер отклонил запрос (401/403): the server rejected the request; set RUSTSPACE_CLOUD_API_KEY if it requires one","key_configured":false,"response_code":401,"response":{"status":"error","status_code":401,"code":"UNAUTHORIZED","message":"denied"}}
+```
+
+其他状态码或连接中断会返回上文描述的错误负载。不支持的操作返回 `status: "error"` 负载并列出有效操作。其余操作——`bootstrap_agent_key`、`list_agents`、`login_user`、`register_user`、`rotate_agent_key`——仍会校验 `email`（为空时返回 `email is required`），然后报告 `cloud is configured, but this action is not ported into this build: it supports verify_agent_key, search_skills, fetch_skill_detail, import_skill, import_package_bundle and upload_skill over plain HTTP`。密码、名称、智能体、持久化和凭据路径值均不被使用。
 
 请求示例：
 
 ```json
-{"action":"list_agents","email":"user@example.invalid"}
+{"action":"verify_agent_key"}
 ```
 
 响应文本示例：
 
 ```json
-{"error":"cloud auth is not configured: this build runs without the OpenSpace cloud backend","status":"error"}
+{"status":"success","action":"verify_agent_key","ok":true,"method":"v2_smoke","key_configured":true,"response_code":200,"body":"{\"ok\":true}"}
 ```
-
-此构建中的工具不会使用密码、名称、智能体、持久化或凭据路径值来执行云端操作。
 
 ### `cloud_browse_skills`
 
@@ -318,25 +338,65 @@ claude mcp add --transport http rustspace http://127.0.0.1:8081/mcp
 | `max_packages_per_pull` | integer | 否 | `40` |
 | `max_skills_per_pull` | integer | 否 | `40` |
 
-有效操作：`local_placement`、`local_taxonomy`、`recall`、`pull_projection`、`search_skills`、`fetch_skill_detail`、`import_skill`、`import_package_bundle`。未知操作会返回 `status: "error"`、代码 `UNKNOWN_CLOUD_BROWSE_ACTION`、提供的操作、有效操作和建议顺序。建议顺序为 `recall`、`pull_projection`、`search_skills`、`fetch_skill_detail`、`local_placement`、`import_skill`。
+有效操作：`local_placement`、`local_taxonomy`、`recall`、`pull_projection`、`search_skills`、`fetch_skill_detail`、`import_skill`、`import_package_bundle`。未知操作返回 `status: "error"`、代码 `UNKNOWN_CLOUD_BROWSE_ACTION`、所传操作、有效操作列表和建议顺序。建议顺序为 `recall`、`pull_projection`、`search_skills`、`fetch_skill_detail`、`local_placement`、`import_skill`。
 
-对于 `local_taxonomy` 和 `local_placement`，如果已配置的旧版存储存在，则返回 `{"error":"local taxonomy is not ported: use the dashboard skills list in this build","status":"error"}`。如果该存储未配置或不存在，则返回 `{"error":"unable to open database file","status":"error"}`。其他所有有效操作均返回：
+对于 `local_taxonomy` 和 `local_placement`，如果已配置的旧版存储存在，则返回 `{"error":"local taxonomy is not ported: use the dashboard skills list in this build","status":"error"}`；如果该存储未配置或不存在，则返回 `{"error":"unable to open database file","status":"error"}`。这两项保持本地，不需要云端设置。
 
-```json
-{"error":"cloud browsing is not configured: this build runs without the OpenSpace cloud backend","status":"error"}
-```
+`search_skills` 发送 `POST /api/v2/skills/search`，负载包含 `request_id`（生成为 `skill-search-<hex>`）、`query`（去除首尾空白，必需）、`audience`、限制在 1–50 的 `limit`、`artifact_filter`，以及仅在给出时才包含的 `package_id`。云端应答原样返回：`results[]`（`cloud_skill_id`、`title`、`summary`、`package_id`、`package_path`、`effective_visibility`、`manifest_hash`、`downloadable`、`metadata_only`、`score`、`snippet`），以及 `audience`、`root_package_id`、`root_package_path`、`skill_search_id`、`requested_mode`、`served_mode`、`semantic_status`、`fallback_reason`。
 
 请求示例：
 
 ```json
-{"action":"search_skills","query":"testing","limit":8}
+{"action":"search_skills","query":"validate imported CSV rows","limit":5}
 ```
 
 响应文本示例：
 
 ```json
-{"error":"cloud browsing is not configured: this build runs without the OpenSpace cloud backend","status":"error"}
+{"results":[{"cloud_skill_id":"cs_7f21","title":"CSV row validator","summary":"Checks rows before import","package_id":"pk_3","package_path":"root/data/quality","effective_visibility":"public","manifest_hash":"mh_9c","downloadable":true,"metadata_only":false,"score":0.83,"snippet":"validate rows"}],"audience":"requester_visible","root_package_id":"pk_1","root_package_path":"root","skill_search_id":"ss_5b","requested_mode":"semantic","served_mode":"lexical","semantic_status":"degraded","fallback_reason":"embedding_unavailable"}
 ```
+
+`fetch_skill_detail` 发送 `GET /api/v2/skills/{cloud_skill_id}`，按 `urllib.parse.quote(value, safe="")` 的方式编码标识符，并原样返回云端应答：`authored_metadata{name,description}`、`title`、`summary`、`package_id`、`package_path`、`manifest_hash`。
+
+请求示例：
+
+```json
+{"action":"fetch_skill_detail","cloud_skill_id":"cs_7f21"}
+```
+
+响应文本示例：
+
+```json
+{"authored_metadata":{"name":"csv-row-validator","description":"Checks rows before import"},"title":"CSV row validator","summary":"Checks rows before import","package_id":"pk_3","package_path":"root/data/quality","manifest_hash":"mh_9c"}
+```
+
+各自的操作用到 `query` 和 `cloud_skill_id` 时它们是必需的；缺少时工具返回 `CLOUD_UNAVAILABLE` 负载，且不发送任何内容。`recall` 和 `pull_projection` 是流水线操作：已有设置时报告 `cloud is configured, but this action is not ported into this build: it supports verify_agent_key, search_skills, fetch_skill_detail, import_skill, import_package_bundle and upload_skill over plain HTTP`，未配置时则报告云端未配置。
+
+#### `import_skill` 与 `import_package_bundle`
+
+两者都会下载 zip 并写入 `target_dir`：`import_skill` 发送 `GET /api/v2/skills/{cloud_skill_id}/bundle?audience=…`（上限 120 秒），`import_package_bundle` 发送 `GET /api/v2/packages/{cloud_package_id}/bundle?audience=…`（上限 180 秒）。`audience` 默认为 `requester_visible`，两个标识符都做百分号编码。未给出 `target_dir` 时，包落在索引数据库旁的 `imports/`（`RUSTSPACE_DB` 所在目录），该目录会被创建。
+
+解压有上限，并拒绝任何可能落到 `target_dir` 之外的内容：绝对名称、`..` 组成、反斜杠、名称中的 `:` 和控制字符，以及符号链接条目。每个名称在写入第一个字节之前就检查，因此恶意包不会在磁盘上留下痕迹。限制：zip 64 MiB、2000 个文件、单文件 32 MiB、解压后总计 64 MiB。尚未移植：CRC 校验（以大小限制和名称检查作为关卡）、本地类别分类器，以及本地技能与云端技能之间的映射绑定。
+
+请求示例：
+
+```json
+{"action":"import_skill","cloud_skill_id":"cs_7f21","audience":"requester_visible","target_dir":"/data/skills/cloud"}
+```
+
+响应文本示例：
+
+```json
+{"status":"success","action":"import_skill","api_version":"v2","audience":"requester_visible","target_dir":"/data/skills/cloud","target_dir_defaulted":false,"bundle_bytes":1841,"file_count":2,"files":["SKILL.md","refs/rows.md"],"next":"run `rustspace index` so the imported skills reach the search index","cloud_skill_id":"cs_7f21"}
+```
+
+包子树以相同形式应答，只是换成 `"action":"import_package_bundle"` 和 `"cloud_package_id"`：
+
+```json
+{"action":"import_package_bundle","cloud_package_id":"pk_3","target_dir":"/data/skills/cloud"}
+```
+
+拒绝时返回 `status: "error"` 且不可重试，代码说明原因：`CLOUD_BUNDLE_UNSAFE_PATH`、`CLOUD_BUNDLE_TOO_LARGE`、`CLOUD_BUNDLE_INVALID`、`CLOUD_BUNDLE_EMPTY`、`CLOUD_IMPORT_TARGET`、`CLOUD_IMPORT_WRITE`。服务器错误按通常形状报告，并带有 `status_code`。
 
 ### `upload_skill`
 
@@ -358,23 +418,40 @@ claude mcp add --transport http rustspace http://127.0.0.1:8081/mcp
 | `submitted_skill_id` | string 或 null | 否 | `null` |
 | `content_diff` | string 或 null | 否 | `null` |
 
-工具会检查 `skill_dir` 中是否包含名为 `SKILL.md` 的文件，然后报告上传不可用。缺少 `skill_dir` 时返回 `{"error":"skill_dir is required"}`；文件缺失时返回 `{"error":"SKILL.md not found in <dir>"}`。文件存在时，返回：
+工具会检查 `skill_dir` 中是否有名为 `SKILL.md` 的文件。缺少 `skill_dir` 时返回 `{"error":"skill_dir is required"}`；文件缺失时返回 `{"error":"SKILL.md not found in <dir>"}`。文件存在但未配置云端时，返回：
 
 ```json
-{"error":"cloud upload is not configured: this build runs without the OpenSpace cloud backend"}
+{"error":"cloud is not configured: set RUSTSPACE_CLOUD_URL and RUSTSPACE_CLOUD_MODE=live (see docs/CONFIGURATION.md); the API key is optional and the address is yours to choose"}
 ```
+
+已配置云端时，上传按固定顺序进行，并在第一道未通过的关卡停下：
+
+1. **参数。** `visibility` 必须是 `public` 或 `private`（默认 `private`）；`origin` 必须是 `imported`、`captured`/`capture`、`derived`/`derive` 或 `fixed`/`fix`（默认 `imported`）。放置方式是 `cloud_package_id`，或者 `cloud_parent_package_id` 加 `cloud_new_package_segment`——绝不同时使用两种形式。非 `fix` 的 origin 必须有包放置。`imported` 和 `capture` 不得携带 `parent_local_skill_ids`。
+2. **本地信任。** 技能目录必须在旧版存储（`RUSTSPACE_LEGACY_STORE`，默认为索引旁的 `skillrouter.db`）中有一条记录，其 `trust_state` 为 `trusted`，且 `path` 指向该目录（或其 `SKILL.md`）。目录中存在 `.skill_id` 边车文件时按它查找，否则按路径加 `is_active = 1` 查找。早于 `trust_state` 列的存储视为可信，这与原实现一致。拒绝：`SKILL_TRUST_UNKNOWN`、`SKILL_RECORD_PATH_MISMATCH`、`SKILL_NOT_TRUSTED`（带 `required_trust_state` 和 `actual_trust_state`）。
+3. **密钥。** 每个文本文件（`SKILL.md` 与常见文本扩展名）都用与 crate 其余部分相同的两个检测器扫描：演进关卡的私钥与令牌前缀标记，以及脱敏器的模式集。命中时返回 `SKILL_UPLOAD_REDACTION_BLOCKED` 和文件列表——只有文件名，绝不含具体值。
+4. **网络。** `POST /api/v2/skills/upload`，形式为 `multipart/form-data`（上限 180 秒）：`submitted_skill_id`、`origin_type`、`requested_visibility`，以及给出时的 `owner_agent_id`、`requested_package_id`、`requested_parent_package_id`、`requested_new_package_segment`、`snapshot_version_used`、`content_diff`，外加每个文件一个以其在技能目录内路径命名的 `files` 部分。边车文件（`.skill_id`、`.cloud_skill.json`、`.upload_meta.json`）不发送，目录内的符号链接被跳过。目录上限为 64 MiB。
+
+应答包含服务器返回的内容：`cloud_skill_id`、`package_id`、`package_path`、`manifest_hash`。
 
 请求示例：
 
 ```json
-{"skill_dir":"/skills/testing","visibility":"private"}
+{"skill_dir":"/skills/testing","visibility":"private","origin":"imported","cloud_package_id":"pk_3"}
 ```
 
 响应文本示例：
 
 ```json
-{"error":"cloud upload is not configured: this build runs without the OpenSpace cloud backend"}
+{"status":"success","action":"upload_skill","api_version":"v2","cloud_skill_id":"cs_9","package_id":"pk_3","package_path":"root/data/quality","manifest_hash":"mh_1","local_skill_id":"testing__imp_1a2b","requested_visibility":"private","file_count":3}
 ```
+
+包含 `API_KEY=…` 或私钥块的目录会返回：
+
+```json
+{"status":"error","code":"SKILL_UPLOAD_REDACTION_BLOCKED","message":"skill upload blocked: secret-like content was found in skill files; remove or redact it before uploading","files":["SKILL.md"],"suggested_action":"remove_or_redact_skill_secrets_then_retry_upload_skill","retryable":false}
+```
+
+尚未移植：为 `fix` 或 `derive` 上传把 `parent_local_skill_ids` 解析为云端标识（需要本地映射存储，而此构建不维护），成功后写入 `.upload_meta.json` 和 `.cloud_skill.json` 边车文件，以及包导航。因此 `fix`/`derive` 上传会以 `CLOUD_PARENT_IDS_UNRESOLVED` 停止。
 
 ## 常见工作流程
 

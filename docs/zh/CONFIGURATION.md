@@ -21,14 +21,18 @@ MCP 令牌保护主 `/mcp` 路由。内部监听器不会接收令牌，因此�
 
 ## 云端配置
 
-| 变量 | 默认值 | 用途 |
-|---|---|---|
-| `RUSTSPACE_CLOUD_URL` | `https://open-space.cloud` | 云服务 URL。 |
-| `RUSTSPACE_CLOUD_API_KEY` | 未设置 | 云端 API 密钥。 |
-| `RUSTSPACE_CLOUD_AGENT_NAME` | 未设置 | 云端代理名称。 |
-| `RUSTSPACE_CLOUD_MODE` | `off` | 云端模式：`off` 或 `live`。 |
+| `RUSTSPACE_*` 变量 | 备用名称 | 默认值 | 用途和行为 | 读取位置 |
+|---|---|---|---|---|
+| `RUSTSPACE_CLOUD_URL` | `SKILLROUTER_CLOUD_URL` | 未设置 | 用户指定的云端 API 基地址；会追加 `/api/v2` 并去掉末尾斜杠。不假定任何地址，因此缺少它时 `live` 视为未配置。必须是 `http://`：TLS 由代理负责。非机密。 | `src/config.rs:219-223`；`src/cloud.rs:61-70` |
+| `RUSTSPACE_CLOUD_API_KEY` | `SKILLROUTER_CLOUD_API_KEY` | 未设置 | 可选凭据，放在 `X-API-Key` 中发送；未设置时请求完全不带授权头，因为自建服务器可能不需要。只报告是否设置；值不会写入日志，也不会出现在响应中。 | `src/config.rs:224`；`src/cloud.rs:88-104` |
+| `RUSTSPACE_CLOUD_AGENT_NAME` | `SKILLROUTER_CLOUD_AGENT_NAME` | `rustspace-local-agent` | 云端工具报告的智能体名称。 | `src/config.rs:225-226` |
+| `RUSTSPACE_CLOUD_MODE` | `SKILLROUTER_CLOUD_MODE` | `off` | `off` 或 `live`，去除空白后不区分大小写。其他值保持 `off` 并记录一条警告。只有 `live` 且设置了地址时才发送请求。 | `src/config.rs:69-90`；`src/mcp.rs:836-838` |
 
-云端工具可用于检查配置，但原项目的云端客户端尚未移植：此构建没有 HTTPS 客户端。`open-space.cloud` 服务正常运行。`mode=off` 或未配置密钥时，工具会报告云端未配置；`live` 且已配置密钥时，状态为“已配置，但客户端不属于此构建”。
+这些设置描述你自己运行或选择的云端服务器；它们本身不会连接任何服务，构建中也没有内置地址。协议与 OpenSpace cloud API v2 兼容：原项目的服务只是协议来源，不是访问目标。聊天与嵌入同样由你掌握——模型用 `RUSTSPACE_LLM_*`，向量用 `EMBEDDING_*`，与本节无关。
+
+可用功能：密钥校验（`cloud_auth_flow` 的 `verify_agent_key`，`GET /api/v2/smoke`）、技能搜索（`cloud_browse_skills` 的 `search_skills`，`POST /api/v2/skills/search`）、技能详情（`fetch_skill_detail`，`GET /api/v2/skills/{cloud_skill_id}`）、包导入（`import_skill` 与 `import_package_bundle`：将 `GET /api/v2/skills/{id}/bundle` 和 `GET /api/v2/packages/{id}/bundle` 解压到 `target_dir`，默认是索引数据库旁的 `imports/`），以及上传（`upload_skill`，`POST /api/v2/skills/upload`，multipart；要求 legacy 存储中 `trust_state = trusted` 的记录，并对技能文本文件做密钥扫描）。解压会拒绝绝对路径、`..`、反斜杠和符号链接条目，并限制为 2000 个文件、单文件 32 MiB、总计 64 MiB。`status` 操作报告模式、是否设置了地址、是否设置了密钥（可选）、智能体名称，以及 `live` 还缺哪些设置。尚缺：包导航与拉取、`recall` 与 `pull_projection` 流水线操作、`fix`/`derive` 上传时解析 `parent_local_skill_ids`（没有本地映射存储）、遥测，以及账户操作（`bootstrap_agent_key`、`list_agents`、`login_user`、`register_user`、`rotate_agent_key`）；这些会返回配置说明并列出已移植的六项操作。
+
+地址必须是纯 `http://`：此构建中的客户端没有 TLS，会追加 `/api/v2`，而 `https://` 会被拒绝，提示改用本地终止 TLS 的代理。`mode` 为 `off` 或没有地址时，任何云端操作都会返回 `cloud is not configured: set RUSTSPACE_CLOUD_URL and RUSTSPACE_CLOUD_MODE=live (see docs/CONFIGURATION.md); the API key is optional and the address is yours to choose`（只列出真正缺少的设置）并且不发送请求。401 或 403 会中性报告为服务器拒绝了请求。密钥只通过 `X-API-Key` 头传递，未设置时完全不发送，也从不写入日志或响应。`cloud_browse_skills` 中的 `local_taxonomy` 和 `local_placement` 保持本地，不需要云端设置。
 
 ## 仪表板访问控制
 

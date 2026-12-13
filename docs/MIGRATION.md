@@ -10,7 +10,7 @@ RustSpace retains local skill indexing and hybrid search, the MCP tool surface, 
 
 ## Not ported
 
-Cloud settings are available: three reads (key check, skill search, skill detail) work against the endpoint set in `RUSTSPACE_CLOUD_URL`, which you supply — no address is built in and this build has no HTTPS client. The rest of the original cloud client, including downloads, uploads and package flows, is not ported; those MCP compatibility tools report status from configuration. Local taxonomy/placement actions and their richer cloud flows are also incomplete. The Python TUI, Python API, and original benchmark suite are not provided as RustSpace equivalents. The parity harness in this repository is a separate comparison tool, not a port of the full benchmark suite.
+Cloud settings are available: six actions work against the endpoint set in `RUSTSPACE_CLOUD_URL`, which you supply — no address is built in, the API key is optional, and this build has no HTTPS client, so TLS belongs to a proxy in front. Ported: the key check, the skill search, the skill detail, the skill and package bundle import, and the skill upload. Still missing: package navigation and pull, the `recall` and `pull_projection` pipeline actions, telemetry, the account actions (`bootstrap_agent_key`, `list_agents`, `login_user`, `register_user`, `rotate_agent_key`), and the local mapping store that would let a `fix` or `derive` upload resolve its parent skills, so those uploads stop with `CLOUD_PARENT_IDS_UNRESOLVED`. Local taxonomy/placement actions and their richer cloud flows are also incomplete. The Python TUI, Python API, and original benchmark suite are not provided as RustSpace equivalents. The parity harness in this repository is a separate comparison tool, not a port of the full benchmark suite.
 
 ## Configuration names
 
@@ -20,7 +20,7 @@ For renamed settings, `RUSTSPACE_<suffix>` replaces `SKILLROUTER_<suffix>`. The 
 
 The default legacy store is `$XDG_DATA_HOME/rustspace/skillrouter.db`; set `RUSTSPACE_LEGACY_STORE` to the existing Python store path to preserve registry and trajectory access. When upgrading from a version before the rebrand, if the `rustspace` data directory does not exist yet and `skillrouter` does, RustSpace keeps using the old directory; set the `RUSTSPACE_*` paths explicitly to move the data. The default Rust search index is a separate `$XDG_DATA_HOME/rustspace/index.db`; run `rustspace index` to build it from configured skill roots. Evolution evidence defaults beside the legacy store as `evidence.db`.
 
-RustSpace skips symlinks during indexing, requires explicit indexing after skill changes, caps search results, and stages evolution changes for explicit apply. Cloud calls do not contact a cloud service. Review listener authentication and bind defaults before migration; an unset MCP token leaves MCP unauthenticated.
+RustSpace skips symlinks during indexing, requires explicit indexing after skill changes, caps search results, and stages evolution changes for explicit apply. Cloud calls go only to the address you set in `RUSTSPACE_CLOUD_URL`, and only in `RUSTSPACE_CLOUD_MODE=live`. Review listener authentication and bind defaults before migration; an unset MCP token leaves MCP unauthenticated.
 
 ## Setting-name map
 
