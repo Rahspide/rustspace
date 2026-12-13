@@ -25,7 +25,15 @@ fn optional_endpoint_configuration() {
         cfg.legacy_store = None;
         let mut conn = index::open(std::path::Path::new(":memory:")).unwrap();
         let stats = index::rebuild(&cfg, &mut conn).unwrap();
-        assert_eq!(stats.added, 5);
+        // Counted, not hard-coded: the demo corpus grows independently.
+        let skills =
+            std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/demo-skills"))
+                .unwrap()
+                .filter_map(Result::ok)
+                .filter(|entry| entry.path().join("SKILL.md").is_file())
+                .count();
+        assert!(skills > 0, "no demo skills");
+        assert_eq!(stats.added, skills);
         assert_eq!(stats.embedded, 0);
         let hits = search::search(&cfg, &conn, "python test", 10).unwrap();
         assert!(hits.iter().any(|hit| hit.name == "python-test-design"));
