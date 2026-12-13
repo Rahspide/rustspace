@@ -44,6 +44,16 @@ The `EMBEDDING_*` names have no prefixes. Chat settings configure task execution
 
 Keep model credentials outside source control. The chat client places its key in the Authorization header. Configure trusted endpoints because requests send task or skill content to the configured endpoint.
 
+## OpenSpace cloud
+
+| `RUSTSPACE_*` variable | Fallback | Default | Purpose and behavior | Read at |
+|---|---|---|---|---|
+| `RUSTSPACE_CLOUD_URL` | `SKILLROUTER_CLOUD_URL` | `https://open-space.cloud` | Base URL the cloud tools report; trailing slashes are removed. Not a secret. | `src/config.rs:220-223` |
+| `RUSTSPACE_CLOUD_API_KEY` | `SKILLROUTER_CLOUD_API_KEY` | Unset | Bearer credential for the cloud API. Only its presence is reported; the value is never logged or returned. | `src/config.rs:224`; `src/mcp.rs:654-692` |
+| `RUSTSPACE_CLOUD_AGENT_NAME` | `SKILLROUTER_CLOUD_AGENT_NAME` | `rustspace-local-agent` | Agent name the cloud tools report. | `src/config.rs:225-226` |
+| `RUSTSPACE_CLOUD_MODE` | `SKILLROUTER_CLOUD_MODE` | `off` | `off` or `live`, case-insensitive after trimming. Any other value stays `off` and logs one warning. | `src/config.rs:69-90` |
+
+These settings describe the OpenSpace cloud backend; they do not enable it. What works is the status: `cloud_auth_flow` with `action: "status"` reports the mode, whether a URL and an API key are set, the agent name, the settings still missing for `live`, and why cloud calls cannot run. What does not work is any cloud call. The cloud client of the original project is a separate ~8.7k-line Python module that needs an HTTPS client, and it was not ported into this crate, so the remaining `cloud_auth_flow` actions, `cloud_browse_skills` cloud actions, and `upload_skill` stop at a configuration answer instead of contacting a service. With `mode` `off` or no key they return `cloud is not configured: set RUSTSPACE_CLOUD_MODE=live and RUSTSPACE_CLOUD_API_KEY (see docs/CONFIGURATION.md)`; with `live` and a key they return `cloud is configured, but the OpenSpace cloud client is not part of this build`. `cloud_browse_skills` `local_taxonomy` and `local_placement` stay local and need no cloud settings.
 ## Data paths and skill roots
 
 | `RUSTSPACE_*` variable | Fallback | Default | Purpose and behavior | Read at |

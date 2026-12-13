@@ -268,6 +268,10 @@ fn fixture(name: &str) -> Fixture {
         llm_url: "http://127.0.0.1:1/v1".into(),
         llm_model: "scripted".into(),
         llm_key: String::new(),
+        cloud_url: rustspace::config::DEFAULT_CLOUD_URL.into(),
+        cloud_api_key: String::new(),
+        cloud_agent_name: rustspace::config::DEFAULT_CLOUD_AGENT_NAME.into(),
+        cloud_mode: rustspace::config::CloudMode::Off,
     };
 
     Fixture {

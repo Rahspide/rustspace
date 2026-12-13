@@ -2,8 +2,10 @@
 //!
 //! Tools that must stay identical on the wire:
 //!   search_skills(query, limit) -> {"results":[{skill_id,name,description,source,score}],"count","source"}
-//!   cloud_auth_flow, cloud_browse_skills, upload_skill -> the same "cloud is
-//!   disabled" payload the live server returns (parity, see tools-schema.json)
+//!   cloud_auth_flow, cloud_browse_skills, upload_skill -> configuration
+//!   answers only: the OpenSpace cloud client is not part of this build, so
+//!   `cloud_auth_flow action=status` reports the settings and the missing
+//!   client instead of calling out (see `cloud_status`)
 //!   execute_task, fix_skill -> native, see `skills.rs`. The published input
 //!   schema and the `{"result": string}` output schema stay as the fixture has
 //!   them; both tools answer with a JSON payload in that text block.
@@ -29,7 +31,7 @@
 //!
 
 use crate::analysis::{self, ReportOutcome};
-use crate::config::{Config, env_var};
+use crate::config::{CloudMode, Config, env_var};
 use crate::evolution;
 use crate::index;
 use crate::llm::{Chat, HttpChat};
@@ -279,9 +281,9 @@ impl Mcp {
     pub(crate) async fn dispatch(&self, tool: &str, args: &JsonObject) -> String {
         match tool {
             "search_skills" => self.search_skills(args).await,
-            "cloud_auth_flow" => cloud_auth_flow(args),
-            "cloud_browse_skills" => cloud_browse_skills(self.cfg.legacy_store.as_deref(), args),
-            "upload_skill" => upload_skill(args),
+            "cloud_auth_flow" => cloud_auth_flow(&self.cfg, args),
+            "cloud_browse_skills" => cloud_browse_skills(&self.cfg, args),
+            "upload_skill" => upload_skill(&self.cfg, args),
             "execute_task" => {
                 // Index lookup, search and the recording write all block; the
                 // async workers are not the place for any of them.
@@ -626,21 +628,77 @@ fn json_string(s: &str) -> String {
     serde_json::to_string(s).unwrap_or_else(|_| "\"unprintable\"".into())
 }
 
-const CLOUD_AUTH_ACTIONS: [&str; 6] = [
+const CLOUD_AUTH_ACTIONS: [&str; 7] = [
     "bootstrap_agent_key",
     "list_agents",
     "login_user",
     "register_user",
     "rotate_agent_key",
+    "status",
     "verify_agent_key",
 ];
 
-/// No cloud backend in this build: validate like the live tool, then say so.
-fn cloud_auth_flow(args: &JsonObject) -> String {
+/// The config answer every cloud action gives, in one place: either a setting
+/// is missing, or the setting is fine and the client is what is missing.
+fn cloud_unavailable(cfg: &Config) -> &'static str {
+    if cfg.cloud_mode == CloudMode::Off || cfg.cloud_api_key.is_empty() {
+        "cloud is not configured: set RUSTSPACE_CLOUD_MODE=live and \
+         RUSTSPACE_CLOUD_API_KEY (see docs/CONFIGURATION.md)"
+    } else {
+        "cloud is configured, but the OpenSpace cloud client is not part of this build"
+    }
+}
+
+/// A report of the local settings, not a call: the client (a ~8.7k-line Python
+/// module needing an HTTPS stack this crate does not vendor) was not ported.
+fn cloud_status(cfg: &Config) -> String {
+    #[derive(serde::Serialize)]
+    struct CloudStatus<'a> {
+        status: &'static str,
+        mode: &'static str,
+        url_configured: bool,
+        api_key_configured: bool,
+        agent_name: &'a str,
+        /// Settings that still block `live`; empty once both are set.
+        missing_for_live: Vec<&'static str>,
+        cloud_client: &'static str,
+        reason: &'static str,
+    }
+
+    let missing = [
+        (cfg.cloud_mode == CloudMode::Off).then_some("RUSTSPACE_CLOUD_MODE=live"),
+        cfg.cloud_api_key
+            .is_empty()
+            .then_some("RUSTSPACE_CLOUD_API_KEY"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+
+    serde_json::to_string(&CloudStatus {
+        status: "ok",
+        mode: cfg.cloud_mode.as_str(),
+        url_configured: !cfg.cloud_url.is_empty(),
+        // Presence only: the key itself never leaves the process.
+        api_key_configured: !cfg.cloud_api_key.is_empty(),
+        agent_name: &cfg.cloud_agent_name,
+        missing_for_live: missing,
+        cloud_client: "not ported",
+        reason: "the OpenSpace cloud client was not ported into this build; it needs an HTTPS \
+                 client this crate does not vendor, so cloud actions only report configuration",
+    })
+    .unwrap_or_else(|e| error_json(&format!("serialize: {e}")))
+}
+
+/// Validate like the live tool, add `status`, then report the configuration.
+fn cloud_auth_flow(cfg: &Config, args: &JsonObject) -> String {
     let action = args
         .get("action")
         .and_then(Value::as_str)
         .unwrap_or_default();
+    if action == "status" {
+        return cloud_status(cfg);
+    }
     if !CLOUD_AUTH_ACTIONS.contains(&action) {
         let expected = CLOUD_AUTH_ACTIONS
             .iter()
@@ -658,9 +716,7 @@ fn cloud_auth_flow(args: &JsonObject) -> String {
     {
         return status_error("email is required");
     }
-    status_error(
-        "cloud auth is not configured: this build runs without the OpenSpace cloud backend",
-    )
+    status_error(cloud_unavailable(cfg))
 }
 
 const CLOUD_BROWSE_ACTIONS: [&str; 8] = [
@@ -701,7 +757,7 @@ const CLOUD_BROWSE_UNKNOWN: &str = r#"{
   ]
 }"#;
 
-fn cloud_browse_skills(legacy_store: Option<&Path>, args: &JsonObject) -> String {
+fn cloud_browse_skills(cfg: &Config, args: &JsonObject) -> String {
     let action = args
         .get("action")
         .and_then(Value::as_str)
@@ -712,28 +768,24 @@ fn cloud_browse_skills(legacy_store: Option<&Path>, args: &JsonObject) -> String
     if matches!(action, "local_taxonomy" | "local_placement") {
         // The live server reads its legacy store here; with no store it fails
         // with exactly this payload, which is what the fixture captured.
-        return match legacy_store {
+        return match cfg.legacy_store.as_deref() {
             Some(path) if path.exists() => status_error(
                 "local taxonomy is not ported: use the dashboard skills list in this build",
             ),
             _ => status_error("unable to open database file"),
         };
     }
-    status_error(
-        "cloud browsing is not configured: this build runs without the OpenSpace cloud backend",
-    )
+    status_error(cloud_unavailable(cfg))
 }
 
-fn upload_skill(args: &JsonObject) -> String {
+fn upload_skill(cfg: &Config, args: &JsonObject) -> String {
     let Some(dir) = args.get("skill_dir").and_then(Value::as_str) else {
         return error_json("skill_dir is required");
     };
     if !Path::new(dir).join("SKILL.md").is_file() {
         return error_json(&format!("SKILL.md not found in {dir}"));
     }
-    error_json(
-        "cloud upload is not configured: this build runs without the OpenSpace cloud backend",
-    )
+    error_json(cloud_unavailable(cfg))
 }
 
 #[cfg(test)]
@@ -971,31 +1023,148 @@ mod tests {
         assert_eq!(page["items"][0]["is_active"], true);
     }
 
+    /// A `Config` with the cloud settings pinned, so a parallel test that sets
+    /// environment variables cannot change what these tests see.
+    fn cloud_cfg(mode: CloudMode, api_key: &str) -> Config {
+        Config {
+            cloud_mode: mode,
+            cloud_api_key: api_key.into(),
+            cloud_url: crate::config::DEFAULT_CLOUD_URL.into(),
+            cloud_agent_name: crate::config::DEFAULT_CLOUD_AGENT_NAME.into(),
+            // No store, so `local_taxonomy` keeps the fixture's payload.
+            legacy_store: None,
+            ..Config::from_env()
+        }
+    }
+
     #[test]
     fn disabled_tool_payloads_match_the_fixture() {
         let golden = golden();
+        let off = cloud_cfg(CloudMode::Off, "");
 
+        // `status` is the one deliberate divergence from the captured server:
+        // it reports this build's cloud configuration instead of the server's
+        // unsupported-action error, so it is covered by the tests below.
         assert_eq!(
-            cloud_auth_flow(&args(serde_json::json!({"action": "status"}))),
-            text(&golden["cloud_auth_flow"])
-        );
-        assert_eq!(
-            cloud_auth_flow(&args(serde_json::json!({"action": "list_agents"}))),
+            cloud_auth_flow(&off, &args(serde_json::json!({"action": "list_agents"}))),
             text(&golden["cloud_auth_flow__list_agents"])
         );
         assert_eq!(
-            cloud_browse_skills(None, &args(serde_json::json!({"action": "search"}))),
+            cloud_browse_skills(&off, &args(serde_json::json!({"action": "search"}))),
             text(&golden["cloud_browse_skills"])
         );
         assert_eq!(
-            cloud_browse_skills(None, &args(serde_json::json!({"action": "local_taxonomy"}))),
+            cloud_browse_skills(&off, &args(serde_json::json!({"action": "local_taxonomy"}))),
             text(&golden["cloud_browse_skills__local_taxonomy"])
         );
         assert_eq!(
-            upload_skill(&args(
-                serde_json::json!({"skill_dir": "/tmp/does-not-exist"})
-            )),
+            upload_skill(
+                &off,
+                &args(serde_json::json!({"skill_dir": "/tmp/does-not-exist"}))
+            ),
             text(&golden["upload_skill"])
         );
+    }
+
+    #[test]
+    fn cloud_status_reports_configuration_and_the_missing_client() {
+        let status: Value = serde_json::from_str(&cloud_status(&cloud_cfg(CloudMode::Off, "")))
+            .expect("status is JSON");
+        assert_eq!(status["status"], "ok");
+        assert_eq!(status["mode"], "off");
+        assert_eq!(status["url_configured"], true);
+        assert_eq!(status["api_key_configured"], false);
+        assert_eq!(status["agent_name"], "rustspace-local-agent");
+        assert_eq!(
+            status["missing_for_live"],
+            serde_json::json!(["RUSTSPACE_CLOUD_MODE=live", "RUSTSPACE_CLOUD_API_KEY"])
+        );
+        assert_eq!(status["cloud_client"], "not ported");
+        assert!(status["reason"].as_str().unwrap().contains("not ported"));
+    }
+
+    #[test]
+    fn cloud_actions_ask_for_settings_when_off_or_keyless() {
+        let dir = std::env::temp_dir().join(format!("rustspace-cloud-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("SKILL.md"), "---\nname: x\n---\n").unwrap();
+        let missing = status_error(
+            "cloud is not configured: set RUSTSPACE_CLOUD_MODE=live and \
+             RUSTSPACE_CLOUD_API_KEY (see docs/CONFIGURATION.md)",
+        );
+        for cfg in [
+            cloud_cfg(CloudMode::Off, "key"),
+            cloud_cfg(CloudMode::Live, ""),
+        ] {
+            assert_eq!(
+                cloud_auth_flow(
+                    &cfg,
+                    &args(serde_json::json!({"action": "list_agents", "email": "a@b.c"}))
+                ),
+                missing
+            );
+            assert_eq!(
+                cloud_browse_skills(&cfg, &args(serde_json::json!({"action": "search_skills"}))),
+                missing
+            );
+            assert_eq!(
+                upload_skill(
+                    &cfg,
+                    &args(serde_json::json!({"skill_dir": dir.to_str().unwrap()}))
+                ),
+                error_json(
+                    "cloud is not configured: set RUSTSPACE_CLOUD_MODE=live and \
+                     RUSTSPACE_CLOUD_API_KEY (see docs/CONFIGURATION.md)"
+                )
+            );
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn live_with_a_key_stops_at_the_missing_client() {
+        let cfg = cloud_cfg(CloudMode::Live, "secret");
+        let status: Value = serde_json::from_str(&cloud_status(&cfg)).unwrap();
+        assert_eq!(status["mode"], "live");
+        assert_eq!(status["api_key_configured"], true);
+        assert_eq!(status["missing_for_live"], serde_json::json!([]));
+        assert_eq!(
+            cloud_auth_flow(
+                &cfg,
+                &args(serde_json::json!({"action": "list_agents", "email": "a@b.c"}))
+            ),
+            status_error(
+                "cloud is configured, but the OpenSpace cloud client is not part of this build"
+            )
+        );
+        assert_eq!(
+            cloud_browse_skills(&cfg, &args(serde_json::json!({"action": "search_skills"}))),
+            status_error(
+                "cloud is configured, but the OpenSpace cloud client is not part of this build"
+            )
+        );
+    }
+
+    #[test]
+    fn cloud_status_never_prints_the_key() {
+        let cfg = cloud_cfg(CloudMode::Live, "cloud-key-do-not-print");
+        let status = cloud_status(&cfg);
+        assert!(!status.contains("cloud-key-do-not-print"), "{status}");
+        assert!(status.contains("\"api_key_configured\":true"), "{status}");
+    }
+
+    #[test]
+    fn cloud_status_needs_no_email_and_is_listed_as_a_valid_action() {
+        let off = cloud_cfg(CloudMode::Off, "");
+        assert_eq!(
+            serde_json::from_str::<Value>(&cloud_auth_flow(
+                &off,
+                &args(serde_json::json!({"action": "status"}))
+            ))
+            .unwrap()["mode"],
+            "off"
+        );
+        let unknown = cloud_auth_flow(&off, &args(serde_json::json!({"action": "nope"})));
+        assert!(unknown.contains("'status'"), "{unknown}");
     }
 }
