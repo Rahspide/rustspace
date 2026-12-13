@@ -49,14 +49,14 @@
   "token_file": ".env",
   "token_env": "RUSTSPACE_MCP_TOKEN",
   "skills_indexed": 0,
-  "health": "healthy",
-  "mcp": "initialized",
-  "compose_project": "rustspace",
+  "health": {"url": "http://127.0.0.1:7788/api/v1/health", "status": 200},
+  "mcp": {"url": "http://127.0.0.1:8081/mcp", "status": 200},
+  "compose_project": "integration",
   "next_steps": []
 }
 ```
 
-以上值仅用于展示结构；URL 和数量会根据所选选项及已索引技能而变化。
+`compose_project` 是 Docker Compose 项目名称，通常是仓库目录名称。以上值仅用于展示结构；URL 和数量会根据所选选项及已索引技能而变化。
 
 ## 配置 MCP 客户端
 

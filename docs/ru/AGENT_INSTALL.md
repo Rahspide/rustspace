@@ -49,14 +49,14 @@
   "token_file": ".env",
   "token_env": "RUSTSPACE_MCP_TOKEN",
   "skills_indexed": 0,
-  "health": "healthy",
-  "mcp": "initialized",
-  "compose_project": "rustspace",
+  "health": {"url": "http://127.0.0.1:7788/api/v1/health", "status": 200},
+  "mcp": {"url": "http://127.0.0.1:8081/mcp", "status": 200},
+  "compose_project": "integration",
   "next_steps": []
 }
 ```
 
-Значения приведены для иллюстрации схемы; URL и количество навыков зависят от выбранных параметров и содержимого каталогов.
+`compose_project` — имя проекта Docker Compose, обычно совпадающее с именем каталога репозитория. Значения приведены для иллюстрации схемы; URL и количество навыков зависят от выбранных параметров и содержимого каталогов.
 
 ## Подключение MCP-клиента
 

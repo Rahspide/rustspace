@@ -49,14 +49,14 @@ With `--json`, output is one object with these keys; the token value is never in
   "token_file": ".env",
   "token_env": "RUSTSPACE_MCP_TOKEN",
   "skills_indexed": 0,
-  "health": "healthy",
-  "mcp": "initialized",
-  "compose_project": "rustspace",
+  "health": {"url": "http://127.0.0.1:7788/api/v1/health", "status": 200},
+  "mcp": {"url": "http://127.0.0.1:8081/mcp", "status": 200},
+  "compose_project": "integration",
   "next_steps": []
 }
 ```
 
-Values above illustrate the schema; URLs and counts depend on the selected options and indexed skills.
+`compose_project` is the Docker Compose project name, usually the repository directory name. Values above illustrate the schema; URLs and counts depend on the selected options and indexed skills.
 
 ## Configure an MCP client
 
