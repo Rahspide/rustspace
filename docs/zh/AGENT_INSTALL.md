@@ -23,7 +23,7 @@
 
 ## 交互式配置
 
-运行 `./scripts/install.sh --configure`，即可交互配置技能目录、端口、令牌、仪表板身份验证、LLM、向量嵌入、云端和词法权重。设置写入仓库根目录下的 `.env` 和 `.rustspace-install.yml`。没有终端时，命令以代码 `2` 退出。
+运行 `./scripts/install.sh --configure`，即可交互配置技能目录、端口、令牌、仪表板身份验证、LLM、向量嵌入、云端和词法权重。LLM 提供 16 个选项：OpenAI、Anthropic、Gemini、Mistral、DeepSeek、OpenRouter、Groq、xAI、Together、Fireworks、Ollama、LM Studio、vLLM、llama.cpp、自定义地址和不使用模型。选择提供商后只需输入密钥；模型会自动填入，也可以修改。由于服务运行在容器中，本地提供商默认通过 `host.docker.internal` 访问。智能体可使用 `--llm-provider`、`--llm-key` 和 `--llm-model` 参数配置。设置写入仓库根目录下的 `.env` 和 `.rustspace-install.yml`。没有终端时，命令以代码 `2` 退出。
 
 ## 选项和退出代码
 

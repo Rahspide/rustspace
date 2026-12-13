@@ -29,7 +29,7 @@ git clone https://github.com/Rahspide/rustspace.git && cd rustspace && ./scripts
 交互式配置请运行 `./scripts/install.sh --configure`。
 ```
 
-该脚本无需交互，会自行创建令牌、启动服务、索引技能并打印连接参数；详情和选项请参阅[智能体安装指南](docs/zh/AGENT_INSTALL.md)。
+该脚本无需交互，会自行创建令牌、启动服务、索引技能并打印连接参数。交互配置向导会询问模型提供商，只需提供密钥。详情和选项请参阅[智能体安装指南](docs/zh/AGENT_INSTALL.md)。
 
 <details><summary>手动安装</summary>
 
