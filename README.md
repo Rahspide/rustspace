@@ -2,7 +2,7 @@
 
 # RustSpace
 
-[![CI](https://github.com/Rahspide/RustSpace/actions/workflows/ci.yml/badge.svg)](https://github.com/Rahspide/RustSpace/actions/workflows/ci.yml)
+[![CI](https://github.com/Rahspide/rustspace/actions/workflows/ci.yml/badge.svg)](https://github.com/Rahspide/rustspace/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 RustSpace is a Rust service for developers who want to index, search, and review the evolution of agent skills through MCP and a web dashboard.
@@ -14,7 +14,7 @@ RustSpace is a Rust service for developers who want to index, search, and review
 ## Features
 
 - Indexes local `SKILL.md` files in SQLite and searches them with FTS5 and optional embeddings; falls back to lexical search when embeddings are not configured.
-- Exposes skill search and task guidance over Streamable HTTP MCP.
+- Exposes skill search, task execution, task-result reporting, and skill repair over Streamable HTTP MCP. The original OpenSpace cloud tools remain available as compatibility entries but are disabled.
 - Serves a dashboard for skills, runs, evidence, and evolution candidates.
 - Records task evidence and stages proposed skill changes for explicit review; applying staged changes requires an explicit `evolve --apply` command.
 - Provides CLI commands for indexing, searching, metrics, and evolution workflows.
@@ -24,8 +24,8 @@ RustSpace is a Rust service for developers who want to index, search, and review
 Requires Docker Compose. The repository tracks `dashboard/dist` and includes demo skills in `fixtures/demo-skills`. The first image build compiles the Rust release binary and can take several minutes; build time depends on hardware and cache state.
 
 ```sh
-git clone https://github.com/Rahspide/RustSpace.git
-cd RustSpace
+git clone https://github.com/Rahspide/rustspace.git
+cd rustspace
 cp .env.example .env
 # Set a non-empty RUSTSPACE_MCP_TOKEN in .env before startup.
 docker compose build
@@ -33,7 +33,7 @@ docker compose run --rm rustspace rustspace index
 docker compose up -d
 ```
 
-The Compose file publishes MCP on `127.0.0.1:8081` and the dashboard on `127.0.0.1:7788`. Open `http://127.0.0.1:7788/overview` to view the dashboard. Set `SKILLS_DIR` in `.env` to scan another skill directory; the default is `./fixtures/demo-skills`.
+The Compose file publishes MCP on `127.0.0.1:8081` and the dashboard on `127.0.0.1:7788`. Open `http://127.0.0.1:7788/` to view the dashboard. Set `SKILLS_DIR` in `.env` to scan another skill directory; the default is `./fixtures/demo-skills`.
 
 The MCP listener rejects requests without a valid bearer token when `RUSTSPACE_MCP_TOKEN` is configured. An unset token disables authentication, so configure a non-empty token before exposing MCP beyond a trusted local environment. `RUSTSPACE_MCP_ALLOWED_HOSTS` adds accepted Host values; Compose allows `localhost:8081` and `127.0.0.1:8081`. The optional `RUSTSPACE_MCP_INTERNAL_ADDR` starts a separate listener without token authentication; bind it only to a trusted interface.
 
@@ -54,7 +54,7 @@ OpenCode (`opencode.json`):
 }
 ```
 
-Add a bearer token in `headers` when authentication is configured; set `disabled` to `true` to disable the server entry:
+Add `headers` when authentication is configured. Set `disabled` to `true` to disable the server entry.
 
 ```json
 {
@@ -62,8 +62,7 @@ Add a bearer token in `headers` when authentication is configured; set `disabled
     "rustspace": {
       "type": "remote",
       "url": "http://127.0.0.1:8081/mcp",
-      "headers": { "Authorization": "Bearer YOUR_TOKEN" },
-      "disabled": true
+      "headers": { "Authorization": "Bearer YOUR_TOKEN" }
     }
   }
 }
@@ -118,4 +117,4 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for development checks and contribution g
 
 ## License and attribution
 
-RustSpace is the Rust version of OpenSpace. The original OpenSpace project is by Data Intelligence Lab@HKU and is licensed under MIT. The Rust version is by Rahspide. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
+RustSpace is the Rust version of [OpenSpace](https://github.com/HKUDS/OpenSpace). The original project is by Data Intelligence Lab@HKU and is licensed under MIT. The Rust version is by Rahspide. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
