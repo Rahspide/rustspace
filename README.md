@@ -86,7 +86,7 @@ Each tool returns a text block containing a JSON payload; failures are payloads 
 
 | Tool | Purpose | Required arguments |
 |---|---|---|
-| `search_skills` | Search the skill index. | `query` |
+| `search_skills` | Search the skill index. `limit` defaults to 20 and is capped at 100. | `query` |
 | `execute_task` | Select skills and return task execution guidance. | `task` |
 | `fix_skill` | Rewrite a skill with the chat model after validation and backup. | `skill_dir`, `direction` |
 | `report_task_result` | Record completion and run analysis. | `task_id`, `status` |

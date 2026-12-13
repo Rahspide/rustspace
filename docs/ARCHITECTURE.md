@@ -23,6 +23,12 @@
 
 Three SQLite files are independent: `index.db` is owned by the indexer and read by search; `skillrouter.db` is the skill registry, trajectories and analysis store; `evidence.db` holds evolution jobs, packets, candidates, decisions, validation and actions. `schema/*.sql` provisions the latter two; `index` owns its own DDL. `init` is idempotent provisioning, not a schema migration.
 
+## Indexing
+
+`index` walks the configured skill roots to a fixed depth and records only files literally named `SKILL.md`. Symlinks are never followed: the tree contains self-referential directory links (`super-code/c/c/c/...`) and following them would multiply one skill into thousands of paths. Every skipped link is logged at `warn` and counted in `skipped_symlinks` in the `index` output, so a skill that exists only behind a link is visible as a count, not silently missing. To index such a skill, point `SKILLROUTER_SKILL_DIRS` at the link's target or replace the link with a real directory.
+
+`search_skills` caps the caller's `limit` at `search::MAX_LIMIT` (100, the same bound the dashboard search applies) before sizing any buffer, and runs the index read and the search on a blocking worker. `execute_task` and `report_task_result` do their SQLite, search and model work there too.
+
 ## Data flow
 
 `execute_task` selects skills and records trajectory/task context, returning a task ID. A client calls `report_task_result` with that ID and success or failure. The raw report is recorded before model analysis; a failed or timed-out analysis leaves it intact. Intake converts analyzed suggestions to idempotent jobs and frozen evidence packets; triage may reject, park or admit a candidate. Authoring produces validated staging artifacts; only an explicit apply command can alter active skills. See [evolution](EVOLUTION.md).
