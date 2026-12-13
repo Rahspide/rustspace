@@ -48,21 +48,47 @@ OpenCode (`opencode.json`):
   "mcp": {
     "rustspace": {
       "type": "remote",
-      "url": "http://127.0.0.1:8081/mcp",
-      "headers": { "Authorization": "Bearer ${RUSTSPACE_MCP_TOKEN}" }
+      "url": "http://127.0.0.1:8081/mcp"
     }
   }
 }
 ```
 
-Claude Code:
+Add a bearer token in `headers` when authentication is configured; set `disabled` to `true` to disable the server entry:
 
-```sh
-claude mcp add --transport http rustspace http://127.0.0.1:8081/mcp \
-  --header "Authorization: Bearer $RUSTSPACE_MCP_TOKEN"
+```json
+{
+  "mcp": {
+    "rustspace": {
+      "type": "remote",
+      "url": "http://127.0.0.1:8081/mcp",
+      "headers": { "Authorization": "Bearer YOUR_TOKEN" },
+      "disabled": true
+    }
+  }
+}
 ```
 
-For another MCP client, configure a Streamable HTTP server at `/mcp` and send `Authorization: Bearer <token>` on requests.
+Claude Code command-line setup:
+
+```sh
+claude mcp add --transport http rustspace http://127.0.0.1:8081/mcp
+```
+
+Add `--header "Authorization: Bearer YOUR_TOKEN"` when authentication is configured. Alternatively, add the server to `.mcp.json`:
+
+```json
+{
+  "mcpServers": {
+    "rustspace": {
+      "type": "http",
+      "url": "http://127.0.0.1:8081/mcp"
+    }
+  }
+}
+```
+
+Add a `headers` object with the `Authorization` bearer value for token authentication. For another MCP client, configure a Streamable HTTP server at `/mcp` and send `Authorization: Bearer <token>` on requests.
 
 ## Screenshots
 
