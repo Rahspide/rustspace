@@ -26,20 +26,20 @@ struct Hit {
 }
 
 fn binary() -> &'static str {
-    env!("CARGO_BIN_EXE_skillrouter")
+    env!("CARGO_BIN_EXE_rustspace")
 }
 
 fn run_search(db: &std::path::Path, query: &str, limit: usize) -> Response {
     let out = Command::new(binary())
-        .env("SKILLROUTER_DB", db)
+        .env("RUSTSPACE_DB", db)
         .env(
-            "SKILLROUTER_LEGACY_STORE",
+            "RUSTSPACE_LEGACY_STORE",
             db.with_file_name("skillrouter.db"),
         )
         .env("EMBEDDING_BASE_URL", "http://127.0.0.1:1/v1")
         .args(["search", query, "--limit", &limit.to_string(), "--json"])
         .output()
-        .expect("spawn skillrouter");
+        .expect("spawn rustspace");
     assert!(
         out.status.success(),
         "search failed for {query:?}: {}",
@@ -50,14 +50,14 @@ fn run_search(db: &std::path::Path, query: &str, limit: usize) -> Response {
 
 #[test]
 fn golden_set_overlap() {
-    let root = std::env::temp_dir().join(format!("skillrouter-parity-{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("rustspace-parity-{}", std::process::id()));
     std::fs::create_dir_all(&root).unwrap();
     let db = root.join("index.db");
     let status = Command::new(binary())
-        .env("SKILLROUTER_DB", &db)
-        .env("SKILLROUTER_LEGACY_STORE", root.join("skillrouter.db"))
+        .env("RUSTSPACE_DB", &db)
+        .env("RUSTSPACE_LEGACY_STORE", root.join("skillrouter.db"))
         .env(
-            "SKILLROUTER_DIRS",
+            "RUSTSPACE_DIRS",
             concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/demo-skills"),
         )
         .env("EMBEDDING_BASE_URL", "http://127.0.0.1:1/v1")
@@ -130,8 +130,8 @@ fn empty_query_is_not_a_crash() {
     }
     let out = Command::new(binary())
         .env(
-            "SKILLROUTER_DB",
-            std::env::temp_dir().join(format!("skillrouter-empty-{}.db", std::process::id())),
+            "RUSTSPACE_DB",
+            std::env::temp_dir().join(format!("rustspace-empty-{}.db", std::process::id())),
         )
         .args(["search", "   ", "--limit", "3", "--json"])
         .output()

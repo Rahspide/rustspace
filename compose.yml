@@ -1,8 +1,9 @@
 services:
-  skillrouter:
+  rustspace:
     build:
       context: .
-    container_name: skillrouter
+    image: rustspace:0.1.0
+    container_name: rustspace
     init: true
     restart: unless-stopped
     mem_limit: 256m
@@ -17,32 +18,34 @@ services:
       - "127.0.0.1:8081:8081"
       - "127.0.0.1:7788:7788"
     volumes:
+      # Volume name predates the rename: it holds index.db and skillrouter.db,
+      # which stay where they are so an upgrade keeps the index.
       - skillrouter-data:/data
       # Built SPA from the retired Python repo; the Rust dashboard serves it as-is.
       - ./dashboard/dist:/dashboard:ro
       # Host skill roots are read-only. Point this at a directory of skills.
       - ${SKILLS_DIR:-./fixtures/demo-skills}:/skills:ro
-    # Optional host-local .env with SKILLROUTER_LLM_KEY and SKILLROUTER_MCP_TOKEN.
+    # Optional host-local .env with RUSTSPACE_LLM_KEY and RUSTSPACE_MCP_TOKEN.
     # Never commit it. The MCP token is deliberately not set below: an empty
-    # SKILLROUTER_MCP_TOKEN aborts startup (src/mcp.rs).
+    # RUSTSPACE_MCP_TOKEN aborts startup (src/mcp.rs).
     env_file:
       - path: .env
         required: false
     environment:
-      SKILLROUTER_DIRS: /skills
-      SKILLROUTER_DB: /data/index.db
-      SKILLROUTER_LEGACY_STORE: /data/skillrouter.db
-      SKILLROUTER_WORKFLOW_ROOTS: /data/recordings
-      SKILLROUTER_EVOLUTION_EVIDENCE_DB_PATH: /data/evidence.db
-      SKILLROUTER_MCP_ADDR: 0.0.0.0:8081
-      # SKILLROUTER_MCP_TOKEN comes from the optional host-local .env above.
+      RUSTSPACE_DIRS: /skills
+      RUSTSPACE_DB: /data/index.db
+      RUSTSPACE_LEGACY_STORE: /data/skillrouter.db
+      RUSTSPACE_WORKFLOW_ROOTS: /data/recordings
+      RUSTSPACE_EVOLUTION_EVIDENCE_DB_PATH: /data/evidence.db
+      RUSTSPACE_MCP_ADDR: 0.0.0.0:8081
+      # RUSTSPACE_MCP_TOKEN comes from the optional host-local .env above.
       # rmcp rejects unknown Host headers; these are the local names.
-      SKILLROUTER_MCP_ALLOWED_HOSTS: localhost:8081,127.0.0.1:8081
-      SKILLROUTER_DASHBOARD_ADDR: 0.0.0.0:7788
-      SKILLROUTER_DASHBOARD_DIST: /dashboard
-      SKILLROUTER_LLM_URL: ${SKILLROUTER_LLM_URL:-}
-      SKILLROUTER_LLM_KEY: ${SKILLROUTER_LLM_KEY:-}
-      SKILLROUTER_LLM_MODEL: ${SKILLROUTER_LLM_MODEL:-}
+      RUSTSPACE_MCP_ALLOWED_HOSTS: localhost:8081,127.0.0.1:8081
+      RUSTSPACE_DASHBOARD_ADDR: 0.0.0.0:7788
+      RUSTSPACE_DASHBOARD_DIST: /dashboard
+      RUSTSPACE_LLM_URL: ${RUSTSPACE_LLM_URL:-}
+      RUSTSPACE_LLM_KEY: ${RUSTSPACE_LLM_KEY:-}
+      RUSTSPACE_LLM_MODEL: ${RUSTSPACE_LLM_MODEL:-}
       EMBEDDING_BASE_URL: ${EMBEDDING_BASE_URL:-}
       EMBEDDING_MODEL: ${EMBEDDING_MODEL:-}
     extra_hosts:

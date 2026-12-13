@@ -2,9 +2,9 @@
 //! the live schema. Never the production store.
 
 use rusqlite::Connection;
+use rustspace::store::Store;
+use rustspace::trajectory::{self, Event, EventKind};
 use serde_json::json;
-use skillrouter::store::Store;
-use skillrouter::trajectory::{self, Event, EventKind};
 
 /// The subset of `skillrouter.db` the trajectory writer touches.
 const SCHEMA: &str = "
@@ -61,7 +61,7 @@ fn trajectory_writes_one_event_and_bumps_the_counter() {
             kind: EventKind::Invoked,
             source: trajectory::SOURCE_EXECUTE,
             query: Some("do a thing"),
-            metadata: json!({"mode": "delegated", "recorded_by": "skillrouter-rs"}),
+            metadata: json!({"mode": "delegated", "recorded_by": "rustspace-rs"}),
             content: None,
         },
     )
@@ -123,7 +123,7 @@ fn applied_event_moves_the_lineage_generation() {
         .unwrap();
     assert_eq!(generation, 1);
     assert_eq!(summary, "tightened the step");
-    assert_eq!(hash, skillrouter::store::sha256_hex("# alpha\n"));
+    assert_eq!(hash, rustspace::store::sha256_hex("# alpha\n"));
     let event_type: String = conn
         .query_row("SELECT event_type FROM skill_events", [], |r| r.get(0))
         .unwrap();

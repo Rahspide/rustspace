@@ -29,7 +29,7 @@
 //!
 
 use crate::analysis::{self, ReportOutcome};
-use crate::config::Config;
+use crate::config::{Config, env_var};
 use crate::evolution;
 use crate::index;
 use crate::llm::{Chat, HttpChat};
@@ -48,8 +48,8 @@ use axum::{
 };
 use rmcp::ServerHandler;
 use rmcp::model::{
-    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, JsonObject,
-    ListToolsResult, PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool,
+    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
+    JsonObject, ListToolsResult, PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool,
 };
 use rmcp::service::{RequestContext, RoleServer};
 use rmcp::transport::streamable_http_server::{
@@ -66,17 +66,16 @@ pub async fn serve(cfg: Config, db_path: PathBuf) -> Result<()> {
         cfg: Arc::new(cfg.clone()),
         db_path: Arc::new(db_path),
     });
-    let token = match std::env::var("SKILLROUTER_MCP_TOKEN") {
-        Ok(token) if !token.is_empty() => Some(token),
-        Ok(_) => anyhow::bail!("SKILLROUTER_MCP_TOKEN must not be empty"),
-        Err(std::env::VarError::NotPresent) => {
-            tracing::warn!("SKILLROUTER_MCP_TOKEN is unset; MCP authentication is disabled");
+    let token = match env_var("MCP_TOKEN") {
+        Some(token) if !token.is_empty() => Some(token),
+        Some(_) => anyhow::bail!("RUSTSPACE_MCP_TOKEN must not be empty"),
+        None => {
+            tracing::warn!("RUSTSPACE_MCP_TOKEN is unset; MCP authentication is disabled");
             None
         }
-        Err(error) => return Err(error.into()),
     };
     let mut allowed_hosts = vec!["localhost".to_string(), "127.0.0.1".into(), "::1".into()];
-    if let Ok(extra) = std::env::var("SKILLROUTER_MCP_ALLOWED_HOSTS") {
+    if let Some(extra) = env_var("MCP_ALLOWED_HOSTS") {
         allowed_hosts.extend(
             extra
                 .split(',')
@@ -88,7 +87,7 @@ pub async fn serve(cfg: Config, db_path: PathBuf) -> Result<()> {
     let listener = tokio::net::TcpListener::bind(&cfg.mcp_addr)
         .await
         .with_context(|| format!("bind {}", cfg.mcp_addr))?;
-    let internal = if let Ok(addr) = std::env::var("SKILLROUTER_MCP_INTERNAL_ADDR") {
+    let internal = if let Some(addr) = env_var("MCP_INTERNAL_ADDR") {
         let listener = tokio::net::TcpListener::bind(&addr)
             .await
             .with_context(|| format!("bind {addr}"))?;
@@ -249,7 +248,10 @@ fn new_tool(name: &str, description: &str, schema: Value) -> Tool {
 
 impl ServerHandler for Mcp {
     fn get_info(&self) -> ServerConfig {
-        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build()).with_server_info(
+            Implementation::new(env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"))
+                .with_title("RustSpace"),
+        )
     }
 
     fn list_tools(

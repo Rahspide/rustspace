@@ -1,5 +1,5 @@
 [Unit]
-Description=skillrouter parity against the :8081 baseline, every 6 hours
+Description=rustspace parity against the :8081 baseline, every 6 hours
 
 [Timer]
 OnCalendar=*-*-* 00,06,12,18:07:00

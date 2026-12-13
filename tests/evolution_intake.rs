@@ -2,10 +2,10 @@
 //! production stores: both databases are copied structure only.
 
 use rusqlite::{Connection, params};
+use rustspace::analysis::ANALYZER;
+use rustspace::evolution::{drain, drain_task, job_key};
+use rustspace::store::Store;
 use serde_json::{Value, json};
-use skillrouter::analysis::ANALYZER;
-use skillrouter::evolution::{drain, drain_task, job_key};
-use skillrouter::store::Store;
 use std::path::PathBuf;
 
 /// The engine tables the intake reads (`skillrouter.db`).
@@ -204,7 +204,7 @@ fn analysis_for(fixture: &Fixture, task: &str, suggestions: Value) {
 
 /// The drain's own scope, so the test writes the checkpoint the code reads.
 fn session() -> String {
-    std::env::var("SKILLROUTER_SESSION_ID")
+    std::env::var("RUSTSPACE_SESSION_ID")
         .ok()
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty())

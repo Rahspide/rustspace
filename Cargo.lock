@@ -1071,7 +1071,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "skillrouter"
+name = "rustspace"
 version = "0.1.0"
 dependencies = [
  "anyhow",

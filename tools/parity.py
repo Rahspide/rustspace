@@ -480,7 +480,7 @@ def cmd_judged(args):
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description="Parity harness for the SkillRouter.")
+    ap = argparse.ArgumentParser(description="Parity harness for RustSpace.")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     cap = sub.add_parser("capture", help="write a baseline from an endpoint")

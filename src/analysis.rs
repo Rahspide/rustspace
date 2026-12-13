@@ -41,7 +41,7 @@ pub const REPORT_ANALYZED_BY: [&str; 2] = ["task_result", "report_task_result"];
 /// How long a report row may stay unanalyzed before `evolve --drain` offers it
 /// to the analyzer again: a model timeout or a garbled reply leaves the row as
 /// the report wrote it, so a later pass can still finish the job.
-/// `SKILLROUTER_ANALYZE_RETRY_MINUTES` overrides it.
+/// `RUSTSPACE_ANALYZE_RETRY_MINUTES` overrides it.
 pub const RETRY_MINUTES: i64 = 30;
 
 /// Hard bound on the one model call. The transport's own socket timeout is
@@ -309,14 +309,10 @@ pub fn retry_stale(store: &Store, chat: &Arc<dyn Chat>, limit: usize) -> Retried
     done
 }
 
-/// The retry window in minutes: `SKILLROUTER_ANALYZE_RETRY_MINUTES` when it
+/// The retry window in minutes: `RUSTSPACE_ANALYZE_RETRY_MINUTES` when it
 /// parses to a positive integer, [`RETRY_MINUTES`] otherwise.
 pub fn retry_minutes() -> i64 {
-    retry_minutes_of(
-        std::env::var("SKILLROUTER_ANALYZE_RETRY_MINUTES")
-            .ok()
-            .as_deref(),
-    )
+    retry_minutes_of(crate::config::env_var("ANALYZE_RETRY_MINUTES").as_deref())
 }
 
 fn retry_minutes_of(raw: Option<&str>) -> i64 {

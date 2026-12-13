@@ -1,0 +1,11 @@
+[Unit]
+Description=rustspace: push index metrics to netdata every 60 s
+
+[Timer]
+OnBootSec=60
+OnUnitActiveSec=60
+AccuracySec=1s
+Unit=rustspace-metrics.service
+
+[Install]
+WantedBy=timers.target

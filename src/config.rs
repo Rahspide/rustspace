@@ -29,26 +29,49 @@ pub struct Config {
     /// authoring path. Empty when not configured.
     pub llm_url: String,
     pub llm_model: String,
-    /// Bearer for the chat endpoint from `SKILLROUTER_LLM_KEY`.
+    /// Bearer for the chat endpoint from `RUSTSPACE_LLM_KEY` (legacy
+    /// `SKILLROUTER_LLM_KEY` still reads).
     pub llm_key: String,
 }
 
-fn env_path(name: &str) -> Option<PathBuf> {
+/// Names already reported as retired, so the warning is one per name no matter
+/// how often the variable is read.
+static WARNED_LEGACY: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
+
+/// `RUSTSPACE_<name>`, else the pre-rename `SKILLROUTER_<name>`, else `None`.
+/// The old name warns once and never wins over the new one.
+pub fn env_var(name: &'static str) -> Option<String> {
+    // `var_os`: a value that is not valid UTF-8 still counts as set, so auth
+    // and paths fail closed instead of silently falling back to a default.
+    if let Some(value) = std::env::var_os(format!("RUSTSPACE_{name}")) {
+        return Some(value.to_string_lossy().into_owned());
+    }
+    let legacy = format!("SKILLROUTER_{name}");
+    let value = std::env::var_os(&legacy)?.to_string_lossy().into_owned();
+    let mut warned = WARNED_LEGACY
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !warned.contains(&name) {
+        warned.push(name);
+        tracing::warn!("{legacy} is deprecated; use RUSTSPACE_{name}");
+    }
+    Some(value)
+}
+
+fn env_path(name: &'static str) -> Option<PathBuf> {
     non_empty(name).map(PathBuf::from)
 }
 
 /// A set, non-blank variable. Never logged: callers only store the value.
-fn non_empty(name: &str) -> Option<String> {
-    std::env::var(name)
-        .ok()
+fn non_empty(name: &'static str) -> Option<String> {
+    env_var(name)
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty())
 }
 
 impl Config {
     pub fn from_env() -> Self {
-        let skill_dirs = std::env::var("SKILLROUTER_DIRS")
-            .ok()
+        let skill_dirs = env_var("DIRS")
             .map(|raw| {
                 raw.split(',')
                     .map(str::trim)
@@ -72,12 +95,12 @@ impl Config {
             });
 
         let legacy_store = Some(
-            env_path("SKILLROUTER_LEGACY_STORE")
+            env_path("LEGACY_STORE")
                 .unwrap_or_else(|| data_home.join("skillrouter/skillrouter.db")),
         );
         // `evidence.db` sits beside `skillrouter.db` unless overridden, the same
         // rule the dashboard has used since the Python engine ran.
-        let evidence_db = env_path("SKILLROUTER_EVOLUTION_EVIDENCE_DB_PATH")
+        let evidence_db = env_path("EVOLUTION_EVIDENCE_DB_PATH")
             .or_else(|| {
                 legacy_store
                     .as_deref()
@@ -85,7 +108,7 @@ impl Config {
                     .map(|dir| dir.join("evidence.db"))
             })
             .unwrap_or_else(|| data_home.join("skillrouter/evidence.db"));
-        let evolution_root = env_path("SKILLROUTER_EVOLUTION_STORAGE_ROOT")
+        let evolution_root = env_path("EVOLUTION_STORAGE_ROOT")
             .map(|root| root.join(".openspace/evolution"))
             .or_else(|| {
                 legacy_store
@@ -97,28 +120,87 @@ impl Config {
 
         Self {
             skill_dirs,
-            index_db: env_path("SKILLROUTER_DB")
-                .unwrap_or_else(|| data_home.join("skillrouter/index.db")),
+            index_db: env_path("DB").unwrap_or_else(|| data_home.join("skillrouter/index.db")),
             embed_url: std::env::var("EMBEDDING_BASE_URL")
                 .unwrap_or_default()
                 .trim_end_matches('/')
                 .to_string(),
             embed_model: std::env::var("EMBEDDING_MODEL").unwrap_or_default(),
             embed_key: std::env::var("EMBEDDING_API_KEY").unwrap_or_default(),
-            mcp_addr: std::env::var("SKILLROUTER_MCP_ADDR")
-                .unwrap_or_else(|_| "127.0.0.1:8081".into()),
-            dashboard_addr: std::env::var("SKILLROUTER_DASHBOARD_ADDR")
-                .unwrap_or_else(|_| "127.0.0.1:7788".into()),
-            dashboard_dist: env_path("SKILLROUTER_DASHBOARD_DIST"),
+            mcp_addr: env_var("MCP_ADDR").unwrap_or_else(|| "127.0.0.1:8081".into()),
+            dashboard_addr: env_var("DASHBOARD_ADDR").unwrap_or_else(|| "127.0.0.1:7788".into()),
+            dashboard_dist: env_path("DASHBOARD_DIST"),
             legacy_store,
             evidence_db,
             evolution_root,
-            llm_url: std::env::var("SKILLROUTER_LLM_URL")
+            llm_url: env_var("LLM_URL")
                 .unwrap_or_default()
                 .trim_end_matches('/')
                 .to_string(),
-            llm_model: std::env::var("SKILLROUTER_LLM_MODEL").unwrap_or_default(),
-            llm_key: non_empty("SKILLROUTER_LLM_KEY").unwrap_or_default(),
+            llm_model: env_var("LLM_MODEL").unwrap_or_default(),
+            llm_key: non_empty("LLM_KEY").unwrap_or_default(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Distinct names per test: the process environment is shared.
+    #[test]
+    fn env_var_prefers_the_new_name() {
+        // SAFETY: this test owns both variables for the whole test.
+        unsafe {
+            std::env::set_var("SKILLROUTER_UNIT_PRIORITY", "old");
+            std::env::set_var("RUSTSPACE_UNIT_PRIORITY", "new");
+        }
+        assert_eq!(env_var("UNIT_PRIORITY").as_deref(), Some("new"));
+        unsafe {
+            std::env::remove_var("SKILLROUTER_UNIT_PRIORITY");
+            std::env::remove_var("RUSTSPACE_UNIT_PRIORITY");
+        }
+    }
+
+    #[test]
+    fn env_var_reads_the_legacy_name() {
+        // SAFETY: this test owns the variable.
+        unsafe { std::env::set_var("SKILLROUTER_UNIT_LEGACY", "/tmp/legacy") };
+        assert_eq!(env_var("UNIT_LEGACY").as_deref(), Some("/tmp/legacy"));
+        assert!(env_path("UNIT_LEGACY").is_some());
+        unsafe { std::env::remove_var("SKILLROUTER_UNIT_LEGACY") };
+    }
+
+    #[test]
+    fn env_var_unset_is_none_so_the_default_holds() {
+        assert_eq!(env_var("UNIT_ABSENT"), None);
+        assert_eq!(env_path("UNIT_ABSENT"), None);
+        assert_eq!(non_empty("UNIT_ABSENT"), None);
+    }
+
+    #[test]
+    fn blank_value_is_a_default_and_not_a_path() {
+        // SAFETY: this test owns the variable.
+        unsafe { std::env::set_var("RUSTSPACE_UNIT_BLANK", "   ") };
+        assert_eq!(env_var("UNIT_BLANK").as_deref(), Some("   "));
+        assert_eq!(env_path("UNIT_BLANK"), None);
+        assert_eq!(non_empty("UNIT_BLANK"), None);
+        unsafe { std::env::remove_var("RUSTSPACE_UNIT_BLANK") };
+    }
+
+    #[test]
+    fn legacy_warning_is_one_per_name() {
+        // SAFETY: this test owns the variable.
+        unsafe { std::env::set_var("SKILLROUTER_UNIT_WARN", "1") };
+        for _ in 0..5 {
+            assert_eq!(env_var("UNIT_WARN").as_deref(), Some("1"));
+        }
+        let warned = WARNED_LEGACY.lock().unwrap();
+        assert_eq!(
+            warned.iter().filter(|name| **name == "UNIT_WARN").count(),
+            1
+        );
+        drop(warned);
+        unsafe { std::env::remove_var("SKILLROUTER_UNIT_WARN") };
     }
 }

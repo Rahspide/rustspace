@@ -286,7 +286,7 @@ fn record(tx: &Connection, t: &Triage<'_>) -> Result<(), String> {
              risks_json, source_analysis_id, noop_reason, analyzed_by,
              proposal_contract_json, created_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, NULL,
-                 'skillrouter_evolution', ?12, ?13)",
+                 'rustspace_evolution', ?12, ?13)",
         params![
             t.decision_id,
             t.job_id,

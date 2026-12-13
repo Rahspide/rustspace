@@ -15,14 +15,14 @@
 //! * `GET /search` is a standalone page (no SPA, no build step) and
 //!   `GET /api/v1/search` answers from this service's own index, not the
 //!   legacy store. Optional HTTP Basic auth via
-//!   `SKILLROUTER_DASHBOARD_AUTH=user:password`; unset means open, and
+//!   `RUSTSPACE_DASHBOARD_AUTH=user:password`; unset means open, and
 //!   `/api/v1/health` stays open either way.
 //! * Evidence previews and ref metadata go through the ported
 //!   `evidence/redaction.py`: text is scrubbed, secret-named keys are masked,
 //!   and readable files whose content looks secret are refused with 403.
-//! * No defaults for `SKILLROUTER_WORKFLOW_ROOTS`: unset means no workflows.
+//! * No defaults for `RUSTSPACE_WORKFLOW_ROOTS`: unset means no workflows.
 
-use crate::config::Config;
+use crate::config::{Config, env_var};
 use crate::search;
 use axum::{
     Json, Router,
@@ -133,7 +133,7 @@ struct AppState {
     dist: Option<PathBuf>,
     roots: Vec<PathBuf>,
     project_root: PathBuf,
-    /// This service's own index (`SKILLROUTER_DB`), read by `/api/v1/search`.
+    /// This service's own index (`RUSTSPACE_DB`), read by `/api/v1/search`.
     index_db: PathBuf,
     cfg: Config,
     /// `None` = open dashboard; `Some` = HTTP Basic on every route but health.
@@ -174,7 +174,7 @@ struct DashboardAuth {
 
 impl DashboardAuth {
     fn from_env() -> Option<Self> {
-        let raw = std::env::var("SKILLROUTER_DASHBOARD_AUTH").ok()?;
+        let raw = env_var("DASHBOARD_AUTH")?;
         let raw = raw.trim();
         if raw.is_empty() {
             return None;
@@ -185,7 +185,7 @@ impl DashboardAuth {
             }
             _ => {
                 tracing::error!(
-                    "SKILLROUTER_DASHBOARD_AUTH is set but not `user:password`; \
+                    "RUSTSPACE_DASHBOARD_AUTH is set but not `user:password`; \
                      every request will be refused"
                 );
                 return Some(Self { token_sha: None });
@@ -234,7 +234,7 @@ fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
 fn unauthorized() -> Response {
     (
         StatusCode::UNAUTHORIZED,
-        [(header::WWW_AUTHENTICATE, "Basic realm=\"skillrouter\"")],
+        [(header::WWW_AUTHENTICATE, "Basic realm=\"rustspace\"")],
         Json(json!({"error": "authentication required"})),
     )
         .into_response()
@@ -277,7 +277,7 @@ fn basic_token(request: &Request) -> Option<String> {
 }
 
 fn evidence_path_for(legacy: Option<&FsPath>) -> PathBuf {
-    if let Ok(explicit) = std::env::var("SKILLROUTER_EVOLUTION_EVIDENCE_DB_PATH")
+    if let Some(explicit) = env_var("EVOLUTION_EVIDENCE_DB_PATH")
         && !explicit.trim().is_empty()
     {
         return PathBuf::from(explicit);
@@ -303,8 +303,7 @@ fn project_root_for(legacy: Option<&FsPath>) -> PathBuf {
 }
 
 fn workflow_roots() -> Vec<PathBuf> {
-    std::env::var("SKILLROUTER_WORKFLOW_ROOTS")
-        .ok()
+    env_var("WORKFLOW_ROOTS")
         .filter(|raw| !raw.trim().is_empty())
         .map(|raw| {
             raw.split(',')
@@ -751,8 +750,8 @@ async fn api_not_found() -> ApiError {
 
 async fn root_message() -> Json<Value> {
     Json(json!({
-        "message": "skillrouter dashboard API is running.",
-        "frontend": "No dashboard dist configured (SKILLROUTER_DASHBOARD_DIST).",
+        "message": "RustSpace dashboard API is running.",
+        "frontend": "No dashboard dist configured (RUSTSPACE_DASHBOARD_DIST).",
     }))
 }
 
@@ -3159,7 +3158,7 @@ fn allowed_read_roots(state: &AppState) -> Vec<PathBuf> {
     if let Some(legacy) = state.legacy.as_deref().and_then(|path| path.parent()) {
         push(legacy.to_path_buf());
     }
-    if let Ok(raw) = std::env::var("SKILLROUTER_EVOLUTION_ALLOWED_READ_ROOTS") {
+    if let Some(raw) = env_var("EVOLUTION_ALLOWED_READ_ROOTS") {
         for item in raw.split(':').filter(|item| !item.is_empty()) {
             push(PathBuf::from(item));
         }

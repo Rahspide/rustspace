@@ -6,12 +6,12 @@
 //! production.
 
 use rusqlite::{Connection, params};
+use rustspace::analysis::ANALYZER;
+use rustspace::evolution;
+use rustspace::schema;
+use rustspace::store::Store;
+use rustspace::trajectory::{self, Event, EventKind};
 use serde_json::json;
-use skillrouter::analysis::ANALYZER;
-use skillrouter::evolution;
-use skillrouter::schema;
-use skillrouter::store::Store;
-use skillrouter::trajectory::{self, Event, EventKind};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 

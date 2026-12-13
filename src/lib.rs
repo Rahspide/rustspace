@@ -1,4 +1,4 @@
-//! `skillrouter` as a library: the modules behind the `skillrouter` binary.
+//! `rustspace` as a library: the modules behind the `rustspace` binary.
 //!
 //! The binary is a thin CLI over this crate. Integration tests reach the engine
 //! modules (`store`, `trajectory`, later `analysis`/`evolution`) here instead of

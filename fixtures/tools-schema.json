@@ -47,7 +47,7 @@
             "title": "Name"
           },
           "agent_name": {
-            "default": "skillrouter-local-agent",
+            "default": "rustspace-local-agent",
             "title": "Agent Name",
             "type": "string"
           },

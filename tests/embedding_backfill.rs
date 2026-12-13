@@ -1,4 +1,4 @@
-use skillrouter::{config::Config, index};
+use rustspace::{config::Config, index};
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::Path;

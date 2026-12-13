@@ -1,4 +1,4 @@
-//! Metrics for the skillrouter index: `skillrouter metrics` prints one
+//! Metrics for the rustspace index: `rustspace metrics` prints one
 //! Prometheus text block to stdout.
 //!
 //! `--statsd HOST:PORT` also pushes the same numbers over UDP to Netdata's
@@ -7,8 +7,8 @@
 //! endpoint without a netdata config change or restart.
 //!
 //! `--out PATH` appends the block to a file with a timestamp header, rotating
-//! it by size (`SKILLROUTER_METRICS_LOG_MAX_BYTES`, `SKILLROUTER_METRICS_LOG_KEEP`).
-//! The file is skillrouter's own history: no collector, no container log.
+//! it by size (`RUSTSPACE_METRICS_LOG_MAX_BYTES`, `RUSTSPACE_METRICS_LOG_KEEP`).
+//! The file is rustspace's own history: no collector, no container log.
 
 use anyhow::{Context, Result};
 use std::fs;
@@ -16,7 +16,7 @@ use std::io::Write;
 use std::net::UdpSocket;
 use std::path::{Path, PathBuf};
 
-use crate::config::Config;
+use crate::config::{Config, env_var};
 
 /// Timings the p50/p95 gauges look at.
 pub const WINDOW: usize = 50;
@@ -100,7 +100,7 @@ impl Snapshot {
         if let Some(bytes) = rss_bytes("self") {
             rss.push(("self".to_string(), bytes));
         }
-        if let Ok(value) = std::env::var("SKILLROUTER_PIDFILE")
+        if let Some(value) = env_var("PIDFILE")
             && let Some(pid) = pidfile_pid(&value)
             && let Some(bytes) = rss_bytes(&pid.to_string())
         {
@@ -123,21 +123,21 @@ impl Snapshot {
         let mut out = String::with_capacity(1024);
         gauge_line(
             &mut out,
-            "skillrouter_index_docs",
+            "rustspace_index_docs",
             "Active skill documents in the index.",
             "",
             &self.docs.to_string(),
         );
         gauge_line(
             &mut out,
-            "skillrouter_index_embeddings",
+            "rustspace_index_embeddings",
             "Embedding rows in the index.",
             "",
             &self.embeddings.to_string(),
         );
         gauge_line(
             &mut out,
-            "skillrouter_db_bytes",
+            "rustspace_db_bytes",
             "Size of the index db file (WAL excluded).",
             "",
             &self.db_bytes.to_string(),
@@ -147,31 +147,31 @@ impl Snapshot {
         }
         gauge_line(
             &mut out,
-            "skillrouter_search_seconds_p50",
+            "rustspace_search_seconds_p50",
             "Median of the last 50 recorded search durations.",
             "",
             &format!("{:.6}", self.p50),
         );
         gauge_line(
             &mut out,
-            "skillrouter_search_seconds_p95",
+            "rustspace_search_seconds_p95",
             "p95 of the last 50 recorded search durations.",
             "",
             &format!("{:.6}", self.p95),
         );
         push_meta(
             &mut out,
-            "skillrouter_process_rss_bytes",
-            "Resident set size of a skillrouter process.",
+            "rustspace_process_rss_bytes",
+            "Resident set size of a rustspace process.",
         );
         for (pid, bytes) in &self.rss {
             out.push_str(&format!(
-                "skillrouter_process_rss_bytes{{pid=\"{pid}\"}} {bytes}\n"
+                "rustspace_process_rss_bytes{{pid=\"{pid}\"}} {bytes}\n"
             ));
         }
         gauge_line(
             &mut out,
-            "skillrouter_up",
+            "rustspace_up",
             "1 when the index db is readable.",
             "",
             &u8::from(self.up).to_string(),
@@ -182,18 +182,18 @@ impl Snapshot {
     fn push_statsd(&self, addr: &str) -> Result<()> {
         let num = |v: f64| format!("{v:.6}");
         let mut lines = vec![
-            format!("skillrouter.index_docs:{}|g", self.docs),
-            format!("skillrouter.index_embeddings:{}|g", self.embeddings),
-            format!("skillrouter.db_bytes:{}|g", self.db_bytes),
-            format!("skillrouter.p50_seconds:{}|g", num(self.p50)),
-            format!("skillrouter.p95_seconds:{}|g", num(self.p95)),
-            format!("skillrouter.up:{}|g", u8::from(self.up)),
+            format!("rustspace.index_docs:{}|g", self.docs),
+            format!("rustspace.index_embeddings:{}|g", self.embeddings),
+            format!("rustspace.db_bytes:{}|g", self.db_bytes),
+            format!("rustspace.p50_seconds:{}|g", num(self.p50)),
+            format!("rustspace.p95_seconds:{}|g", num(self.p95)),
+            format!("rustspace.up:{}|g", u8::from(self.up)),
         ];
         if let Some((_, bytes)) = self.rss.iter().find(|(pid, _)| pid == "self") {
-            lines.push(format!("skillrouter.rss_bytes:{bytes}|g"));
+            lines.push(format!("rustspace.rss_bytes:{bytes}|g"));
         }
         if let Some((_, bytes)) = self.rss.iter().find(|(pid, _)| pid != "self") {
-            lines.push(format!("skillrouter.rss_server_bytes:{bytes}|g"));
+            lines.push(format!("rustspace.rss_server_bytes:{bytes}|g"));
         }
         let payload = lines.join("\n") + "\n";
         UdpSocket::bind("0.0.0.0:0")
@@ -263,20 +263,21 @@ const DEFAULT_LOG_KEEP: usize = 10;
 
 fn log_limits() -> LogLimits {
     LogLimits {
-        max_bytes: env_number("SKILLROUTER_METRICS_LOG_MAX_BYTES", DEFAULT_LOG_MAX_BYTES),
-        keep: env_number("SKILLROUTER_METRICS_LOG_KEEP", DEFAULT_LOG_KEEP),
+        max_bytes: env_number("METRICS_LOG_MAX_BYTES", DEFAULT_LOG_MAX_BYTES),
+        keep: env_number("METRICS_LOG_KEEP", DEFAULT_LOG_KEEP),
     }
 }
 
 /// Garbage in a rotation variable falls back to the default with a warning: a
 /// typo must not stop the timer that collects the numbers.
-fn env_number<T>(name: &str, default: T) -> T
+fn env_number<T>(name: &'static str, default: T) -> T
 where
     T: std::str::FromStr + std::fmt::Display + Copy,
 {
-    match std::env::var(name) {
-        Ok(raw) => parse_number(name, Some(&raw), default),
-        Err(_) => default,
+    let label = format!("RUSTSPACE_{name}");
+    match env_var(name) {
+        Some(raw) => parse_number(&label, Some(&raw), default),
+        None => default,
     }
 }
 
@@ -300,7 +301,7 @@ where
 /// pass the limit, then a single `write_all` on an append handle. One write on
 /// `O_APPEND` is what keeps two parallel timers from interleaving their blocks.
 fn append_snapshot(path: &Path, block: &str, limits: &LogLimits) -> Result<()> {
-    let entry = format!("# skillrouter metrics {}\n{block}", utc_now());
+    let entry = format!("# rustspace metrics {}\n{block}", utc_now());
     if let Some(parent) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
         fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
     }
@@ -376,7 +377,7 @@ mod tests {
 
     #[test]
     fn pidfile_accepts_path_and_number() {
-        let dir = std::env::temp_dir().join(format!("skillrouter-metrics-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("rustspace-metrics-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("serve.pid");
         fs::write(&path, "4242\n").unwrap();
@@ -388,7 +389,7 @@ mod tests {
 
     fn temp_dir(tag: &str) -> PathBuf {
         let dir =
-            std::env::temp_dir().join(format!("skillrouter-metrics-{}-{tag}", std::process::id()));
+            std::env::temp_dir().join(format!("rustspace-metrics-{}-{tag}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
@@ -428,7 +429,7 @@ mod tests {
         let text = fs::read_to_string(&path).unwrap();
         let headers: Vec<&str> = text
             .lines()
-            .filter(|line| line.starts_with("# skillrouter metrics "))
+            .filter(|line| line.starts_with("# rustspace metrics "))
             .collect();
         assert_eq!(headers.len(), 2);
         let stamp = headers[0].split(' ').nth(3).unwrap();
@@ -453,7 +454,7 @@ mod tests {
         assert!(slot(&path, 1).exists());
         assert!(fs::metadata(&path).unwrap().len() < limits.max_bytes);
         let old = fs::read_to_string(slot(&path, 1)).unwrap();
-        assert!(old.starts_with("# skillrouter metrics "));
+        assert!(old.starts_with("# rustspace metrics "));
         let _ = fs::remove_dir_all(dir);
     }
 

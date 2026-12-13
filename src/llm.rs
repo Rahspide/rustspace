@@ -44,7 +44,7 @@ impl HttpChat {
 impl Chat for HttpChat {
     fn complete(&self, system: &str, user: &str) -> Result<String, EngineError> {
         if self.url.is_empty() {
-            return Err(EngineError::Model("SKILLROUTER_LLM_URL is not set".into()));
+            return Err(EngineError::Model("RUSTSPACE_LLM_URL is not set".into()));
         }
         let payload = serde_json::json!({
             "model": self.model,

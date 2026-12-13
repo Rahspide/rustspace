@@ -3,12 +3,12 @@
 //! scripted `Chat` stands in for the model: these tests never call one.
 
 use rusqlite::Connection;
+use rustspace::analysis::ANALYZER;
+use rustspace::config::Config;
+use rustspace::evolution_authoring::{self, Target, deterministic};
+use rustspace::llm::Chat;
+use rustspace::store::{EngineError, Store, sha256_hex};
 use serde_json::{Value, json};
-use skillrouter::analysis::ANALYZER;
-use skillrouter::config::Config;
-use skillrouter::evolution_authoring::{self, Target, deterministic};
-use skillrouter::llm::Chat;
-use skillrouter::store::{EngineError, Store, sha256_hex};
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -463,7 +463,7 @@ fn a_container_era_legacy_path_does_not_block_authoring() {
         .unwrap();
     // The sweep's index has the file that is actually on disk, under the bare
     // directory id; the legacy store's id carries the lineage suffix.
-    let index = skillrouter::index::open(&fixture.cfg.index_db).unwrap();
+    let index = rustspace::index::open(&fixture.cfg.index_db).unwrap();
     index
         .execute(
             "INSERT INTO docs (skill_id, name, description, path, content_hash, body)
@@ -1080,7 +1080,7 @@ fn a_derived_candidate_is_admitted_then_stages_a_variant() {
         &["analysis:task_1", "skill_file:alpha__imp_1:abc"],
     );
     let report =
-        skillrouter::evolution_triage::admit(&fixture.engine, &fixture.evidence, "all", false)
+        rustspace::evolution_triage::admit(&fixture.engine, &fixture.evidence, "all", false)
             .expect("admit runs");
     assert_eq!(
         (report.selected, report.admitted, report.refused),
@@ -1123,7 +1123,7 @@ fn a_derived_candidate_without_divergence_evidence_stays_parked() {
         &["analysis:task_1", "skill_file:alpha__imp_1:abc"],
     );
     let report =
-        skillrouter::evolution_triage::admit(&fixture.engine, &fixture.evidence, "all", false)
+        rustspace::evolution_triage::admit(&fixture.engine, &fixture.evidence, "all", false)
             .expect("admit runs");
     assert_eq!((report.admitted, report.refused), (0, 1));
     assert_eq!(latest_admission(&fixture, "outcome"), "candidate");
@@ -1160,7 +1160,7 @@ fn a_captured_candidate_needs_an_attestation_and_records_it_as_manual() {
 
     // No source refs and no attestation: parked, with a reason row.
     let refused =
-        skillrouter::evolution_triage::admit(&fixture.engine, &fixture.evidence, "all", false)
+        rustspace::evolution_triage::admit(&fixture.engine, &fixture.evidence, "all", false)
             .expect("admit runs");
     assert_eq!((refused.admitted, refused.refused), (0, 1));
     assert_eq!(
@@ -1177,7 +1177,7 @@ fn a_captured_candidate_needs_an_attestation_and_records_it_as_manual() {
 
     // The operator attests the source: admitted, recorded as manual.
     let admitted =
-        skillrouter::evolution_triage::admit(&fixture.engine, &fixture.evidence, "all", true)
+        rustspace::evolution_triage::admit(&fixture.engine, &fixture.evidence, "all", true)
             .expect("admit runs");
     assert_eq!((admitted.admitted, admitted.refused), (1, 0));
     assert_eq!(
@@ -1248,7 +1248,7 @@ fn a_captured_proposal_without_source_refs_parks_for_manual_admission() {
         )
         .unwrap();
 
-    let intake = skillrouter::evolution::drain_task(&fixture.engine, &fixture.evidence, "task_1");
+    let intake = rustspace::evolution::drain_task(&fixture.engine, &fixture.evidence, "task_1");
     assert_eq!(
         (intake.candidates, intake.rejected),
         (1, 0),
@@ -1265,7 +1265,7 @@ fn a_captured_proposal_without_source_refs_parks_for_manual_admission() {
 
     // No attestation yet: the candidate stays parked and nothing is authored.
     let refused =
-        skillrouter::evolution_triage::admit(&fixture.engine, &fixture.evidence, "all", false)
+        rustspace::evolution_triage::admit(&fixture.engine, &fixture.evidence, "all", false)
             .expect("admit runs");
     assert_eq!((refused.admitted, refused.refused), (0, 1));
     assert_eq!(
@@ -1275,7 +1275,7 @@ fn a_captured_proposal_without_source_refs_parks_for_manual_admission() {
 
     // The operator attests the source: admitted as manual, awaiting authoring.
     let admitted =
-        skillrouter::evolution_triage::admit(&fixture.engine, &fixture.evidence, "all", true)
+        rustspace::evolution_triage::admit(&fixture.engine, &fixture.evidence, "all", true)
             .expect("admit runs");
     assert_eq!((admitted.admitted, admitted.refused), (1, 0));
     assert_eq!(
@@ -1314,7 +1314,7 @@ fn an_unknown_derived_parent_is_refused_at_admission() {
         &["analysis:task_1", "skill_file:ghost__imp_9:abc"],
     );
     let report =
-        skillrouter::evolution_triage::admit(&fixture.engine, &fixture.evidence, "all", false)
+        rustspace::evolution_triage::admit(&fixture.engine, &fixture.evidence, "all", false)
             .expect("admit runs");
     assert_eq!(report.refused, 1);
     assert!(

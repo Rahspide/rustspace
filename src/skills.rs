@@ -185,7 +185,7 @@ pub fn execute_task(cfg: &Config, db_path: &Path, args: &JsonObject) -> String {
             query: Some(&query),
             metadata: serde_json::json!({
                 "mode": "delegated",
-                "recorded_by": "skillrouter-rs",
+                "recorded_by": "rustspace-rs",
                 "status": "success",
                 "elapsed_ms": started.elapsed().as_millis() as u64,
             }),
@@ -318,7 +318,7 @@ pub async fn fix_skill(cfg: &Config, db_path: &Path, args: &JsonObject) -> Strin
         return error_json("direction is required");
     }
     if cfg.llm_url.trim().is_empty() {
-        return status_error("SKILLROUTER_LLM_URL is not set");
+        return status_error("RUSTSPACE_LLM_URL is not set");
     }
 
     let target = match resolve_target(cfg, db_path, args) {
@@ -547,7 +547,7 @@ pub(crate) fn inside_roots(cfg: &Config, dir: &Path) -> Result<PathBuf, String> 
         }
     }
     Err(format!(
-        "refused: {} is outside the skills root (SKILLROUTER_DIRS)",
+        "refused: {} is outside the skills root (RUSTSPACE_DIRS)",
         real.display()
     ))
 }
@@ -980,7 +980,7 @@ mod tests {
                 kind: EventKind::Invoked,
                 source: trajectory::SOURCE_EXECUTE,
                 query: Some("do a thing"),
-                metadata: serde_json::json!({"mode": "delegated", "recorded_by": "skillrouter-rs"}),
+                metadata: serde_json::json!({"mode": "delegated", "recorded_by": "rustspace-rs"}),
                 content: None,
             },
         );

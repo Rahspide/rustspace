@@ -14,10 +14,11 @@
 //! `trigger_checkpoints` row `analysis_intake:<session>:<task>` marks the task
 //! consumed so a second drain adds no candidate rows.
 //!
-//! `session` has no column in this crate's stores; it is `SKILLROUTER_SESSION_ID`
+//! `session` has no column in this crate's stores; it is `RUSTSPACE_SESSION_ID`
 //! when the caller exported it, else the literal `local`.
 
 use crate::analysis::ANALYZER;
+use crate::config::env_var;
 use crate::store::{Store, sha256_hex, stamp_iso};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::HashSet;
@@ -80,8 +81,7 @@ pub fn job_key(session: &str, task_id: &str) -> String {
 }
 
 fn session_scope() -> String {
-    std::env::var("SKILLROUTER_SESSION_ID")
-        .ok()
+    env_var("SESSION_ID")
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty())
         .unwrap_or_else(|| "local".into())
@@ -624,7 +624,7 @@ fn analysis_refs(analysis: &Analysis) -> Vec<Ref> {
             ref_id: format!("analysis:{}", analysis.task_id),
             ref_type: "execution_analysis",
             uri: None,
-            producer: "skillrouter_analysis",
+            producer: "rustspace_analysis",
             reliability: "persisted",
             role: "primary",
             content_hash: None,
@@ -640,7 +640,7 @@ fn analysis_refs(analysis: &Analysis) -> Vec<Ref> {
             ref_id: format!("runtime_snapshot:task:{}", analysis.task_id),
             ref_type: "runtime_snapshot",
             uri: None,
-            producer: "skillrouter_trajectory",
+            producer: "rustspace_trajectory",
             reliability: "runtime",
             role: "supporting",
             content_hash: None,

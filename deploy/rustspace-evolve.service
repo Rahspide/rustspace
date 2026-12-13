@@ -1,10 +1,10 @@
 [Unit]
-Description=SkillRouter index --quiet
+Description=RustSpace evolve --drain
 After=network-online.target
 
 [Service]
 Type=oneshot
-ExecStart=%h/.local/bin/skillrouter index --quiet
+ExecStart=%h/.local/bin/rustspace evolve --drain
 
 [Install]
 WantedBy=default.target

@@ -44,7 +44,7 @@
 //! * **No content snapshot/diff blob.** `lineage_content_snapshot` stayed empty
 //!   on purpose: 251 MB of those blobs is what this crate replaced.
 
-use crate::config::Config;
+use crate::config::{Config, env_var};
 use crate::evolution::{ActionType, strings};
 use crate::llm::{self, Chat};
 use crate::skills::{Kind, inside_roots, split_frontmatter, whole_fence, write_atomic};
@@ -92,15 +92,15 @@ pub struct Applied {
 /// The FIX prompt is optional-review; the semantic reviewer and behavior eval
 /// are opt-in flags and both default off.
 fn semantic_enabled() -> bool {
-    flag("SKILLROUTER_EVOLUTION_SEMANTIC")
+    flag("EVOLUTION_SEMANTIC")
 }
 
 fn behavior_eval_enabled() -> bool {
-    flag("SKILLROUTER_EVOLUTION_BEHAVIOR_EVAL")
+    flag("EVOLUTION_BEHAVIOR_EVAL")
 }
 
-fn flag(name: &str) -> bool {
-    std::env::var(name)
+fn flag(name: &'static str) -> bool {
+    env_var(name)
         .map(|v| matches!(v.trim(), "1" | "true" | "yes"))
         .unwrap_or(false)
 }
@@ -1204,7 +1204,7 @@ fn root_of(cfg: &Config, parent_file: Option<&Path>) -> Result<PathBuf, String> 
     roots
         .into_iter()
         .next()
-        .ok_or_else(|| "no existing skill root (SKILLROUTER_DIRS)".to_string())
+        .ok_or_else(|| "no existing skill root (RUSTSPACE_DIRS)".to_string())
 }
 
 /// The root recorded in `meta.json` must still be one of the configured roots.
@@ -1274,7 +1274,7 @@ fn secret(text: &str) -> bool {
 }
 
 /// Optional semantic pass: warnings only, one call, off unless
-/// `SKILLROUTER_EVOLUTION_SEMANTIC=1`. A model error is a warning, never a
+/// `RUSTSPACE_EVOLUTION_SEMANTIC=1`. A model error is a warning, never a
 /// failure: the deterministic group is the gate.
 fn semantic_review(
     chat: &dyn Chat,
@@ -1728,7 +1728,7 @@ fn record_validation(
                 (validation_id, authoring_id, decision_id, packet_id, outcome,
                  deterministic_failures_json, semantic_warnings_json, changed_files_json,
                  provenance_refs_json, checked_at, checked_by)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, '[]', ?9, 'skillrouter_evolution')",
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, '[]', ?9, 'rustspace_evolution')",
             params![
                 validation_id,
                 authoring_id,
@@ -1768,7 +1768,7 @@ fn record_behavior_skip(
             "INSERT OR REPLACE INTO behavior_eval_results
                 (eval_id, authoring_id, validation_id, decision_id, packet_id,
                  action_type, outcome, failures_json, warnings_json, checked_at, checked_by)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, '[]', ?8, ?9, 'skillrouter_evolution')",
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, '[]', ?8, ?9, 'rustspace_evolution')",
             params![
                 format!(
                     "beval_{}",
@@ -2190,7 +2190,7 @@ fn first_task_id(meta: &Value) -> String {
 fn created_by(meta: &Value) -> String {
     meta.get("model")
         .and_then(Value::as_str)
-        .unwrap_or("skillrouter_evolution")
+        .unwrap_or("rustspace_evolution")
         .to_string()
 }
 
@@ -2358,7 +2358,7 @@ fn bump_lineage(
     let created_by = meta
         .get("model")
         .and_then(Value::as_str)
-        .unwrap_or("skillrouter_evolution")
+        .unwrap_or("rustspace_evolution")
         .to_string();
     tx.execute(
         "UPDATE skill_records

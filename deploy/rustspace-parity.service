@@ -1,5 +1,5 @@
 [Unit]
-Description=SkillRouter parity check
+Description=RustSpace parity check
 After=network-online.target
 
 [Service]

@@ -1,10 +1,10 @@
 [Unit]
-Description=SkillRouter serve
+Description=RustSpace serve
 After=network-online.target
 
 [Service]
 Type=simple
-ExecStart=%h/.local/bin/skillrouter serve
+ExecStart=%h/.local/bin/rustspace serve
 
 [Install]
 WantedBy=default.target

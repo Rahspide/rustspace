@@ -1,4 +1,4 @@
-//! `skillrouter` — a small, self-contained replacement for OpenSpace's search
+//! `rustspace` — a small, self-contained replacement for OpenSpace's search
 //! path, dashboard API and MCP surface.
 //!
 //! Subcommands:
@@ -24,9 +24,9 @@
 //!                              explicit command; refuses a stale base sha256
 
 use anyhow::{Context, Result, bail};
-use skillrouter::config::Config;
-use skillrouter::store::Store;
-use skillrouter::{
+use rustspace::config::Config;
+use rustspace::store::Store;
+use rustspace::{
     dashboard, evolution, evolution_triage, index, mcp, metrics, model, schema, search,
 };
 use std::path::PathBuf;
@@ -111,7 +111,7 @@ fn main() -> Result<()> {
                 }
             }
             if query.trim().is_empty() {
-                bail!("usage: skillrouter search <query> [--limit N] [--json]");
+                bail!("usage: rustspace search <query> [--limit N] [--json]");
             }
             let conn = index::open(&cfg.index_db)?;
             let hits = search::search(&cfg, &conn, &query, limit)?;
@@ -247,15 +247,15 @@ fn main() -> Result<()> {
                     Ok(())
                 }
                 (true, None, None) => {
-                    let chat: std::sync::Arc<dyn skillrouter::llm::Chat> =
-                        std::sync::Arc::new(skillrouter::llm::HttpChat::new(&cfg));
+                    let chat: std::sync::Arc<dyn rustspace::llm::Chat> =
+                        std::sync::Arc::new(rustspace::llm::HttpChat::new(&cfg));
                     // Self-healing first: a report row whose analysis timed out
                     // or came back garbled is offered to the analyzer again, so
                     // one bad model turn stops being a life sentence.
-                    let retried = skillrouter::analysis::retry_stale(&engine, &chat, limit);
+                    let retried = rustspace::analysis::retry_stale(&engine, &chat, limit);
                     println!(
                         "evolve retry: window={}m analyzed={} failed={}",
-                        skillrouter::analysis::retry_minutes(),
+                        rustspace::analysis::retry_minutes(),
                         retried.analyzed,
                         retried.failed
                     );
@@ -282,7 +282,7 @@ fn main() -> Result<()> {
                         intake.rejected,
                         intake.skipped
                     );
-                    let report = skillrouter::evolution_authoring::drain(
+                    let report = rustspace::evolution_authoring::drain(
                         &cfg,
                         chat.as_ref(),
                         &engine,
@@ -301,7 +301,7 @@ fn main() -> Result<()> {
                 }
                 (false, Some(what), None) => {
                     let ids = if what == "all" {
-                        skillrouter::evolution_authoring::staged_actions(&evidence)
+                        rustspace::evolution_authoring::staged_actions(&evidence)
                             .map_err(|e| anyhow::anyhow!("evolve: {e}"))?
                     } else {
                         vec![what]
@@ -312,8 +312,7 @@ fn main() -> Result<()> {
                     }
                     let mut refused = 0usize;
                     for id in ids {
-                        match skillrouter::evolution_authoring::apply(&cfg, &engine, &evidence, &id)
-                        {
+                        match rustspace::evolution_authoring::apply(&cfg, &engine, &evidence, &id) {
                             Ok(done) => println!(
                                 "evolve --apply {}: skill={} generation={} sha256={} backup={} path={}",
                                 done.action_id,
@@ -356,7 +355,7 @@ fn engine_stores(cfg: &Config) -> Result<(Store, Store)> {
     let store = cfg
         .legacy_store
         .clone()
-        .context("no openspace store (SKILLROUTER_LEGACY_STORE)")?;
+        .context("no openspace store (RUSTSPACE_LEGACY_STORE)")?;
     schema::init_store(&store)
         .with_context(|| format!("create store schema in {}", store.display()))?;
     schema::init_evidence(&cfg.evidence_db)

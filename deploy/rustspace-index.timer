@@ -1,5 +1,5 @@
 [Unit]
-Description=skillrouter: refresh the skill index every 5 minutes
+Description=rustspace: refresh the skill index every 5 minutes
 
 [Timer]
 OnBootSec=2min

@@ -1,4 +1,5 @@
 //! Best-effort, bounded dashboard recordings of delegated task runs.
+use crate::config::env_var;
 use crate::{config::Config, dashboard, store};
 use serde_json::{Value, json};
 use std::{
@@ -8,7 +9,7 @@ use std::{
 };
 
 fn root(cfg: &Config) -> PathBuf {
-    std::env::var_os("SKILLROUTER_RECORDINGS_DIR")
+    env_var("RECORDINGS_DIR")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| {

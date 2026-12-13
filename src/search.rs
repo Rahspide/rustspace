@@ -17,7 +17,7 @@
 //! decide the tail on its own.
 //!
 
-use crate::config::Config;
+use crate::config::{Config, env_var};
 use crate::index;
 use crate::model::SearchHit;
 use anyhow::Result;
@@ -30,6 +30,8 @@ use std::sync::OnceLock;
 const W_COS: f64 = 0.85;
 const DEFAULT_W_LEX: f64 = 0.1;
 
+/// The old `SKILLROUTER_W_LEX` is read as a fallback too, so the weight keeps
+/// working across the rename.
 fn lexical_weight(value: Result<String, std::env::VarError>) -> f64 {
     let weight = match value {
         Ok(value) => value.parse::<f64>().ok(),
@@ -39,7 +41,7 @@ fn lexical_weight(value: Result<String, std::env::VarError>) -> f64 {
     match weight {
         Some(weight) if weight.is_finite() && (0.0..=1.0).contains(&weight) => weight,
         _ => {
-            tracing::warn!("invalid SKILLROUTER_W_LEX; using default 0.1");
+            tracing::warn!("invalid RUSTSPACE_W_LEX; using default 0.1");
             DEFAULT_W_LEX
         }
     }
@@ -47,7 +49,7 @@ fn lexical_weight(value: Result<String, std::env::VarError>) -> f64 {
 
 fn configured_lexical_weight() -> f64 {
     static WEIGHT: OnceLock<f64> = OnceLock::new();
-    *WEIGHT.get_or_init(|| lexical_weight(std::env::var("SKILLROUTER_W_LEX")))
+    *WEIGHT.get_or_init(|| lexical_weight(env_var("W_LEX").ok_or(std::env::VarError::NotPresent)))
 }
 /// How much of the lexical term the body table can add. Only a fraction: the
 /// body is noisy (examples, boilerplate) and must not outvote the head.
@@ -321,15 +323,15 @@ mod tests {
 
     #[test]
     fn configured_weight_is_cached() {
-        if std::env::var_os("SKILLROUTER_WEIGHT_TEST_CHILD").is_some() {
+        if std::env::var_os("RUSTSPACE_WEIGHT_TEST_CHILD").is_some() {
             assert_eq!(configured_lexical_weight(), 0.37);
             assert_eq!(configured_lexical_weight(), 0.37);
             return;
         }
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "search::tests::configured_weight_is_cached"])
-            .env("SKILLROUTER_WEIGHT_TEST_CHILD", "1")
-            .env("SKILLROUTER_W_LEX", "0.37")
+            .env("RUSTSPACE_WEIGHT_TEST_CHILD", "1")
+            .env("RUSTSPACE_W_LEX", "0.37")
             .output()
             .unwrap();
         assert!(output.status.success());

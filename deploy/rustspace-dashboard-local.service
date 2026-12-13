@@ -1,0 +1,11 @@
+[Unit]
+Description=RustSpace serve-dashboard
+After=network-online.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/rustspace serve-dashboard
+Environment=RUSTSPACE_DASHBOARD_ADDR=127.0.0.1:7789
+
+[Install]
+WantedBy=default.target
