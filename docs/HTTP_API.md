@@ -27,11 +27,11 @@ No query parameters or request body. Returns `200` with:
 
 Returns `503` when the legacy store is missing, unconfigured, or cannot be opened; `500` on worker failure.
 
-### `GET /search`
+### `GET /search` — HTML page
 
 Standalone HTML search page, not an API JSON route. No parameters or body. Returns `200` with `text/html; charset=utf-8`.
 
-### `GET /search` (API path: `/api/v1/search`)
+### `GET /api/v1/search`
 
 Query parameters:
 
