@@ -95,8 +95,7 @@ impl Config {
             });
 
         let legacy_store = Some(
-            env_path("LEGACY_STORE")
-                .unwrap_or_else(|| data_home.join("skillrouter/skillrouter.db")),
+            env_path("LEGACY_STORE").unwrap_or_else(|| data_home.join("rustspace/skillrouter.db")),
         );
         // `evidence.db` sits beside `skillrouter.db` unless overridden, the same
         // rule the dashboard has used since the Python engine ran.
@@ -107,7 +106,7 @@ impl Config {
                     .and_then(std::path::Path::parent)
                     .map(|dir| dir.join("evidence.db"))
             })
-            .unwrap_or_else(|| data_home.join("skillrouter/evidence.db"));
+            .unwrap_or_else(|| data_home.join("rustspace/evidence.db"));
         let evolution_root = env_path("EVOLUTION_STORAGE_ROOT")
             .map(|root| root.join(".openspace/evolution"))
             .or_else(|| {
@@ -116,11 +115,11 @@ impl Config {
                     .and_then(std::path::Path::parent)
                     .map(|dir| dir.join("evolution"))
             })
-            .unwrap_or_else(|| data_home.join("skillrouter/evolution"));
+            .unwrap_or_else(|| data_home.join("rustspace/evolution"));
 
         Self {
             skill_dirs,
-            index_db: env_path("DB").unwrap_or_else(|| data_home.join("skillrouter/index.db")),
+            index_db: env_path("DB").unwrap_or_else(|| data_home.join("rustspace/index.db")),
             embed_url: std::env::var("EMBEDDING_BASE_URL")
                 .unwrap_or_default()
                 .trim_end_matches('/')
@@ -186,6 +185,34 @@ mod tests {
         assert_eq!(env_path("UNIT_BLANK"), None);
         assert_eq!(non_empty("UNIT_BLANK"), None);
         unsafe { std::env::remove_var("RUSTSPACE_UNIT_BLANK") };
+    }
+
+    #[test]
+    fn default_paths_live_under_the_rustspace_data_directory() {
+        let dir = std::env::temp_dir().join(format!("rustspace-xdg-{}", std::process::id()));
+        // SAFETY: this test owns XDG_DATA_HOME and the four path variables; it
+        // clears the overrides, sets the one value it asserts on, and restores
+        // the environment before returning. No other test asserts on them.
+        unsafe {
+            for name in [
+                "RUSTSPACE_DB",
+                "SKILLROUTER_DB",
+                "RUSTSPACE_LEGACY_STORE",
+                "SKILLROUTER_LEGACY_STORE",
+                "RUSTSPACE_EVOLUTION_EVIDENCE_DB_PATH",
+                "RUSTSPACE_EVOLUTION_STORAGE_ROOT",
+            ] {
+                std::env::remove_var(name);
+            }
+            std::env::set_var("XDG_DATA_HOME", &dir);
+        }
+        let cfg = Config::from_env();
+        unsafe { std::env::remove_var("XDG_DATA_HOME") };
+
+        assert_eq!(cfg.index_db, dir.join("rustspace/index.db"));
+        assert_eq!(cfg.legacy_store, Some(dir.join("rustspace/skillrouter.db")));
+        assert_eq!(cfg.evidence_db, dir.join("rustspace/evidence.db"));
+        assert_eq!(cfg.evolution_root, dir.join("rustspace/evolution"));
     }
 
     #[test]

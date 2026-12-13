@@ -18,9 +18,7 @@ services:
       - "127.0.0.1:8081:8081"
       - "127.0.0.1:7788:7788"
     volumes:
-      # Volume name predates the rename: it holds index.db and skillrouter.db,
-      # which stay where they are so an upgrade keeps the index.
-      - skillrouter-data:/data
+      - rustspace-data:/data
       # Built SPA from the retired Python repo; the Rust dashboard serves it as-is.
       - ./dashboard/dist:/dashboard:ro
       # Host skill roots are read-only. Point this at a directory of skills.
@@ -61,4 +59,4 @@ services:
         max-size: 10m
         max-file: "3"
 volumes:
-  skillrouter-data:
+  rustspace-data:

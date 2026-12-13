@@ -11,7 +11,7 @@ services:
       - "127.0.0.1:8081:8081"
       - "127.0.0.1:7788:7788"
     volumes:
-      - skillrouter-demo-data:/data
+      - rustspace-demo-data:/data
       - ./fixtures/demo-skills:/demo-skills:ro
     environment:
       RUSTSPACE_DIRS: /demo-skills
@@ -21,4 +21,4 @@ services:
       EMBEDDING_BASE_URL: ${EMBEDDING_BASE_URL:-}
       EMBEDDING_MODEL: ${EMBEDDING_MODEL:-}
 volumes:
-  skillrouter-demo-data:
+  rustspace-demo-data:
