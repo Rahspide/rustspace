@@ -21,11 +21,21 @@ RustSpace is a Rust service for developers who want to index, search, and review
 
 ## Quick start
 
-Requires Docker Compose. The repository tracks `dashboard/dist` and includes demo skills in `fixtures/demo-skills`. The first image build compiles the Rust release binary and can take several minutes; build time depends on hardware and cache state.
+The installer is non-interactive: it creates a token, builds the image, indexes skills, starts the service, waits for health, and checks MCP. It prints the MCP URL, dashboard address, and ready-to-use client snippets. Use `--json` for machine-readable output or `--dry-run` to preview the plan. See the [agent installation guide](docs/AGENT_INSTALL.md) for client setup and verification details.
 
 ```sh
 git clone https://github.com/Rahspide/rustspace.git
 cd rustspace
+./scripts/install.sh --skills-dir /path/to/skills
+```
+
+<details><summary>Manual setup</summary>
+
+The Compose file publishes MCP on `127.0.0.1:8081` and the dashboard on `127.0.0.1:7788`. Open `http://127.0.0.1:7788/` to view the dashboard. Set `SKILLS_DIR` in `.env` to scan another skill directory; the default is `./fixtures/demo-skills`.
+
+The MCP listener rejects requests without a valid bearer token when `RUSTSPACE_MCP_TOKEN` is configured. An unset token disables authentication, so configure a non-empty token before exposing MCP beyond a trusted local environment. `RUSTSPACE_MCP_ALLOWED_HOSTS` adds accepted Host values; Compose allows `localhost:8081` and `127.0.0.1:8081`. The optional `RUSTSPACE_MCP_INTERNAL_ADDR` starts a separate listener without token authentication; bind it only to a trusted interface.
+
+```sh
 cp .env.example .env
 # Set a non-empty RUSTSPACE_MCP_TOKEN in .env before startup.
 docker compose build
@@ -33,9 +43,7 @@ docker compose run --rm rustspace rustspace index
 docker compose up -d
 ```
 
-The Compose file publishes MCP on `127.0.0.1:8081` and the dashboard on `127.0.0.1:7788`. Open `http://127.0.0.1:7788/` to view the dashboard. Set `SKILLS_DIR` in `.env` to scan another skill directory; the default is `./fixtures/demo-skills`.
-
-The MCP listener rejects requests without a valid bearer token when `RUSTSPACE_MCP_TOKEN` is configured. An unset token disables authentication, so configure a non-empty token before exposing MCP beyond a trusted local environment. `RUSTSPACE_MCP_ALLOWED_HOSTS` adds accepted Host values; Compose allows `localhost:8081` and `127.0.0.1:8081`. The optional `RUSTSPACE_MCP_INTERNAL_ADDR` starts a separate listener without token authentication; bind it only to a trusted interface.
+</details>
 
 ## Connect an agent
 
@@ -106,10 +114,6 @@ Add a `headers` object with the `Authorization` bearer value for token authentic
 ## Architecture
 
 RustSpace separates skill indexing, the MCP service, the dashboard, and evidence-backed evolution storage. See [Architecture](docs/ARCHITECTURE.md).
-
-## Install with an agent
-
-Ask your agent to run the [agent installation guide](docs/AGENT_INSTALL.md) to install RustSpace, configure MCP, and verify skill search.
 
 ## Documentation
 

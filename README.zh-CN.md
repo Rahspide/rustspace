@@ -21,11 +21,21 @@ RustSpace 是一个用 Rust 编写的服务，供开发者通过 MCP 和 Web 仪
 
 ## 快速开始
 
-需要 Docker Compose。仓库中已包含 `dashboard/dist`，并在 `fixtures/demo-skills` 中附带演示技能。首次构建镜像会编译 Rust 发布版二进制文件，可能需要几分钟；构建时间取决于硬件和缓存状态。
+安装脚本无需交互：创建令牌、构建镜像、索引技能、启动服务、等待健康检查并验证 MCP。脚本会打印 MCP URL、仪表板地址以及可直接使用的客户端配置片段。使用 `--json` 可获取机器可读输出，使用 `--dry-run` 可预览计划。客户端配置和验证详情请参阅[智能体安装指南](docs/zh/AGENT_INSTALL.md)。
 
 ```sh
 git clone https://github.com/Rahspide/rustspace.git
 cd rustspace
+./scripts/install.sh --skills-dir /path/to/skills
+```
+
+<details><summary>手动安装</summary>
+
+Compose 文件将 MCP 发布在 `127.0.0.1:8081`，将仪表板发布在 `127.0.0.1:7788`。打开 `http://127.0.0.1:7788/` 查看仪表板。在 `.env` 中设置 `SKILLS_DIR` 可扫描其他技能目录；默认值为 `./fixtures/demo-skills`。
+
+配置了 `RUSTSPACE_MCP_TOKEN` 时，MCP 监听器会拒绝没有有效 bearer 令牌的请求。未设置令牌则不进行身份验证，因此在将 MCP 暴露到受信任的本地环境之外之前，请配置一个非空令牌。`RUSTSPACE_MCP_ALLOWED_HOSTS` 用于添加接受的 Host 值；Compose 允许 `localhost:8081` 和 `127.0.0.1:8081`。可选的 `RUSTSPACE_MCP_INTERNAL_ADDR` 会启动一个不带令牌身份验证的独立监听器；请仅将其绑定到受信任的网络接口。
+
+```sh
 cp .env.example .env
 # 启动前在 .env 中设置非空的 RUSTSPACE_MCP_TOKEN。
 docker compose build
@@ -33,9 +43,7 @@ docker compose run --rm rustspace rustspace index
 docker compose up -d
 ```
 
-Compose 文件将 MCP 发布在 `127.0.0.1:8081`，将仪表板发布在 `127.0.0.1:7788`。打开 `http://127.0.0.1:7788/` 查看仪表板。在 `.env` 中设置 `SKILLS_DIR` 可扫描其他技能目录；默认值为 `./fixtures/demo-skills`。
-
-配置了 `RUSTSPACE_MCP_TOKEN` 时，MCP 监听器会拒绝没有有效 bearer 令牌的请求。未设置令牌则不进行身份验证，因此在将 MCP 暴露到受信任的本地环境之外之前，请配置一个非空令牌。`RUSTSPACE_MCP_ALLOWED_HOSTS` 用于添加接受的 Host 值；Compose 允许 `localhost:8081` 和 `127.0.0.1:8081`。可选的 `RUSTSPACE_MCP_INTERNAL_ADDR` 会启动一个不带令牌身份验证的独立监听器；请仅将其绑定到受信任的网络接口。
+</details>
 
 ## 连接智能体
 
@@ -106,10 +114,6 @@ claude mcp add --transport http rustspace http://127.0.0.1:8081/mcp
 ## 架构
 
 RustSpace 将技能索引、MCP 服务、仪表板和基于证据的演进存储分离。参见[架构](docs/zh/ARCHITECTURE.md)。
-
-## 通过智能体安装
-
-请让智能体按照[智能体安装指南](docs/zh/AGENT_INSTALL.md)安装 RustSpace、配置 MCP 并验证技能搜索。
 
 ## 文档
 
