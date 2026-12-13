@@ -2,15 +2,6 @@ English | [简体中文](../zh/DEVELOPMENT.md) | [Русский](../ru/DEVELOPM
 
 # Development
 
-## Repository layout
-
-- `src/`: Rust service, index/search, MCP, dashboard API, evolution, metrics.
-- `dashboard/`: React, TypeScript, Vite frontend.
-- `fixtures/`: tool schemas and sample skills/data.
-- `schema/`: SQLite schemas.
-- `deploy/`: service and timer examples.
-- `tests/`, `tools/`: integration checks and operational utilities.
-
 ## Build and checks
 
 ```sh
@@ -30,7 +21,7 @@ npm run build
 
 The frontend build runs TypeScript checking and Vite bundling. Use `npm run dev` for the Vite development server; run the Rust service separately for API requests.
 
-## Repository structure
+## Repository layout
 
 `src/` contains the Rust binary and library modules. Search and index behavior lives in `search.rs` and `index.rs`; server routes live in `mcp.rs` and `dashboard.rs`; evolution is split across intake, triage, and authoring modules. `schema/` contains SQL for registry and evidence stores. `dashboard/` is the React/TypeScript client. `fixtures/` provides schemas and sample inputs; `tests/` and `tools/` contain integration and operational utilities. `deploy/` holds service/timer examples, not automatically installed units.
 
@@ -51,7 +42,3 @@ Inspect `.github/workflows/` for the repository's actual CI jobs; keep local cla
 - Review deployment templates for bind addresses, authentication, writable mounts, and timer behavior.
 - Build the Rust binary and dashboard from the intended commit before tagging or deployment.
 - Record parity limitations when its baseline is unavailable; never report an unrun comparison as passing.
-
-## CI
-
-Review the repository CI configuration under `.github/workflows/` for the checks executed on changes. Keep Rust tests and frontend TypeScript/build checks passing. Avoid adding dependencies for functionality already covered by the standard library or existing crates.

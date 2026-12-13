@@ -30,12 +30,6 @@ The parity scripts capture and compare a baseline. A compare result distinguishe
 
 Back up the index, legacy registry, and evidence databases consistently, along with skill roots and evolution staging. Use SQLite's backup API or stop writers for filesystem copies. Before applying an evolution action, inspect its staged artifact and validation. FIX creates a timestamped pre-apply backup. Restoring only the skill file does not reverse database lineage; restore a consistent database/files snapshot for a full rollback, then reindex.
 
-## Containers and network exposure
-
-Compose publishes MCP and dashboard ports according to `compose.yml`; review host bindings before deployment. The main MCP listener defaults to loopback in a native run. A configured bearer token protects `/mcp`, while `/healthz` stays open. Without a token, MCP is anonymous and logs a warning. A configured internal MCP listener has no authentication and must remain on a trusted interface. Use TLS or a protected tunnel for remote bearer traffic. Allowed Host headers are controlled by `RUSTSPACE_MCP_ALLOWED_HOSTS`.
-
-Dashboard authentication is optional and its health endpoint is open. Do not publish an unauthenticated dashboard or MCP service to an untrusted network. Evolution apply needs writable skill roots; the Compose read-only skill mount prevents apply there.
-
 ## Workflow records
 
 `execute_task` records task data under the configured recording directory. Set `RUSTSPACE_WORKFLOW_ROOTS` to directories the dashboard should discover. Recordings may contain task instructions and summaries; avoid placing secrets in those inputs. See [Configuration](CONFIGURATION.md) for all settings.

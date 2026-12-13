@@ -4,14 +4,15 @@ English | [简体中文](../zh/ARCHITECTURE.md) | [Русский](../ru/ARCHITE
 
 RustSpace is a Rust service with three independent SQLite stores, an indexer, MCP and dashboard HTTP surfaces, and an optional model endpoint.
 
-## Modules
+## Module map
 
 | Module | Responsibility |
 |---|---|
+| `main` | CLI modes, store initialization, listener startup. |
 | `config` | Environment configuration and legacy-name fallback. |
-| `index` | Scan skill roots; maintain FTS5 rows and embeddings. |
-| `search` | Hybrid lexical, vector, and precision ranking. |
-| `store`, `schema` | SQLite access and schema provisioning. |
+| `index` | Scan skill roots; maintain FTS5 rows, vectors, and seed missing legacy records. |
+| `search` | Hybrid lexical, vector, and name-precision ranking. |
+| `store`, `schema` | SQLite access and registry/evidence schema provisioning. |
 | `model` | Shared response models. |
 | `skills` | Task execution, skill lookup, and validated fix operations. |
 | `trajectory`, `recording` | Task lifecycle and workflow recording. |
@@ -20,26 +21,7 @@ RustSpace is a Rust service with three independent SQLite stores, an indexer, MC
 | `mcp` | Streamable HTTP MCP endpoints and tool dispatch. |
 | `dashboard` | Dashboard API, static files, search page, workflow/evidence views. |
 | `metrics` | Prometheus text and optional StatsD output. |
-
-## Storage and indexing
-
-`index.db` contains indexed skill metadata, text-search rows, and vector bytes. `skillrouter.db` retains the OpenSpace-compatible skill registry, task trajectories, and analysis records. `evidence.db` stores evolution jobs, packets, candidates, decisions, validation, and actions. The indexer owns its schema; `schema/*.sql` provisions the registry and evidence stores. `init` is idempotent provisioning, not a migration system.
-
-Indexing walks configured roots to a bounded depth and selects files named `SKILL.md`. It does not follow symlinks; skipped links are counted and logged. See [Search](SEARCH.md).
-
-## Data flow
-
-A client calls `execute_task`; RustSpace searches the index and records task context in the registry. The client reports completion with `report_task_result`. Analysis may produce suggestions; intake creates evidence-linked candidates. Triage and authoring are separate steps. Validated artifacts remain staged until an explicit apply command changes active files. See [Evolution](EVOLUTION.md).
-
-The MCP listener serves `/mcp` and `/healthz`. The dashboard serves `/search`, `/api/v1/*`, and an optional static distribution. Dashboard authentication is optional and MCP bearer authentication is optional unless configured; protect exposed listeners.
-
-## Module map
-
-`main` parses CLI modes, initializes stores, and starts the MCP/dashboard listeners. `config` reads environment settings and legacy-name fallbacks. `store` owns SQLite connection helpers and writes. `schema` provisions the registry and evidence schemas; `index` owns its independent schema and rebuild lifecycle.
-
-`model` defines shared search result structures. `search` performs FTS5, cosine, and name-precision ranking. `skills` implements task execution, skill selection, validated rewrites, and registry operations. `trajectory` persists task lifecycle events; `recording` writes workflow recordings. `llm` calls the configured chat completion service; `analysis` interprets task outcomes and retries stale analyses.
-
-`evolution` ingests suggestions and deduplicates task evidence. `evolution_triage` applies admission policy. `evolution_authoring` creates, validates, stages, and explicitly applies candidate files. `mcp` exposes tools over HTTP. `dashboard` serves the dashboard API and static assets. `metrics` emits Prometheus and optional StatsD values. `dashboard_search.html` is the lightweight search page source.
+| `dashboard_search.html` | Lightweight dashboard search page source. |
 
 ## Storage and indexing
 
@@ -47,7 +29,7 @@ The MCP listener serves `/mcp` and `/healthz`. The dashboard serves `/search`, `
 
 The legacy `skillrouter.db` contains the OpenSpace-compatible registry and related task/analysis data. `evidence.db` stores evolution jobs, evidence packets, candidates, decisions, validation, and actions. `schema/store.sql` and `schema/evidence.sql` define these stores; `index` provisions its own tables. `init` is idempotent provisioning, not a migration framework. Back up all three stores consistently with skill roots and evolution staging.
 
-## Request data flow
+## Data flow
 
 A search request enters through the dashboard search route or MCP tool. Both call the shared search implementation against `index.db`; that implementation reads active/enabled docs and optional vectors. Search returns name, description, ID, and score without mutating skill files. `execute_task` selects an eligible result, records context in the legacy store, and returns it to the caller. A later `report_task_result` persists the outcome before analysis runs.
 
