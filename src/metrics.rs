@@ -483,12 +483,12 @@ mod tests {
         assert_eq!(parse_number("X", None, 7u64), 7);
         assert_eq!(parse_number("X", Some("42"), 7u64), 42);
 
-        // SAFETY: this test owns SKILLROUTER_METRICS_LOG_KEEP; no other test
+        // SAFETY: this test owns RUSTSPACE_METRICS_LOG_KEEP; no other test
         // reads or writes it, and the variable is restored before returning.
-        unsafe { std::env::set_var("SKILLROUTER_METRICS_LOG_KEEP", "not-a-number") };
+        unsafe { std::env::set_var("RUSTSPACE_METRICS_LOG_KEEP", "not-a-number") };
         assert_eq!(log_limits().keep, DEFAULT_LOG_KEEP);
-        unsafe { std::env::set_var("SKILLROUTER_METRICS_LOG_KEEP", "3") };
+        unsafe { std::env::set_var("RUSTSPACE_METRICS_LOG_KEEP", "3") };
         assert_eq!(log_limits().keep, 3);
-        unsafe { std::env::remove_var("SKILLROUTER_METRICS_LOG_KEEP") };
+        unsafe { std::env::remove_var("RUSTSPACE_METRICS_LOG_KEEP") };
     }
 }
