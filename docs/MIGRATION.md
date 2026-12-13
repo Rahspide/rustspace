@@ -21,3 +21,46 @@ For renamed settings, `RUSTSPACE_<suffix>` replaces `SKILLROUTER_<suffix>`. The 
 The default legacy store is `$XDG_DATA_HOME/rustspace/skillrouter.db`; set `RUSTSPACE_LEGACY_STORE` to the existing Python store path to preserve registry and trajectory access. The default Rust search index is a separate `$XDG_DATA_HOME/rustspace/index.db`; run `rustspace index` to build it from configured skill roots. Evolution evidence defaults beside the legacy store as `evidence.db`.
 
 RustSpace skips symlinks during indexing, requires explicit indexing after skill changes, caps search results, and stages evolution changes for explicit apply. Cloud calls do not contact a cloud service. Review listener authentication and bind defaults before migration; an unset MCP token leaves MCP unauthenticated.
+
+## Setting-name map
+
+The configuration loader checks `RUSTSPACE_<suffix>` first and reads the old `SKILLROUTER_<suffix>` name only when the new name is absent. A legacy read emits a deprecation warning. The following table covers settings with corresponding prefixed names used by RustSpace; embedding and standard process environment names remain unchanged.
+
+| Old name | New name | Purpose |
+|---|---|---|
+| `SKILLROUTER_DIRS` | `RUSTSPACE_DIRS` | Skill root list |
+| `SKILLROUTER_DB` | `RUSTSPACE_DB` | Search index path |
+| `SKILLROUTER_LEGACY_STORE` | `RUSTSPACE_LEGACY_STORE` | Existing OpenSpace registry path |
+| `SKILLROUTER_EVOLUTION_EVIDENCE_DB_PATH` | `RUSTSPACE_EVOLUTION_EVIDENCE_DB_PATH` | Evidence database path |
+| `SKILLROUTER_EVOLUTION_STORAGE_ROOT` | `RUSTSPACE_EVOLUTION_STORAGE_ROOT` | Evolution artifact root |
+| `SKILLROUTER_MCP_ADDR` | `RUSTSPACE_MCP_ADDR` | MCP listener |
+| `SKILLROUTER_MCP_TOKEN` | `RUSTSPACE_MCP_TOKEN` | MCP bearer token |
+| `SKILLROUTER_MCP_INTERNAL_ADDR` | `RUSTSPACE_MCP_INTERNAL_ADDR` | Optional internal listener |
+| `SKILLROUTER_MCP_ALLOWED_HOSTS` | `RUSTSPACE_MCP_ALLOWED_HOSTS` | Additional accepted Host values |
+| `SKILLROUTER_W_LEX` | `RUSTSPACE_W_LEX` | Lexical ranking weight |
+| `SKILLROUTER_DASHBOARD_ADDR` | `RUSTSPACE_DASHBOARD_ADDR` | Dashboard listener |
+| `SKILLROUTER_DASHBOARD_DIST` | `RUSTSPACE_DASHBOARD_DIST` | Static frontend directory |
+| `SKILLROUTER_DASHBOARD_AUTH` | `RUSTSPACE_DASHBOARD_AUTH` | Dashboard Basic auth |
+| `SKILLROUTER_WORKFLOW_ROOTS` | `RUSTSPACE_WORKFLOW_ROOTS` | Discoverable workflow roots |
+| `SKILLROUTER_RECORDINGS_DIR` | `RUSTSPACE_RECORDINGS_DIR` | Task recordings directory |
+| `SKILLROUTER_SESSION_ID` | `RUSTSPACE_SESSION_ID` | Intake idempotency scope |
+| `SKILLROUTER_ANALYZE_RETRY_MINUTES` | `RUSTSPACE_ANALYZE_RETRY_MINUTES` | Stale analysis age |
+| `SKILLROUTER_LLM_URL` | `RUSTSPACE_LLM_URL` | Chat endpoint |
+| `SKILLROUTER_LLM_MODEL` | `RUSTSPACE_LLM_MODEL` | Chat model |
+| `SKILLROUTER_LLM_KEY` | `RUSTSPACE_LLM_KEY` | Chat credential |
+| `SKILLROUTER_PIDFILE` | `RUSTSPACE_PIDFILE` | Process metric PID file |
+
+`EMBEDDING_BASE_URL`, `EMBEDDING_MODEL`, `EMBEDDING_API_KEY`, `HOME`, `XDG_DATA_HOME`, and `RUST_LOG` do not use the prefix mapping. Metrics rotation and evolution feature settings also have prefixed names; see [Configuration](CONFIGURATION.md) for the complete list.
+
+## Transition procedure
+
+1. Inventory the Python service's skill roots, `skillrouter.db`, evidence database, recording paths, listener addresses, and secrets without copying credentials into shell history or documentation.
+2. Stop Python writers before taking consistent SQLite backups. Preserve the existing legacy store by setting `RUSTSPACE_LEGACY_STORE` to its path; confirm the Rust process can read and write it as required.
+3. Set `RUSTSPACE_DIRS` to real directories, not only symlink entries. Configure index and evidence paths explicitly when using a non-default layout.
+4. Review MCP and dashboard bind/authentication settings. An unset MCP token is unauthenticated; keep the listener private or configure authentication before exposure.
+5. Run `rustspace init` if required by the deployment, then `rustspace index`. Verify indexed docs, embeddings where configured, and the dashboard's legacy `skill_records` rows.
+6. Compare representative MCP searches with the parity harness and inspect its report. Confirm task events and recordings land in the expected store/directories.
+7. Enable the index and metrics timers only after verifying their service paths and logs. Enable evolution drain only after reviewing its gates; it stages artifacts but never applies them.
+8. Keep Python disabled until the Rust deployment passes health, search, data, and parity checks. Retain the Python executable and matching backups for rollback; do not let both generations write the same SQLite databases concurrently.
+
+The original OpenSpace project is attributed to Data Intelligence Lab@HKU and distributed under the MIT license; retain the repository's `NOTICE` and `LICENSE` when redistributing derived work.
