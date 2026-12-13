@@ -3,11 +3,13 @@
 //! Tools that must stay identical on the wire:
 //!   search_skills(query, limit) -> {"results":[{skill_id,name,description,source,score}],"count","source"}
 //!   cloud_auth_flow, cloud_browse_skills, upload_skill -> OpenSpace cloud v2
-//!   for three reads only: `verify_agent_key` (`GET /smoke`), `search_skills`
-//!   (`POST /skills/search`) and `fetch_skill_detail` (`GET /skills/{id}`),
-//!   see `cloud.rs`. The rest of the cloud client — bundles, uploads,
-//!   packages, the other auth flows — is not ported, and those actions report
-//!   the configuration instead of calling out (see `cloud_unavailable`).
+//!   for six actions: `verify_agent_key` (`GET /smoke`), `search_skills`
+//!   (`POST /skills/search`), `fetch_skill_detail` (`GET /skills/{id}`),
+//!   `import_skill` / `import_package_bundle` (zip bundles, unpacked under
+//!   `target_dir`) and `upload_skill` (`POST /skills/upload`), see `cloud.rs`.
+//!   The rest of the cloud client — package navigation, pull projections, the
+//!   other auth flows — is not ported, and those actions report the
+//!   configuration instead of calling out (see `cloud_unavailable`).
 //!   execute_task, fix_skill -> native, see `skills.rs`. The published input
 //!   schema and the `{"result": string}` output schema stay as the fixture has
 //!   them; both tools answer with a JSON payload in that text block.
@@ -673,7 +675,8 @@ fn cloud_unavailable(cfg: &Config) -> String {
     }
     if missing.is_empty() {
         return "cloud is configured, but this action is not ported into this build: it supports \
-                verify_agent_key, search_skills and fetch_skill_detail over plain HTTP"
+                verify_agent_key, search_skills, fetch_skill_detail, import_skill, \
+                import_package_bundle and upload_skill over plain HTTP"
             .into();
     }
     format!(
@@ -717,10 +720,18 @@ fn cloud_status(cfg: &Config) -> String {
         agent_name: &cfg.cloud_agent_name,
         missing_for_live: missing,
         cloud_client: "http/api-v2",
-        cloud_actions: vec!["verify_agent_key", "search_skills", "fetch_skill_detail"],
-        reason: "three cloud reads are ported against the address you set: key check \
-                 (GET /smoke), skill search and skill detail. Downloads, uploads, packages and \
-                 the other auth flows are not. Plain http:// only: TLS is a proxy's job",
+        cloud_actions: vec![
+            "verify_agent_key",
+            "search_skills",
+            "fetch_skill_detail",
+            "import_skill",
+            "import_package_bundle",
+            "upload_skill",
+        ],
+        reason: "six cloud actions are ported against the address you set: key check \
+                 (GET /smoke), skill search, skill detail, skill and package bundle import, and \
+                 skill upload. Packages navigation, pull projections and the other auth flows \
+                 are not. Plain http:// only: TLS is a proxy's job",
     })
     .unwrap_or_else(|e| error_json(&format!("serialize: {e}")))
 }
@@ -826,7 +837,9 @@ fn cloud_browse_skills(cfg: &Config, args: &JsonObject) -> String {
     match action {
         "search_skills" => cloud::search_skills(cfg, args),
         "fetch_skill_detail" => cloud::fetch_skill_detail(cfg, args),
-        // recall, pull_projection and the imports need more than three reads.
+        "import_skill" => cloud::import_skill(cfg, args),
+        "import_package_bundle" => cloud::import_package_bundle(cfg, args),
+        // recall and pull_projection are pipeline actions, not reads.
         _ => status_error(&cloud_unavailable(cfg)),
     }
 }
@@ -844,7 +857,10 @@ fn upload_skill(cfg: &Config, args: &JsonObject) -> String {
     if !Path::new(dir).join("SKILL.md").is_file() {
         return error_json(&format!("SKILL.md not found in {dir}"));
     }
-    error_json(&cloud_unavailable(cfg))
+    if !cloud_configured(cfg) {
+        return error_json(&cloud_unavailable(cfg));
+    }
+    cloud::upload_skill(cfg, args)
 }
 
 #[cfg(test)]
@@ -1152,7 +1168,7 @@ mod tests {
             status["reason"]
                 .as_str()
                 .unwrap()
-                .contains("three cloud reads")
+                .contains("six cloud actions")
         );
 
         // A key is optional: `live` with an address needs nothing else.
@@ -1206,7 +1222,7 @@ mod tests {
     }
 
     #[test]
-    fn live_with_a_url_ports_three_reads_and_nothing_else() {
+    fn live_with_a_url_ports_the_reads_the_imports_and_the_upload() {
         // A dead local port: the point is which actions reach the network, not
         // what comes back (cloud.rs tests the wire).
         let mut cfg = cloud_cfg(CloudMode::Live, "secret");
@@ -1217,8 +1233,11 @@ mod tests {
         assert_eq!(status["missing_for_live"], serde_json::json!([]));
         assert_eq!(status["cloud_client"], "http/api-v2");
 
+        let import_dir =
+            std::env::temp_dir().join(format!("rustspace-mcp-import-{}", std::process::id()));
         let unreachable = "cloud is configured, but this action is not ported into this build: it supports \
-             verify_agent_key, search_skills and fetch_skill_detail over plain HTTP";
+             verify_agent_key, search_skills, fetch_skill_detail, import_skill, \
+             import_package_bundle and upload_skill over plain HTTP";
         assert_eq!(
             cloud_auth_flow(
                 &cfg,
@@ -1246,6 +1265,22 @@ mod tests {
                     serde_json::json!({"action": "fetch_skill_detail", "cloud_skill_id": "cs_1"}),
                 ),
             ),
+            cloud_browse_skills(
+                &cfg,
+                &args(serde_json::json!({
+                    "action": "import_skill",
+                    "cloud_skill_id": "cs_1",
+                    "target_dir": import_dir.display().to_string(),
+                })),
+            ),
+            cloud_browse_skills(
+                &cfg,
+                &args(serde_json::json!({
+                    "action": "import_package_bundle",
+                    "cloud_package_id": "pk_1",
+                    "target_dir": import_dir.display().to_string(),
+                })),
+            ),
         ] {
             let out: Value = serde_json::from_str(&payload).unwrap();
             assert_eq!(out["code"], "CLOUD_UNAVAILABLE", "{payload}");
@@ -1255,6 +1290,7 @@ mod tests {
             );
             assert!(!payload.contains("secret"), "{payload}");
         }
+        std::fs::remove_dir_all(&import_dir).ok();
     }
 
     #[test]

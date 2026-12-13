@@ -10,6 +10,9 @@ categories = ["development-tools", "database"]
 [dependencies]
 anyhow = "1.0.105"
 axum = "0.8.9"
+# Bundles are zips; `rust_backend` keeps the decompressor pure Rust, so the
+# build needs no C toolchain and no TLS crate comes along.
+flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
 regex = "1.13.2"
 rmcp = { version = "3.12.1", features = ["server", "macros", "transport-streamable-http-server", "transport-io"] }
 rusqlite = { version = "0.43.0", features = ["bundled"] }

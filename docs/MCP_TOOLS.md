@@ -264,7 +264,7 @@ Example response text:
 
 ## Cloud compatibility tools
 
-Settings are `RUSTSPACE_CLOUD_URL` (the address), `RUSTSPACE_CLOUD_API_KEY` (optional), `RUSTSPACE_CLOUD_AGENT_NAME`, and `RUSTSPACE_CLOUD_MODE`. The address is not baked in and no service is implied: you run the server, you name it. The wire protocol is compatible with the OpenSpace cloud API v2 — the original project's service is the source of the protocol only, and nothing here points at it. This build ports three reads: the key check, the skill search, and the skill detail. `cloud_auth_flow` with action `status` reports the configured mode and what is still missing.
+Settings are `RUSTSPACE_CLOUD_URL` (the address), `RUSTSPACE_CLOUD_API_KEY` (optional), `RUSTSPACE_CLOUD_AGENT_NAME`, and `RUSTSPACE_CLOUD_MODE`. The address is not baked in and no service is implied: you run the server, you name it. The wire protocol is compatible with the OpenSpace cloud API v2 — the original project's service is the source of the protocol only, and nothing here points at it. This build ports six actions: the key check, the skill search, the skill detail, the skill and package bundle import, and the skill upload. `cloud_auth_flow` with action `status` reports the configured mode and what is still missing.
 
 `RUSTSPACE_CLOUD_URL` is required for any call, and the API key is not: a server of your own may want no credential. With mode `off` or no URL, every cloud action stops at `cloud is not configured: set RUSTSPACE_CLOUD_URL and RUSTSPACE_CLOUD_MODE=live (see docs/CONFIGURATION.md); the API key is optional and the address is yours to choose` (only the missing settings are named) and no request leaves the process.
 
@@ -305,7 +305,7 @@ A successful check returns:
 {"status":"error","action":"verify_agent_key","ok":false,"message":"сервер отклонил запрос (401/403): the server rejected the request; set RUSTSPACE_CLOUD_API_KEY if it requires one","key_configured":false,"response_code":401,"response":{"status":"error","status_code":401,"code":"UNAUTHORIZED","message":"denied"}}
 ```
 
-Any other status or a dead connection returns the error payload described above. An unsupported action returns a `status: "error"` payload listing valid actions. The remaining actions — `bootstrap_agent_key`, `list_agents`, `login_user`, `register_user`, `rotate_agent_key` — still validate `email` (empty returns `email is required`) and then report `cloud is configured, but this action is not ported into this build: it supports verify_agent_key, search_skills and fetch_skill_detail over plain HTTP`. Password, name, agent, persistence, and credentials-path values are not used.
+Any other status or a dead connection returns the error payload described above. An unsupported action returns a `status: "error"` payload listing valid actions. The remaining actions — `bootstrap_agent_key`, `list_agents`, `login_user`, `register_user`, `rotate_agent_key` — still validate `email` (empty returns `email is required`) and then report `cloud is configured, but this action is not ported into this build: it supports verify_agent_key, search_skills, fetch_skill_detail, import_skill, import_package_bundle and upload_skill over plain HTTP`. Password, name, agent, persistence, and credentials-path values are not used.
 
 Example request:
 
@@ -370,7 +370,33 @@ Example response text:
 {"authored_metadata":{"name":"csv-row-validator","description":"Checks rows before import"},"title":"CSV row validator","summary":"Checks rows before import","package_id":"pk_3","package_path":"root/data/quality","manifest_hash":"mh_9c"}
 ```
 
-`query` and `cloud_skill_id` are required for their actions; without them the tool returns a `CLOUD_UNAVAILABLE` payload and sends nothing. The other valid actions — `recall`, `pull_projection`, `import_skill`, `import_package_bundle` — report `cloud is configured, but this action is not ported into this build: it supports verify_agent_key, search_skills and fetch_skill_detail over plain HTTP` when settings are present, and the not-configured message when they are not.
+`query` and `cloud_skill_id` are required for their actions; without them the tool returns a `CLOUD_UNAVAILABLE` payload and sends nothing. `recall` and `pull_projection` are pipeline actions: they report `cloud is configured, but this action is not ported into this build: it supports verify_agent_key, search_skills, fetch_skill_detail, import_skill, import_package_bundle and upload_skill over plain HTTP` when settings are present, and the not-configured message when they are not.
+
+#### `import_skill` and `import_package_bundle`
+
+Both download a zip and write it under `target_dir`: `import_skill` sends `GET /api/v2/skills/{cloud_skill_id}/bundle?audience=…` (120 s bound), `import_package_bundle` sends `GET /api/v2/packages/{cloud_package_id}/bundle?audience=…` (180 s bound). `audience` defaults to `requester_visible` and both ids are percent-encoded. When `target_dir` is omitted the bundle lands in `imports/` beside the index database (`RUSTSPACE_DB`'s directory), and that directory is created.
+
+Extraction is bounded and refuses anything that could land outside `target_dir`: absolute names, `..` components, backslashes, `:` and control characters in a name, and symlink entries. Every name is checked before the first byte is written, so a hostile bundle leaves the disk untouched. Limits: 64 MiB of zip, 2000 files, 32 MiB per file, 64 MiB decompressed in total. Not ported: CRC verification (the size bounds and the name checks are the gate), the local category classifiers, and the local-to-cloud mapping binding.
+
+Example request:
+
+```json
+{"action":"import_skill","cloud_skill_id":"cs_7f21","audience":"requester_visible","target_dir":"/data/skills/cloud"}
+```
+
+Example response text:
+
+```json
+{"status":"success","action":"import_skill","api_version":"v2","audience":"requester_visible","target_dir":"/data/skills/cloud","target_dir_defaulted":false,"bundle_bytes":1841,"file_count":2,"files":["SKILL.md","refs/rows.md"],"next":"run `rustspace index` so the imported skills reach the search index","cloud_skill_id":"cs_7f21"}
+```
+
+A package subtree answers the same with `"action":"import_package_bundle"` and `"cloud_package_id"`:
+
+```json
+{"action":"import_package_bundle","cloud_package_id":"pk_3","target_dir":"/data/skills/cloud"}
+```
+
+Refusals are `status: "error"` and not retryable, with the code naming the reason: `CLOUD_BUNDLE_UNSAFE_PATH`, `CLOUD_BUNDLE_TOO_LARGE`, `CLOUD_BUNDLE_INVALID`, `CLOUD_BUNDLE_EMPTY`, `CLOUD_IMPORT_TARGET`, `CLOUD_IMPORT_WRITE`. A server error is reported in the usual shape, with `status_code`.
 
 ### `upload_skill`
 
@@ -392,23 +418,40 @@ Example response text:
 | `submitted_skill_id` | string or null | No | `null` |
 | `content_diff` | string or null | No | `null` |
 
-The tool checks that `skill_dir` contains a file named `SKILL.md`, then reports that upload is unavailable. Missing `skill_dir` returns `{"error":"skill_dir is required"}`; a missing file returns `{"error":"SKILL.md not found in <dir>"}`. With a file present, the response is:
+The tool checks that `skill_dir` contains a file named `SKILL.md`. Missing `skill_dir` returns `{"error":"skill_dir is required"}`; a missing file returns `{"error":"SKILL.md not found in <dir>"}`. With a file present and no cloud settings, the response is:
 
 ```json
-{"error":"cloud upload is not configured: this build runs without the OpenSpace cloud backend"}
+{"error":"cloud is not configured: set RUSTSPACE_CLOUD_URL and RUSTSPACE_CLOUD_MODE=live (see docs/CONFIGURATION.md); the API key is optional and the address is yours to choose"}
 ```
+
+With cloud settings in place, the upload runs in one order and stops at the first gate that fails:
+
+1. **Arguments.** `visibility` must be `public` or `private` (default `private`); `origin` must be `imported`, `captured`/`capture`, `derived`/`derive` or `fixed`/`fix` (default `imported`). Placement is `cloud_package_id`, or `cloud_parent_package_id` together with `cloud_new_package_segment` — never both forms. A non-`fix` origin needs package placement. `imported` and `capture` must not carry `parent_local_skill_ids`.
+2. **Local trust.** The skill directory must have a record in the legacy store (`RUSTSPACE_LEGACY_STORE`, default `skillrouter.db` beside the index) whose `trust_state` is `trusted` and whose `path` is this directory (or its `SKILL.md`). The record is looked up by the `.skill_id` sidecar when the directory has one, otherwise by path and `is_active = 1`. A store that predates the `trust_state` column counts as trusted, which is what the original does. Refusals: `SKILL_TRUST_UNKNOWN`, `SKILL_RECORD_PATH_MISMATCH`, `SKILL_NOT_TRUSTED` (with `required_trust_state` and `actual_trust_state`).
+3. **Secrets.** Every text file (`SKILL.md` and the usual text extensions) is scanned with the same two detectors the rest of the crate uses: the private-key and token-prefix markers of the evolution gate, and the redactor's pattern set. A hit returns `SKILL_UPLOAD_REDACTION_BLOCKED` with the file list — the file names, never the values.
+4. **The wire.** `POST /api/v2/skills/upload` as `multipart/form-data` (180 s bound): `submitted_skill_id`, `origin_type`, `requested_visibility`, and, when given, `owner_agent_id`, `requested_package_id`, `requested_parent_package_id`, `requested_new_package_segment`, `snapshot_version_used`, `content_diff`, plus one `files` part per file named by its path inside the skill directory. Sidecars (`.skill_id`, `.cloud_skill.json`, `.upload_meta.json`) are not sent, and symlinks inside the directory are skipped. The directory is capped at 64 MiB.
+
+The answer carries what the server returned: `cloud_skill_id`, `package_id`, `package_path`, `manifest_hash`.
 
 Example request:
 
 ```json
-{"skill_dir":"/skills/testing","visibility":"private"}
+{"skill_dir":"/skills/testing","visibility":"private","origin":"imported","cloud_package_id":"pk_3"}
 ```
 
 Example response text:
 
 ```json
-{"error":"cloud upload is not configured: this build runs without the OpenSpace cloud backend"}
+{"status":"success","action":"upload_skill","api_version":"v2","cloud_skill_id":"cs_9","package_id":"pk_3","package_path":"root/data/quality","manifest_hash":"mh_1","local_skill_id":"testing__imp_1a2b","requested_visibility":"private","file_count":3}
 ```
+
+A directory with `API_KEY=…` or a private-key block in it answers:
+
+```json
+{"status":"error","code":"SKILL_UPLOAD_REDACTION_BLOCKED","message":"skill upload blocked: secret-like content was found in skill files; remove or redact it before uploading","files":["SKILL.md"],"suggested_action":"remove_or_redact_skill_secrets_then_retry_upload_skill","retryable":false}
+```
+
+Not ported: resolving `parent_local_skill_ids` to cloud ids for a `fix` or `derive` upload (that needs the local mapping store, which this build does not keep), the `.upload_meta.json` and `.cloud_skill.json` sidecars being written after a success, and package navigation. A `fix`/`derive` upload therefore stops with `CLOUD_PARENT_IDS_UNRESOLVED`.
 
 ## Typical workflows
 

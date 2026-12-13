@@ -1251,7 +1251,7 @@ fn frontmatter_string(text: &str, key: &str) -> Option<String> {
 /// `_secret_failures`: private key blocks and the token prefixes that show up in
 /// pasted commands. Narrow on purpose — a scanner that guesses would reject real
 /// skills.
-fn secret(text: &str) -> bool {
+pub(crate) fn secret(text: &str) -> bool {
     const MARKERS: [&str; 6] = [
         "-----BEGIN RSA PRIVATE KEY-----",
         "-----BEGIN OPENSSH PRIVATE KEY-----",
