@@ -749,16 +749,16 @@ struct Legacy {
 fn path_key(path: &str) -> String {
     for marker in ["/optional-skills/", "/.agents/skills/", "/agents-skills/"] {
         if let Some(idx) = path.find(marker) {
-            return path[idx + 1..].to_string();
+            return path[idx + marker.len()..].to_string();
         }
     }
     path.to_string()
 }
 
-/// The same idea as `path_key`, but the whole marker is cut, so
-/// `/agents-skills/cat/x/SKILL.md` and `/.agents/skills/cat/x/SKILL.md` land on
-/// one key. `path_key` keeps the marker's first character, which is why the two
-/// never meet; the seed normalizes on its own until that is fixed separately.
+/// The same idea as `path_key`, cut at the same markers plus the container
+/// mount (`/legacy/skills/`) the store was written under. Two functions because
+/// the seed has to match paths the read path never sees; the shapes stay the
+/// same so `path_key` remains the stricter of the two.
 fn seed_key(path: &str) -> String {
     for marker in [
         "/legacy/skills/",
@@ -1056,4 +1056,60 @@ fn dechunk(mut data: &[u8]) -> Vec<u8> {
         data = data.get(size + 2..).unwrap_or(&[]);
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn path_key_cuts_every_marker_to_the_tail() {
+        for path in [
+            "/container/optional-skills/cat/x/SKILL.md",
+            "/home/u/.agents/skills/cat/x/SKILL.md",
+            "/home/u/agents-skills/cat/x/SKILL.md",
+        ] {
+            assert_eq!(path_key(path), "cat/x/SKILL.md", "{path}");
+        }
+    }
+
+    #[test]
+    fn different_markers_with_one_tail_share_a_key() {
+        assert_eq!(
+            path_key("/home/u/.agents/skills/cat/x/SKILL.md"),
+            path_key("/home/u/agents-skills/cat/x/SKILL.md")
+        );
+    }
+
+    #[test]
+    fn a_path_without_a_marker_is_its_own_key() {
+        assert_eq!(
+            path_key("/srv/skills/cat/x/SKILL.md"),
+            "/srv/skills/cat/x/SKILL.md"
+        );
+    }
+
+    #[test]
+    fn legacy_get_matches_across_markers() {
+        let record = LegacyRecord {
+            is_active: 1,
+            enabled: 1,
+            total_selections: 4,
+            total_applied: 2,
+            total_completions: 1,
+            total_invocations: 4,
+            category: "workflow".to_string(),
+            local_category_path: String::new(),
+        };
+        let stored = "/home/u/agents-skills/cat/x/SKILL.md";
+        let legacy = Legacy {
+            by_path: HashMap::from([(stored.to_string(), record.clone())]),
+            by_key: HashMap::from([(path_key(stored), record)]),
+        };
+
+        let found = legacy
+            .get("/home/u/.agents/skills/cat/x/SKILL.md")
+            .expect("the tail matches, so the host path finds the record");
+        assert_eq!(found.total_selections, 4);
+    }
 }
