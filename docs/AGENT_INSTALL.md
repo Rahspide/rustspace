@@ -27,9 +27,28 @@ Run `./scripts/install.sh --configure` to configure skill directories, ports, to
 
 ## LLM provider presets
 
-The wizard offers presets for the chat endpoint. The four local ones (Ollama, LM Studio, vLLM, llama.cpp server) ask for the server address; press Enter to accept the proposed `http://host.docker.internal:<port>/v1` or type your own. Use `host.docker.internal` when the server runs on the same machine as Docker, and the server's own address (for example `http://192.168.1.50:11434/v1`) when it is reachable over the network. An address must start with `http://` or `https://` and name a host; a trailing `/` is dropped. Any other endpoint goes under `Custom URL`, which also asks for the protocol and model.
+The wizard offers presets for the chat endpoint. The four local ones (Ollama, LM Studio, vLLM, llama.cpp server) ask for the server address and propose `http://127.0.0.1:<port>/v1`: the address you would open yourself. Press Enter to accept it or type your own, for example `http://server.local:11434/v1` for a machine on the network. An address must start with `http://` or `https://` and name a host; a trailing `/` is dropped.
 
-Without a terminal, pass `--llm-provider` together with `--llm-url`, which works with every preset and replaces the preset's address. A local provider also needs `--llm-model`, the name of the loaded model.
+The service runs in a container, where `127.0.0.1` is the container itself. An address you enter as `127.0.0.1` or `localhost` is therefore written to `.env` as `http://host.docker.internal:<port>/v1`, and `--dry-run` shows both (`llm.url` and `llm.container_url`). The server has to accept connections from outside loopback, otherwise the container cannot reach it: start it on `0.0.0.0` (for Ollama `OLLAMA_HOST=0.0.0.0`) or point at a server on the network. The installer warns about a loopback-only server but does not stop.
+
+## Find a local model server
+
+Menu item `0` runs `scripts/find-llm.sh` and offers the servers it finds. The script probes `GET /v1/models` on this machine and in the local `/24` (Ollama may answer `GET /api/tags`) and names each one by port: 11434 Ollama, 1234 LM Studio, 8000 vLLM, 8080 llama.cpp. It needs `curl`, `ip` and `xargs`.
+
+```sh
+./scripts/find-llm.sh              # table: your address, the container address, kind, reachable
+./scripts/find-llm.sh --tsv        # url, container_url, kind, reachable, models
+./scripts/find-llm.sh --json       # {"servers":[{"url","container_url","kind","reachable","models","listen"}]}
+./scripts/find-llm.sh --local-only # this machine only, no network sweep
+./scripts/find-llm.sh --ports 11434 --timeout 2
+```
+
+`url` is the address you recognise (`127.0.0.1` here, the host's address on the network); `container_url` is the one the service uses. `reachable` is false when the server answers only on loopback, and such a server cannot be selected in the menu. Exit codes: `0` servers found, `1` none, `2` error or `curl` missing.
+
+Without a terminal, `--llm-provider auto` scans the same way and takes the first server the container can reach: this machine first, then the network, and on one address Ollama, LM Studio, vLLM, llama.cpp, then anything OpenAI-compatible. `--llm-model` overrides the model it picks, and `--llm-url` skips the scan entirely. When nothing answers, it exits `1` and asks for `--llm-url`.
+
+`--llm-url` works with every preset and replaces the preset's address, and the `127.0.0.1` rewrite above applies to it too. A local provider also needs `--llm-model`, the name of the loaded model.
+
 
 ## Options and exit codes
 
@@ -41,6 +60,8 @@ Without a terminal, pass `--llm-provider` together with `--llm-url`, which works
 | `--token-file PATH` | `.env` in repository root |
 | `--rotate-token` | Replace the existing token |
 | `--no-start` | Do not start services |
+| `--llm-provider NAME` | Provider preset, `custom`, `auto` (find a local server) or `none`; the local presets take `--llm-url` and need `--llm-model` |
+| `--llm-url URL` | Any `--llm-provider`: replaces the preset address and skips the `auto` scan; a loopback address is written as `http://host.docker.internal:<port>` |
 | `--json` | Emit one JSON object instead of a human-readable summary |
 | `--dry-run` | Show planned actions without applying them |
 | `-h`, `--help` | Show help |

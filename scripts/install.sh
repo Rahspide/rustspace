@@ -63,16 +63,23 @@ Usage: scripts/install.sh [options]
   --llm-provider NAME pick the chat endpoint without a terminal: openai,
                       anthropic, gemini, mistral, deepseek, openrouter, groq,
                       xai, together, fireworks, ollama, lmstudio, vllm,
-                      llamacpp, custom or none; the address, protocol and
-                      default model come from the preset, none removes the
-                      LLM settings. Works with --llm-key, --llm-model and
-                      --llm-url; the local presets default to a server on
-                      this host (host.docker.internal).
+                      llamacpp, custom, auto or none; the address, protocol
+                      and default model come from the preset, none removes
+                      the LLM settings. auto scans this machine and the LAN
+                      (scripts/find-llm.sh) and takes the first server the
+                      container can reach: Ollama, LM Studio, vLLM, llama.cpp,
+                      then anything OpenAI-compatible. Works with --llm-key,
+                      --llm-model and --llm-url.
   --llm-key KEY       key for --llm-provider (local servers need none)
-  --llm-model NAME    model for --llm-provider (default: the preset's;
-                      required for a local server, name a loaded model)
+  --llm-model NAME    model for --llm-provider (default: the preset's, or the
+                      first the server reports; required for a local server
+                      and for auto)
   --llm-url URL       address of the server, with any --llm-provider: it
-                      replaces the preset's address (required with custom)
+                      replaces the preset's address and skips the auto scan
+                      (required with custom).
+                      A 127.0.0.1 or localhost address is written to the
+                      service as http://host.docker.internal:<port>, because
+                      inside the container 127.0.0.1 is the container.
   --llm-protocol P    openai or anthropic, only with --llm-provider custom
   --rotate-token      generate a new token even if the file already has one
   --no-start          prepare and index, but do not start the service
@@ -282,9 +289,8 @@ keep() {
 # Interactive setup: every question keeps the current value on Enter, and an
 # empty first answer means "leave it unset" where there is nothing to keep.
 # llm_preset: protocol|url|default model for a provider preset; local servers
-# have no model. The local address is only a proposal — the server may sit on
-# this host (host.docker.internal, compose maps host-gateway) or on the network,
-# so the wizard asks for it. The container's own 127.0.0.1 is not the host.
+# have no model. A local address is the one a person uses, 127.0.0.1 by
+# default; llm_service_url turns it into the address the container needs.
 llm_preset() {
   case $1 in
     openai)     printf 'openai|https://api.openai.com/v1|gpt-6.3-astra' ;;
@@ -297,17 +303,19 @@ llm_preset() {
     xai)        printf 'openai|https://api.x.ai/v1|grok-4.7' ;;
     together)   printf 'openai|https://api.together.ai/v1|MiniMaxAI/MiniMax-M3.1-Flash' ;;
     fireworks)  printf 'openai|https://api.fireworks.ai/inference/v1|accounts/fireworks/models/glm-5p3-flash' ;;
-    ollama)     printf 'openai|http://host.docker.internal:11434/v1|' ;;
-    lmstudio)   printf 'openai|http://host.docker.internal:1234/v1|' ;;
-    vllm)       printf 'openai|http://host.docker.internal:8000/v1|' ;;
-    llamacpp)   printf 'openai|http://host.docker.internal:8080/v1|' ;;
+    ollama)     printf 'openai|http://127.0.0.1:11434/v1|' ;;
+    lmstudio)   printf 'openai|http://127.0.0.1:1234/v1|' ;;
+    vllm)       printf 'openai|http://127.0.0.1:8000/v1|' ;;
+    llamacpp)   printf 'openai|http://127.0.0.1:8080/v1|' ;;
     *) return 1 ;;
   esac
 }
 
+# llm_local means "the model runs next to this machine": no key, and the
+# address must be rewritten for the container.
 llm_local() {
   case $1 in
-    ollama | lmstudio | vllm | llamacpp) return 0 ;;
+    ollama | lmstudio | vllm | llamacpp | auto) return 0 ;;
   esac
   return 1
 }
@@ -321,6 +329,77 @@ llm_url_norm() {
 
 llm_url_valid() { [[ $1 =~ ^https?://[^/[:space:]]+ ]]; }
 
+# llm_service_url rewrites a loopback address to the one a container can use:
+# 127.0.0.1 inside the container is the container itself, not this machine.
+llm_service_url() {
+  local url=$1 scheme rest host path port
+  scheme=${url%%://*}
+  rest=${url#*://}
+  host=${rest%%/*}
+  path=${rest#"$host"}
+  case $host in
+    127.0.0.1 | 127.0.0.1:* | localhost | localhost:* | 0.0.0.0 | 0.0.0.0:* | "[::1]" | "[::1]":*) ;;
+    *) printf '%s' "$url"; return 0 ;;
+  esac
+  port=""
+  if [[ $host == *:* ]]; then port=${host##*:}; fi
+  if [[ -z $port ]]; then
+    case $scheme in https) port=443 ;; *) port=80 ;; esac
+  fi
+  printf '%s://host.docker.internal:%s%s' "$scheme" "$port" "$path"
+}
+
+# llm_warn_loopback warns when a loopback address answers nowhere else: the
+# container then cannot see the server. It is a warning, not a refusal.
+llm_warn_loopback() {
+  local url=$1 host port answer
+  host=${url#*://}
+  host=${host%%/*}
+  case $host in 127.0.0.1 | 127.0.0.1:* | localhost | localhost:*) ;; *) return 0 ;; esac
+  port=""
+  if [[ $host == *:* ]]; then port=${host##*:}; fi
+  [[ -n $port ]] || port=80
+  answer=$(bash "$ROOT/scripts/find-llm.sh" --lan-check "$port" 2>/dev/null) || answer=""
+  [[ -z $answer ]] || return 0
+  say "warning: $url answers on loopback only; the container cannot see it —"
+  say "  start the server on 0.0.0.0 (for Ollama OLLAMA_HOST=0.0.0.0) or point at a server on the network"
+}
+
+# llm_scan fills LLM_SCAN with the servers find-llm.sh found, one record per
+# entry: url, container_url, kind, reachable, models.
+llm_scan() {
+  local out line
+  LLM_SCAN=()
+  out=$(bash "$ROOT/scripts/find-llm.sh" --tsv) || true
+  while IFS= read -r line; do
+    [[ -n $line ]] || continue
+    LLM_SCAN+=("$line")
+  done <<<"$out"
+  ((${#LLM_SCAN[@]} > 0))
+}
+
+# llm_auto_pick prints "url<TAB>model" of the best reachable server: this
+# machine first, then the LAN by address, and on one address by kind.
+llm_auto_pick() {
+  bash "$ROOT/scripts/find-llm.sh" --tsv | awk -F'\t' '
+    $4 != "yes" { next }
+    {
+      host = $1
+      sub(/^[a-zA-Z]+:\/\//, "", host)
+      sub(/[:/].*/, "", host)
+      origin = (host == "127.0.0.1") ? 0 : 1
+      split(host, oct, ".")
+      ip = sprintf("%03d%03d%03d%03d", oct[1], oct[2], oct[3], oct[4])
+      if (origin == 0) ip = "000000000000"
+      rank = 5
+      if ($3 == "ollama") rank = 1
+      else if ($3 == "lmstudio") rank = 2
+      else if ($3 == "vllm") rank = 3
+      else if ($3 == "llamacpp") rank = 4
+      printf "%d\t%s\t%d\t%s\t%s\n", origin, ip, rank, $1, $5
+    }' | sort -t$'\t' -k1,1n -k2,2 -k3,3n | head -n 1 | cut -f4,5
+}
+
 llm_url_label() {
   case $1 in
     ollama) printf 'Ollama URL' ;;
@@ -333,12 +412,14 @@ llm_url_label() {
 
 valid_llm_name() {
   local name=$1 p
+  [[ $name == auto ]] && return 0
   for p in "${LLM_PRESETS[@]}"; do [[ $p == "$name" ]] && return 0; done
   return 1
 }
 
 llm_menu() {
   local i n name proto url model
+  say "  0) Find local model servers — scans this machine and the LAN"
   for i in "${!LLM_PRESETS[@]}"; do
     n=$((i + 1))
     name=${LLM_PRESETS[$i]}
@@ -363,13 +444,18 @@ remove_var() {
   mv -f -- "$tmp" "$TOKEN_FILE"
 }
 
-llm_store() {  # protocol url model key
+llm_store() {  # protocol url model key; url is the one the person gave
+  local service_url
+  service_url=$(llm_service_url "$2")
   write_var RUSTSPACE_LLM_PROTOCOL "$1"
-  write_var RUSTSPACE_LLM_URL "$2"
+  write_var RUSTSPACE_LLM_URL "$service_url"
   write_var RUSTSPACE_LLM_MODEL "$3"
   write_var RUSTSPACE_LLM_KEY "$4"
   CONFIGURED+=(RUSTSPACE_LLM_PROTOCOL RUSTSPACE_LLM_URL RUSTSPACE_LLM_MODEL RUSTSPACE_LLM_KEY)
-  say "wrote the LLM endpoint: $1 $2, model ${3:-unset}${4:+, key set}"
+  say "wrote the LLM endpoint: $1 $service_url, model ${3:-unset}${4:+, key set}"
+  if [[ $service_url != "$2" ]]; then
+    say "  $2 is loopback; the container reaches this machine at $service_url"
+  fi
 }
 
 llm_clear() {
@@ -386,31 +472,94 @@ llm_clear() {
   fi
 }
 
+# choose_scan_llm offers the servers find-llm.sh reported. A server the
+# container cannot reach is listed but not selectable. Returns 1 to go back.
+choose_scan_llm() {
+  local i pick url container_url kind reachable models model first
+  if ! llm_scan; then
+    say "no local model server answered on this machine or the LAN"
+    say "  start one (Ollama, LM Studio, vLLM, llama.cpp) or enter its address with m"
+    return 1
+  fi
+  while :; do
+    say "model servers found:"
+    for i in "${!LLM_SCAN[@]}"; do
+      IFS=$'\t' read -r url container_url kind reachable models <<<"${LLM_SCAN[$i]}"
+      if [[ $reachable == yes ]]; then
+        say "  $((i + 1))) $url ($kind) — models: ${models:-none named}"
+      else
+        say "  $((i + 1))) $url ($kind) — models: ${models:-none named} — the container cannot reach it"
+      fi
+    done
+    say "  m) type an address, 0) back to the provider list"
+    ask "Server (number, m, or 0)" ""
+    case $ANSWER in
+      '' | 0) return 1 ;;
+      m | M)
+        while :; do
+          ask "LLM URL" ""
+          url=$(llm_url_norm "$ANSWER")
+          if llm_url_valid "$url"; then break; fi
+          say "an address starts with http:// or https:// and names a host, for example http://127.0.0.1:11434/v1"
+        done
+        llm_warn_loopback "$url"
+        models=""
+        break
+        ;;
+    esac
+    if [[ $ANSWER =~ ^[0-9]+$ ]] && ((ANSWER >= 1 && ANSWER <= ${#LLM_SCAN[@]})); then
+      pick=${LLM_SCAN[$((ANSWER - 1))]}
+      IFS=$'\t' read -r url container_url kind reachable models <<<"$pick"
+      if [[ $reachable != yes ]]; then
+        say "$url answers on loopback only, so the container cannot reach it:"
+        say "  start the server on 0.0.0.0 (for Ollama OLLAMA_HOST=0.0.0.0), pick a server on the network, or use m"
+        continue
+      fi
+      break
+    fi
+    say "expected a server number, m, or 0"
+  done
+  first=${models%%,*}
+  while :; do
+    ask "LLM model" "$first"
+    model=${ANSWER:-$first}
+    [[ -n $model ]] && break
+    say "a local provider needs the name of a loaded model, for example llama3.2"
+  done
+  llm_store openai "$url" "$model" ""
+}
+
 choose_llm() {
   local choice name proto url model key cur cur_key label candidate
   say "LLM provider for the chat endpoint (Enter keeps the current settings):"
-  say "  The four local presets ask for the server address: host.docker.internal"
-  say "  when the server runs on this host, its own address when the server sits"
-  say "  on the network — or pick 15 for any other endpoint."
+  say "  The four local presets ask for the server address: 127.0.0.1 on this"
+  say "  machine, the server's own address on the network, or 15 for anything"
+  say "  else. 0 scans for servers that are already running."
   llm_menu
   while :; do
     ask "LLM provider (number or name)" ""
     if [[ -z $ANSWER ]]; then return 0; fi
     choice=$ANSWER
+    if [[ $choice == 0 ]]; then
+      if choose_scan_llm; then return 0; fi
+      llm_menu
+      continue
+    fi
     if [[ $choice =~ ^[0-9]+$ ]] && ((choice >= 1 && choice <= ${#LLM_PRESETS[@]})); then
       name=${LLM_PRESETS[choice - 1]}
       break
     fi
     if valid_llm_name "$choice"; then name=$choice; break; fi
-    say "expected a number from 1 to ${#LLM_PRESETS[@]} or a provider name"
+    say "expected a number from 0 to ${#LLM_PRESETS[@]} or a provider name"
   done
   if [[ $name == none ]]; then llm_clear; return 0; fi
   if [[ $name == custom ]]; then
     while :; do
       ask "LLM URL" "$(read_var RUSTSPACE_LLM_URL)"
-      if [[ -n $ANSWER ]]; then url=$ANSWER; break; fi
+      if [[ -n $ANSWER ]]; then url=$(llm_url_norm "$ANSWER"); break; fi
       say "an address is required"
     done
+    llm_warn_loopback "$url"
     while :; do
       ask "LLM protocol (openai or anthropic)" "$(read_var RUSTSPACE_LLM_PROTOCOL)"
       proto=${ANSWER:-openai}
@@ -433,8 +582,9 @@ choose_llm() {
           url=$candidate
           break
         fi
-        say "an address starts with http:// or https:// and names a host, for example http://192.168.1.50:11434/v1"
+        say "an address starts with http:// or https:// and names a host, for example http://127.0.0.1:11434/v1"
       done
+      llm_warn_loopback "$url"
     fi
     if [[ -z $model ]]; then cur=$(read_var RUSTSPACE_LLM_MODEL); else cur=$model; fi
     while :; do
@@ -460,6 +610,26 @@ llm_resolve() {
   local model
   if [[ $LLM_PROVIDER == none ]]; then
     LLM_PROTOCOL=none
+    return 0
+  fi
+  if [[ $LLM_PROVIDER == auto ]]; then
+    # auto names no address: it takes the first reachable server the finder
+    # reports, unless --llm-url says where to look.
+    LLM_PROTOCOL=openai
+    if [[ -n $LLM_URL_ARG ]]; then
+      [[ -n $LLM_MODEL_ARG ]] ||
+        die 1 "--llm-provider auto with --llm-url needs --llm-model: the name of the loaded model"
+      LLM_URL=$(llm_url_norm "$LLM_URL_ARG")
+      LLM_MODEL=$LLM_MODEL_ARG
+      return 0
+    fi
+    local picked
+    picked=$(llm_auto_pick) || picked=""
+    [[ -n $picked ]] ||
+      die 1 "no local model server answered on this machine or the LAN; pass --llm-url and --llm-model to name the endpoint"
+    LLM_URL=${picked%%$'\t'*}
+    picked=${picked#*$'\t'}
+    LLM_MODEL=${LLM_MODEL_ARG:-${picked%%,*}}
     return 0
   fi
   if [[ $LLM_PROVIDER == custom ]]; then
@@ -648,8 +818,14 @@ plan() {
       elif [[ -n $LLM_KEY_ARG ]]; then
         key_state="key set, not printed"
       fi
+      local service_url
+      service_url=$(llm_service_url "$LLM_URL")
       echo "  llm:             protocol $LLM_PROTOCOL, url $LLM_URL,"
       echo "                   model ${LLM_MODEL:-unset} ($key_state)"
+      if [[ $service_url != "$LLM_URL" ]]; then
+        echo "                   the container gets $service_url"
+        echo "                   (127.0.0.1 in a container is the container itself)"
+      fi
     fi
     echo "  steps:           write token file, write override, compose build,"
     echo "                   rustspace index, compose up -d, health wait <=120s,"
@@ -685,9 +861,10 @@ plan() {
       local key_set=false key_required
       if [[ -n $LLM_KEY_ARG ]]; then key_set=true; fi
       if llm_local "$LLM_PROVIDER"; then key_required=false; else key_required=true; fi
-      llm_json=$(printf '{"provider":%s,"protocol":%s,"url":%s,"model":%s,"key_required":%s,"key_set":%s}' \
+      llm_json=$(printf '{"provider":%s,"protocol":%s,"url":%s,"container_url":%s,"model":%s,"key_required":%s,"key_set":%s}' \
         "$(json_str "$LLM_PROVIDER")" "$(json_str "$LLM_PROTOCOL")" \
-        "$(json_str "$LLM_URL")" "$(json_str "$LLM_MODEL")" "$key_required" "$key_set")
+        "$(json_str "$LLM_URL")" "$(json_str "$(llm_service_url "$LLM_URL")")" \
+        "$(json_str "$LLM_MODEL")" "$key_required" "$key_set")
     fi
     printf '{"ok":true,"dry_run":true,"mcp_url":%s,"dashboard_url":%s,"token_file":%s,"token_env":"RUSTSPACE_MCP_TOKEN","skills_dirs":%s,"compose_project":%s,"llm":%s,"plan":[%s]}\n' \
       "$(json_str "http://127.0.0.1:$MCP_PORT/mcp")" \
@@ -846,7 +1023,7 @@ main() {
     die 2 "--configure needs an interactive terminal: stdin is not a TTY. Set the values in $TOKEN_FILE or pass flags instead; nothing was changed."
   fi
   if [[ -n $LLM_PROVIDER ]]; then
-    valid_llm_name "$LLM_PROVIDER" || die 1 "unknown --llm-provider '$LLM_PROVIDER'; expected one of: ${LLM_PRESETS[*]}"
+    valid_llm_name "$LLM_PROVIDER" || die 1 "unknown --llm-provider '$LLM_PROVIDER'; expected one of: ${LLM_PRESETS[*]} auto"
   elif [[ -n $LLM_URL_ARG$LLM_PROTOCOL_ARG$LLM_KEY_ARG$LLM_MODEL_ARG ]]; then
     die 1 "--llm-key, --llm-model, --llm-url and --llm-protocol need --llm-provider"
   fi
