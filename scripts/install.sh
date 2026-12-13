@@ -65,7 +65,8 @@ Usage: scripts/install.sh [options]
                       default model come from the preset, none removes the
                       LLM settings. Works with --llm-key and --llm-model.
   --llm-key KEY       key for --llm-provider (local servers need none)
-  --llm-model NAME    model for --llm-provider (default: the preset's)
+  --llm-model NAME    model for --llm-provider (default: the preset's;
+                      required for a local server, name a loaded model)
   --llm-url URL       address, required with --llm-provider custom
   --llm-protocol P    openai or anthropic, only with --llm-provider custom
   --rotate-token      generate a new token even if the file already has one
@@ -276,6 +277,8 @@ keep() {
 # Interactive setup: every question keeps the current value on Enter, and an
 # empty first answer means "leave it unset" where there is nothing to keep.
 # protocol|url|default model for a provider preset; local servers have no model.
+# A local server is reached at host.docker.internal (compose maps host-gateway),
+# the container's own 127.0.0.1 is not the machine running the server.
 llm_preset() {
   case $1 in
     openai)     printf 'openai|https://api.openai.com/v1|gpt-6.3-astra' ;;
@@ -288,12 +291,19 @@ llm_preset() {
     xai)        printf 'openai|https://api.x.ai/v1|grok-4.7' ;;
     together)   printf 'openai|https://api.together.ai/v1|MiniMaxAI/MiniMax-M3.1-Flash' ;;
     fireworks)  printf 'openai|https://api.fireworks.ai/inference/v1|accounts/fireworks/models/glm-5p3-flash' ;;
-    ollama)     printf 'openai|http://127.0.0.1:11434/v1|' ;;
-    lmstudio)   printf 'openai|http://127.0.0.1:1234/v1|' ;;
-    vllm)       printf 'openai|http://127.0.0.1:8000/v1|' ;;
-    llamacpp)   printf 'openai|http://127.0.0.1:8080/v1|' ;;
+    ollama)     printf 'openai|http://host.docker.internal:11434/v1|' ;;
+    lmstudio)   printf 'openai|http://host.docker.internal:1234/v1|' ;;
+    vllm)       printf 'openai|http://host.docker.internal:8000/v1|' ;;
+    llamacpp)   printf 'openai|http://host.docker.internal:8080/v1|' ;;
     *) return 1 ;;
   esac
+}
+
+llm_local() {
+  case $1 in
+    ollama | lmstudio | vllm | llamacpp) return 0 ;;
+  esac
+  return 1
 }
 
 valid_llm_name() {
@@ -334,7 +344,7 @@ llm_store() {  # protocol url model key
   write_var RUSTSPACE_LLM_MODEL "$3"
   write_var RUSTSPACE_LLM_KEY "$4"
   CONFIGURED+=(RUSTSPACE_LLM_PROTOCOL RUSTSPACE_LLM_URL RUSTSPACE_LLM_MODEL RUSTSPACE_LLM_KEY)
-  say "wrote the LLM endpoint: $1 $2, model ${3:-unset}, key ${4:+set}"
+  say "wrote the LLM endpoint: $1 $2, model ${3:-unset}${4:+, key set}"
 }
 
 llm_clear() {
@@ -354,6 +364,8 @@ llm_clear() {
 choose_llm() {
   local choice name proto url model key cur cur_key
   say "LLM provider for the chat endpoint (Enter keeps the current settings):"
+  say "  A local server on this host is reached at host.docker.internal;"
+  say "  one reachable over the network, by its own address (15)."
   llm_menu
   while :; do
     ask "LLM provider (number or name)" ""
@@ -387,8 +399,12 @@ choose_llm() {
   else
     IFS='|' read -r proto url model <<<"$(llm_preset "$name")"
     if [[ -z $model ]]; then cur=$(read_var RUSTSPACE_LLM_MODEL); else cur=$model; fi
-    ask "LLM model" "$cur"
-    model=${ANSWER:-$cur}
+    while :; do
+      ask "LLM model" "$cur"
+      model=${ANSWER:-$cur}
+      if [[ -n $model ]]; then break; fi
+      say "a local provider needs the name of a loaded model, for example llama3.2; enter it"
+    done
   fi
   cur_key=$(read_var RUSTSPACE_LLM_KEY)
   case $name in
@@ -422,6 +438,9 @@ llm_resolve() {
     openai | anthropic) ;;
     *) die 1 "--llm-protocol must be openai or anthropic, got '$LLM_PROTOCOL'" ;;
   esac
+  if [[ -z $LLM_MODEL ]] && llm_local "$LLM_PROVIDER"; then
+    die 1 "a local provider needs --llm-model: the name of the loaded model, for example llama3.2"
+  fi
 }
 
 llm_apply() {
@@ -585,7 +604,11 @@ plan() {
       echo "  llm:             none, the four RUSTSPACE_LLM_* lines are removed"
     elif [[ -n $LLM_PROVIDER ]]; then
       local key_state="no key"
-      if [[ -n $LLM_KEY_ARG ]]; then key_state="key set, not printed"; fi
+      if llm_local "$LLM_PROVIDER" && [[ -z $LLM_KEY_ARG ]]; then
+        key_state="no key needed for a local server"
+      elif [[ -n $LLM_KEY_ARG ]]; then
+        key_state="key set, not printed"
+      fi
       echo "  llm:             protocol $LLM_PROTOCOL, url $LLM_URL,"
       echo "                   model ${LLM_MODEL:-unset} ($key_state)"
     fi
@@ -620,11 +643,12 @@ plan() {
     if [[ $LLM_PROVIDER == none ]]; then
       llm_json='{"provider":"none","cleared":true}'
     elif [[ -n $LLM_PROVIDER ]]; then
-      local key_set=false
+      local key_set=false key_required
       if [[ -n $LLM_KEY_ARG ]]; then key_set=true; fi
-      llm_json=$(printf '{"provider":%s,"protocol":%s,"url":%s,"model":%s,"key_set":%s}' \
+      if llm_local "$LLM_PROVIDER"; then key_required=false; else key_required=true; fi
+      llm_json=$(printf '{"provider":%s,"protocol":%s,"url":%s,"model":%s,"key_required":%s,"key_set":%s}' \
         "$(json_str "$LLM_PROVIDER")" "$(json_str "$LLM_PROTOCOL")" \
-        "$(json_str "$LLM_URL")" "$(json_str "$LLM_MODEL")" "$key_set")
+        "$(json_str "$LLM_URL")" "$(json_str "$LLM_MODEL")" "$key_required" "$key_set")
     fi
     printf '{"ok":true,"dry_run":true,"mcp_url":%s,"dashboard_url":%s,"token_file":%s,"token_env":"RUSTSPACE_MCP_TOKEN","skills_dirs":%s,"compose_project":%s,"llm":%s,"plan":[%s]}\n' \
       "$(json_str "http://127.0.0.1:$MCP_PORT/mcp")" \
