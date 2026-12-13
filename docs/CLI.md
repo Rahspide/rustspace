@@ -2,29 +2,106 @@ English | [简体中文](../zh/CLI.md) | [Русский](../ru/CLI.md)
 
 # CLI reference
 
-The executable is `rustspace`; Cargo runs it with `cargo run -- <command>`. With no command, it starts `serve`.
+Run the executable as `rustspace`; Cargo invokes it with `cargo run -- <command>`. With no command, `serve` runs. The process reads its Rustspace configuration from the environment before dispatching the command. For each `RUSTSPACE_<NAME>`, it prefers the new name over the legacy `SKILLROUTER_<NAME>`; a legacy read logs a deprecation warning. The data root uses `XDG_DATA_HOME`, or `$HOME/.local/share` when unset. Defaults include `rustspace/index.db`, `rustspace/skillrouter.db`, `rustspace/evidence.db`, and `rustspace/evolution` beneath that root. `RUSTSPACE_DIRS` is a comma-separated skill directory list; unset uses `.agents/skills`, `.claude/skills`, and `.local/optional-skills` under `HOME`. See [Configuration lookup order](#configuration-lookup-order) for variable precedence and defaults.
 
-| Command | Flags | Behavior |
-|---|---|---|
-| `init` | `--store PATH`, `--evidence PATH` | Idempotently provisions registry and evidence schemas. |
-| `index` | `--quiet` | Rebuilds the search index; normal mode prints JSON statistics. Quiet mode prints only a changed-index summary. |
-| `search <query>` | `--limit N`, `--json` | Searches indexed skills; default limit is 10. JSON emits the `SearchResponse`; text mode prints score and name. |
-| `serve` | — | Starts MCP and dashboard listeners. |
-| `serve-mcp` | — | Starts MCP only. |
-| `serve-dashboard` | — | Starts dashboard only. |
-| `metrics` | `--statsd HOST:PORT`, `--out PATH` | Prints Prometheus text; optional UDP StatsD output and timestamped rotating file append. |
-| `evolution` | `--limit N`, `--dry-run` | Drains analyzer suggestions into evolution intake; default limit 100. Dry run only counts. |
-| `evolve` | `--drain`, `--limit N`, `--apply ID\|all`, `--admit ID\|all`, `--source-validated` | Re-analyzes stale entries and drains/ authors candidates, explicitly admits candidates, or applies staged action(s). Default limit 100. |
+## Commands
 
-Examples:
+### `init`
 
 ```sh
-rustspace init
-rustspace index
+rustspace init [--store PATH] [--evidence PATH]
+```
+
+Create or initialize the store and evidence schemas. Paths default to `RUSTSPACE_LEGACY_STORE` and `RUSTSPACE_EVOLUTION_EVIDENCE_DB_PATH` (or their configuration defaults). Prints the selected `store:` and `evidence:` paths to stdout. Missing option values, unknown flags, missing store configuration, and schema failures return an error on stderr.
+
+### `index`
+
+```sh
+rustspace index [--quiet]
+```
+
+Scan configured skill directories and rebuild the index database. Without flags, print pretty JSON indexing statistics to stdout. `--quiet` suppresses output when nothing changed; otherwise print one summary line with scanned, added, updated, removed, embedded counts and elapsed time. Errors go to stderr.
+
+### `search`
+
+```sh
+rustspace search <query> [--limit N] [--json]
+```
+
+Search the local index. The default result limit is 10. `--limit N` sets a parsed unsigned limit; query words are joined with spaces, so quote a multiword query conventionally. `--json` prints one compact `SearchResponse` JSON value; without it, each result prints a score and name. An empty query, invalid limit, database failure, or serialization failure returns an error on stderr.
+
+```sh
 rustspace search "debug a flaky test" --limit 5 --json
-rustspace evolution --dry-run --limit 20
-rustspace evolve --drain
+```
+
+### `serve`, `serve-mcp`, `serve-dashboard`
+
+```sh
+rustspace serve
+rustspace serve-mcp
+rustspace serve-dashboard
+```
+
+`serve` provisionally initializes configured legacy and evidence schemas, then starts MCP and dashboard servers concurrently. `serve-mcp` starts MCP only; `serve-dashboard` starts the HTTP dashboard only. MCP defaults to `127.0.0.1:8081` and dashboard to `127.0.0.1:7788`; configure their addresses with `RUSTSPACE_MCP_ADDR` and `RUSTSPACE_DASHBOARD_ADDR`. Schema provisioning failures are warnings in server mode. Startup/runtime errors go to stderr; successful servers remain in the foreground and print no command result to stdout.
+
+### `metrics`
+
+```sh
+rustspace metrics [--statsd HOST:PORT] [--out PATH]
+```
+
+Print a Prometheus text block to stdout. `--statsd HOST:PORT` also sends gauge values over UDP to the supplied endpoint. `--out PATH` appends the block with a timestamp header and rotates the log by size. `RUSTSPACE_METRICS_LOG_MAX_BYTES` and `RUSTSPACE_METRICS_LOG_KEEP` set rotation limits; defaults are 1 MiB and 10 rotated files. Unknown flags, missing values, file errors, or UDP errors return an error on stderr. Unreadable index data is reported in tracing logs and yields down/zero gauges.
+
+```sh
+rustspace metrics --out ./metrics.prom --statsd 127.0.0.1:8125
+```
+
+### `evolution`
+
+```sh
+rustspace evolution [--limit N] [--dry-run]
+```
+
+Drain analyzer suggestions into jobs, packets, and candidates. The default limit is 100. `--dry-run` counts pending tasks, prints the count to stdout, and writes nothing. Normal mode prints task/job/packet/candidate and merged/rejected/skipped counts. Errors go to stderr.
+
+### `evolve`
+
+```sh
+rustspace evolve --drain [--limit N]
+rustspace evolve --admit CANDIDATE_ID|all [--source-validated]
+rustspace evolve --apply ACTION_ID|all
+```
+
+`--limit N` sets the work limit (default 100). `--drain` retries stale analyses, drains intake and authors candidates into staging; it does not apply staged actions. `--admit ID|all` admits selected candidates. `--source-validated` is valid only with `--admit` and records the operator's source-validation assertion. `--apply ID|all` applies one or all staged actions; each success reports action, skill, generation, hash prefix, backup and active path. An empty apply selection prints that nothing is staged. Per-action apply failures go to stderr; if any action is refused, the command exits with an error after processing selections. The command requires exactly one operation mode; invalid combinations and missing values fail to stderr.
+
+```sh
+rustspace evolve --drain --limit 20
+rustspace evolve --admit CANDIDATE_ID --source-validated
 rustspace evolve --apply ACTION_ID
 ```
 
-`--source-validated` applies only with `--admit`; it is an operator assertion. `evolve --drain` stages work but never applies it. Unknown commands and invalid flags fail with an error. See [Evolution](EVOLUTION.md) for admission and apply safety.
+## Configuration lookup order
+
+`Config::from_env` runs before command dispatch. For supported Rustspace names, the lookup order is `RUSTSPACE_NAME`, then legacy `SKILLROUTER_NAME`, then the default. A present new-name value wins even when blank. Path and nonblank helpers treat whitespace-only values as unset; plain string settings may remain blank. Legacy-name reads emit a deprecation warning. The following variables are read by the CLI configuration:
+
+| Variable | Purpose and default |
+|---|---|
+| `RUSTSPACE_DIRS` | Comma-separated skill directories; default directories are `.agents/skills`, `.claude/skills`, and `.local/optional-skills` under `HOME` (or `.` if missing). |
+| `XDG_DATA_HOME` | Data directory root; defaults to `$HOME/.local/share` (or `./.local/share` if `HOME` is missing). |
+| `RUSTSPACE_DB` | Search index path; default `$XDG_DATA_HOME/rustspace/index.db`. |
+| `RUSTSPACE_LEGACY_STORE` | Legacy store path; defaults to `$XDG_DATA_HOME/rustspace/skillrouter.db`. |
+| `RUSTSPACE_EVOLUTION_EVIDENCE_DB_PATH` | Evidence DB path; defaults beside the legacy store as `evidence.db`. |
+| `RUSTSPACE_EVOLUTION_STORAGE_ROOT` | Evolution artifacts root; appends `.openspace/evolution` to the configured value. |
+| `RUSTSPACE_EMBEDDING_BASE_URL` | Embedding API base URL; defaults to empty. |
+| `RUSTSPACE_EMBEDDING_MODEL` | Embedding model; defaults to empty. |
+| `RUSTSPACE_EMBEDDING_API_KEY` | Embedding API key; defaults to empty. |
+| `RUSTSPACE_MCP_ADDR` | MCP listener; defaults to `127.0.0.1:8081`. |
+| `RUSTSPACE_DASHBOARD_ADDR` | Dashboard listener; defaults to `127.0.0.1:7788`. |
+| `RUSTSPACE_DASHBOARD_DIST` | Optional frontend `dist` directory; unset disables built frontend serving. |
+| `RUSTSPACE_LLM_URL`, `RUSTSPACE_LLM_MODEL`, `RUSTSPACE_LLM_KEY` | Chat endpoint, model, and bearer key; each defaults to empty. |
+
+## Output and exit status
+
+Commands send normal results to stdout. Diagnostics from `anyhow` and per-action refusal messages go to stderr; tracing output follows the configured tracing subscriber and `RUST_LOG` filter (default `info`). The CLI does not define custom numeric exit codes: successful completion returns status 0, and a propagated error returns nonzero. Long-running server commands keep running until a server task exits or fails.
+
+Unknown commands print the accepted command names in an error. See [Evolution](EVOLUTION.md) for admission and apply behavior, and [HTTP API](HTTP_API.md) for dashboard endpoints.
