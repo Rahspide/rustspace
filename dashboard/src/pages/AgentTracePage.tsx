@@ -1,3 +1,4 @@
+import i18n from '../i18n';
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
@@ -33,7 +34,7 @@ function truncate(value: string, max = 220): string {
 function humanize(value: string): string {
   const normalized = value.replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim();
   if (!normalized) {
-    return 'Unknown';
+    return i18n.t('common.unknown');
   }
   return normalized.replace(/\b\w/g, (char) => char.toUpperCase());
 }
@@ -44,7 +45,7 @@ function formatTime(value?: string | null): string {
   }
   const date = new Date(value);
   if (!Number.isNaN(date.getTime())) {
-    return new Intl.DateTimeFormat('zh-CN', {
+    return new Intl.DateTimeFormat(i18n.language, {
       month: '2-digit',
       day: '2-digit',
       hour: '2-digit',
@@ -53,10 +54,6 @@ function formatTime(value?: string | null): string {
     }).format(date);
   }
   return value;
-}
-
-function metricHint(count: number, singular: string, plural = `${singular}s`): string {
-  return `${count} ${count === 1 ? singular : plural}`;
 }
 
 function TraceMetric({ label, value, hint }: TraceMetricProps) {
@@ -148,8 +145,8 @@ function DetailMetaLine({ event }: { event: WorkflowTraceEvent }) {
   const parts = [
     `#${event.sequence}`,
     formatTime(event.timestamp),
-    humanize(event.harness),
-    event.status ? humanize(event.status) : null,
+    i18n.t(`harness.${event.harness}`, { defaultValue: event.harness }),
+    event.status ? i18n.t(`status.${event.status}`, { defaultValue: event.status }) : null,
   ].filter(Boolean);
   return <div className="trace-meta-line">{parts.join(' · ')}</div>;
 }
@@ -229,7 +226,7 @@ function eventMatches(event: WorkflowTraceEvent, query: string): boolean {
 }
 
 function basisItems(event: WorkflowTraceEvent): string[] {
-  return event.based_on.length > 0 ? event.based_on : ['No explicit basis was recorded for this event.'];
+  return event.based_on.length > 0 ? event.based_on : [i18n.t('agentTrace.noBasis')];
 }
 
 function eventSubtitle(event: WorkflowTraceEvent): string {
@@ -237,7 +234,7 @@ function eventSubtitle(event: WorkflowTraceEvent): string {
     event.agent_name,
     event.tool_name,
     event.backend ? humanize(event.backend) : null,
-    event.iteration ? `Iteration ${event.iteration}` : null,
+    event.iteration ? `${i18n.t('agentTrace.iteration')} ${event.iteration}` : null,
   ].filter(Boolean);
   return parts.join(' · ');
 }
@@ -255,7 +252,7 @@ function workflowLogFolderKey(workflow: WorkflowSummary): string {
 }
 
 function workflowLogFolderLabel(workflow: WorkflowSummary): string {
-  return workflow.log_folder_label || workflow.log_root_label || 'Unknown log folder';
+  return workflow.log_folder_label || workflow.log_root_label || i18n.t('agentTrace.unknownLogFolder');
 }
 
 function workflowRunLabel(workflow: WorkflowSummary): string {
@@ -380,7 +377,7 @@ export default function AgentTracePage() {
 
   if (loading) {
     return (
-      <div className="trace-page p-6">
+      <div className="trace-page page">
         <div className="trace-panel p-6 text-sm text-muted">{t('agentTrace.loading')}</div>
       </div>
     );
@@ -388,14 +385,14 @@ export default function AgentTracePage() {
 
   if (error || !workflow || !trace) {
     return (
-      <div className="trace-page p-6">
+      <div className="trace-page page">
         <div className="trace-panel p-6 text-sm text-danger">{error ?? t('agentTrace.notFound')}</div>
       </div>
     );
   }
 
   return (
-    <div className="trace-page p-6">
+    <div className="trace-page page">
       <div className="mx-auto max-w-[1560px] space-y-5">
         <section className="trace-hero space-y-5">
           <div className="flex flex-col gap-4 xl:flex-row xl:items-start xl:justify-between">
@@ -407,7 +404,7 @@ export default function AgentTracePage() {
               </div>
               <div>
                 <div className="trace-kicker">{workflow.task_id}</div>
-                <h1 className="mt-2 max-w-5xl text-4xl font-semibold leading-[1.05] text-ink lg:text-5xl">
+                <h1 className="mt-2 max-w-5xl text-3xl font-semibold font-mono leading-tight text-ink">
                   {workflow.task_name}
                 </h1>
                 <p className="mt-3 max-w-5xl text-base leading-7 text-muted">
@@ -415,12 +412,12 @@ export default function AgentTracePage() {
                 </p>
               </div>
             </div>
-            <div className="trace-panel w-full max-w-md p-4">
+            <div className="trace-panel w-full xl:max-w-md p-4">
               <div className="grid grid-cols-2 gap-4">
                 <TraceMetric label={t('agentTrace.started')} value={formatDate(workflow.start_time)} hint={formatDate(workflow.end_time)} />
-                <TraceMetric label={t('agentTrace.status')} value={humanize(workflow.status)} hint={metricHint(workflow.total_steps, 'tool step')} />
-                <TraceMetric label={t('agentTrace.events')} value={trace.summary.total_events} hint={metricHint(trace.summary.iterations.length, 'iteration')} />
-                <TraceMetric label={t('agentTrace.tools')} value={trace.summary.tools.length} hint={metricHint(trace.summary.agents.length, 'agent')} />
+                <TraceMetric label={t('agentTrace.status')} value={t(`status.${workflow.status}`, { defaultValue: workflow.status })} hint={t('common.steps', { count: workflow.total_steps })} />
+                <TraceMetric label={t('agentTrace.events')} value={trace.summary.total_events} hint={t('workflowDetail.iteration', { count: trace.summary.iterations.length })} />
+                <TraceMetric label={t('agentTrace.tools')} value={trace.summary.tools.length} hint={t('agentTrace.agentCount', { count: trace.summary.agents.length })} />
               </div>
             </div>
           </div>
@@ -476,7 +473,7 @@ export default function AgentTracePage() {
               <div className="flex flex-wrap gap-2">
                 <button
                   type="button"
-                  className={`trace-filter ${activeHarness === 'all' ? 'is-active' : ''}`}
+                  aria-pressed={activeHarness === 'all'} className={`trace-filter ${activeHarness === 'all' ? 'is-active' : ''}`}
                   onClick={() => setActiveHarness('all')}
                 >
                   {t('agentTrace.allHarnesses')} · {events.length}
@@ -485,19 +482,19 @@ export default function AgentTracePage() {
                   <button
                     type="button"
                     key={harness}
-                    className={`trace-filter ${activeHarness === harness ? 'is-active' : ''}`}
+                    aria-pressed={activeHarness === harness} className={`trace-filter ${activeHarness === harness ? 'is-active' : ''}`}
                     onClick={() => setActiveHarness(harness)}
                   >
                     <HarnessDot harness={harness} />
-                    {humanize(harness)} · {count}
+                    {t(`harness.${harness}`, { defaultValue: harness })} · {count}
                   </button>
                 ))}
               </div>
               <input
-                value={query}
+                type="search" aria-label={t('agentTrace.searchLabel')} value={query}
                 onChange={(event) => setQuery(event.target.value)}
                 placeholder={t('agentTrace.searchPlaceholder')}
-                className="trace-search min-w-[320px] px-3 py-2"
+                className="trace-search w-full xl:max-w-sm min-w-0 px-3 py-2"
               />
             </div>
           </div>
@@ -519,7 +516,7 @@ export default function AgentTracePage() {
                   <button
                     type="button"
                     key={event.event_id}
-                    className={`trace-event-row ${isSelected ? 'is-selected' : ''}`}
+                    aria-pressed={isSelected} className={`trace-event-row ${isSelected ? 'is-selected' : ''}`}
                     onClick={() => setSelectedId(event.event_id)}
                   >
                     <div className="flex items-start gap-3">
@@ -527,10 +524,10 @@ export default function AgentTracePage() {
                       <div className="min-w-0 flex-1">
                         <div className="flex flex-wrap items-center gap-2">
                           <HarnessDot harness={event.harness} />
-                          <span className="trace-kicker">{humanize(event.harness)}</span>
-                          {event.status ? <TraceChip tone={event.status === 'error' ? 'danger' : 'success'}>{humanize(event.status)}</TraceChip> : null}
+                          <span className="trace-kicker">{t(`harness.${event.harness}`, { defaultValue: event.harness })}</span>
+                          {event.status ? <TraceChip tone={event.status === 'error' || event.status === 'failed' ? 'danger' : event.status === 'success' || event.status === 'completed' ? 'success' : 'default'}>{t(`status.${event.status}`, { defaultValue: event.status })}</TraceChip> : null}
                         </div>
-                        <div className="mt-2 truncate text-base font-semibold text-ink">{event.title}</div>
+                        <div className="mt-2 break-words text-sm font-semibold text-ink">{event.title}</div>
                         <div className="mt-1 text-sm leading-6 text-muted">{eventSubtitle(event) || event.source}</div>
                         {summary ? (
                           <div className="mt-2 text-left text-sm leading-6 text-muted">{truncate(summary, 190)}</div>
@@ -552,7 +549,7 @@ export default function AgentTracePage() {
               <div className="flex flex-col">
                 <div className="border-b border-[color:var(--color-border)] p-5">
                   <DetailMetaLine event={selectedEvent} />
-                  <h2 className="mt-3 text-3xl font-semibold leading-tight text-ink">{selectedEvent.title}</h2>
+                  <h2 className="mt-3 text-xl font-semibold leading-tight text-ink">{selectedEvent.title}</h2>
                   {eventSummary(selectedEvent) ? (
                     <p className="mt-3 text-base leading-7 text-muted">{eventSummary(selectedEvent)}</p>
                   ) : null}

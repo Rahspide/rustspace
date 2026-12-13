@@ -22,8 +22,8 @@ export default function SkillVersionFilterBar({
   return (
     <div className="flex items-center gap-4 flex-wrap">
       <div className="flex items-center gap-2">
-        <label className="text-sm font-medium">{t('filter.origin')}</label>
-        <select
+        <label htmlFor="origin-filter" className="text-sm font-medium">{t('filter.origin')}</label>
+        <select id="origin-filter"
           value={originFilter}
           onChange={(event) => onOriginFilterChange(event.target.value)}
           className="border border-[color:var(--color-ink)] bg-transparent px-2 py-1 text-sm"
@@ -36,8 +36,8 @@ export default function SkillVersionFilterBar({
       </div>
 
       <div className="flex items-center gap-2">
-        <label className="text-sm font-medium">{t('filter.tags')}</label>
-        <select
+        <label htmlFor="tag-filter" className="text-sm font-medium">{t('filter.tags')}</label>
+        <select id="tag-filter"
           value={tagFilter}
           onChange={(event) => onTagFilterChange(event.target.value)}
           className="border border-[color:var(--color-ink)] bg-transparent px-2 py-1 text-sm"

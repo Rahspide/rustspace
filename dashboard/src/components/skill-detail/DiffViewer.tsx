@@ -182,9 +182,9 @@ export default function DiffViewer({ files }: DiffViewerProps) {
   }
 
   return (
-    <div className="flex overflow-hidden rounded-[16px] border border-[color:var(--color-ink)] bg-[color:var(--color-surface)]" style={{ maxHeight: 460 }}>
-      <nav className="w-[200px] min-w-[200px] border-r-2 border-[color:var(--color-border-dark)] overflow-y-auto bg-[color:var(--color-surface)] p-3">
-        <ul className="flex flex-col gap-2 text-xs font-mono" role="tablist" aria-label="Diff files" aria-orientation="vertical">
+    <div className="diff-layout">
+      <nav className="diff-files">
+        <ul className="flex flex-col gap-2 text-xs font-mono" role="tablist" aria-label={t('drawer.diff')} aria-orientation="vertical">
           {renderableFiles.map((file, idx) => (
             <li key={file.path}>
               <button
@@ -197,9 +197,9 @@ export default function DiffViewer({ files }: DiffViewerProps) {
                 aria-selected={idx === activeIndex}
                 aria-controls={activePanelId}
                 tabIndex={idx === activeIndex ? 0 : -1}
-                className={`w-full truncate rounded-full border px-3 py-2 text-left transition-all duration-200 ${
+                className={`w-full break-all rounded border px-3 py-2 text-left transition-all duration-200 ${
                   idx === activeIndex
-                    ? 'border-[color:var(--color-border-dark)] bg-[color:var(--color-border-dark)] font-bold text-[color:var(--color-ink)] shadow-[inset_0_0_0_1px_var(--color-ink)]'
+                    ? 'border-[color:var(--color-border-dark)] bg-[color:var(--color-border-dark)] font-bold text-[color:var(--color-ink)]'
                     : 'border-transparent bg-[color:var(--color-bg-page)] text-[color:var(--color-muted)] hover:border-[color:var(--color-border-dark)] hover:text-[color:var(--color-ink)]'
                 }`}
                 title={file.path}
@@ -217,7 +217,7 @@ export default function DiffViewer({ files }: DiffViewerProps) {
             const rows = buildSplitRows(hunk.lines, hunk.header);
             return (
               <div key={`${activeFile.path}-hunk-${hunkIdx}`}>
-                <div className="sticky top-0 z-10 grid grid-cols-[1fr_1fr] border-y border-[color:var(--color-ink)] bg-[#CBCADB] px-3 py-1.5 text-[color:var(--color-muted)] select-none">
+                <div className="sticky top-0 z-10 grid grid-cols-[1fr_1fr] border-y border-[color:var(--color-ink)] bg-paper px-3 py-1.5 text-[color:var(--color-muted)] select-none">
                   <div>{t('diffViewer.old')}</div>
                   <div>{t('diffViewer.new')}</div>
                 </div>
