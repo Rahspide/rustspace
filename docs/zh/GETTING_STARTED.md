@@ -27,7 +27,7 @@ docker compose -f compose.demo.yml build
 docker compose -f compose.demo.yml run --rm rustspace index
 ```
 
-此命令为 `skillrouter` 服务创建临时容器，重建索引后移除容器。`--rm` 移除的是该容器，不是命名数据卷。服务名称由 Compose 配置决定；请使用所选 Compose 文件中的准确服务名称。
+此命令为 `rustspace` 服务创建临时容器，重建索引后移除容器。`--rm` 移除的是该容器，不是命名数据卷。服务名称由 Compose 配置决定；请使用所选 Compose 文件中的准确服务名称。
 
 ```sh
 docker compose -f compose.demo.yml up -d
