@@ -23,7 +23,11 @@
 
 ## 交互式配置
 
-运行 `./scripts/install.sh --configure`，即可交互配置技能目录、端口、令牌、仪表板身份验证、LLM、向量嵌入、云端和词法权重。LLM 提供 16 个选项：OpenAI、Anthropic、Gemini、Mistral、DeepSeek、OpenRouter、Groq、xAI、Together、Fireworks、Ollama、LM Studio、vLLM、llama.cpp、自定义地址和不使用模型。选择提供商后只需输入密钥；模型会自动填入，也可以修改。对于 Ollama、LM Studio、vLLM 和 llama.cpp 这四种本地提供商，配置向导会询问服务器地址。按 Enter 可保留建议地址 `http://host.docker.internal:<端口>/v1`，也可以填写自定义地址，包括网络中的服务器地址，例如 `http://192.168.1.50:11434/v1`。服务运行在容器中，无法通过 `127.0.0.1` 访问宿主机，因此需要使用 `host.docker.internal`。地址必须以 `http://` 或 `https://` 开头并包含主机名；末尾的 `/` 会被移除。`--llm-url` 适用于所有预设提供商，并会替换预设地址。智能体可使用 `--llm-provider`、`--llm-key`、`--llm-model` 和 `--llm-url` 参数配置。设置写入仓库根目录下的 `.env` 和 `.rustspace-install.yml`。没有终端时，命令以代码 `2` 退出。
+运行 `./scripts/install.sh --configure`，即可交互配置技能目录、端口、令牌、仪表板身份验证、LLM、向量嵌入、云端和词法权重。LLM 提供 16 个选项：OpenAI、Anthropic、Gemini、Mistral、DeepSeek、OpenRouter、Groq、xAI、Together、Fireworks、Ollama、LM Studio、vLLM、llama.cpp、自定义地址和不使用模型。选择提供商后只需输入密钥；模型会自动填入，也可以修改。对于 Ollama、LM Studio、vLLM 和 llama.cpp 这四种本地提供商，配置向导建议使用 `http://127.0.0.1:<端口>/v1`，即您在本机直接访问服务器时使用的地址。按 Enter 可接受该地址，也可以自定义，例如将网络中的服务器设为 `http://server.local:11434/v1`。服务运行在容器中，其中的 `127.0.0.1` 指容器自身；因此，输入 `127.0.0.1` 或 `localhost` 后，安装程序会将服务配置改写为 `http://host.docker.internal:<端口>/v1`。计划和 JSON 中会同时显示两个地址：`llm.url` 和 `llm.container_url`。服务器必须允许来自 loopback 以外的连接，否则容器无法访问。请让服务器监听 `0.0.0.0`（Ollama 可设置 `OLLAMA_HOST=0.0.0.0`），或填写网络中的服务器地址。如果服务器仅监听 loopback，安装程序会发出警告，但不会中止。地址必须以 `http://` 或 `https://` 开头且包含主机名；末尾的 `/` 会被移除。
+
+菜单项 `0` 会运行 `scripts/find-llm.sh` 并列出找到的服务器。脚本会扫描本机和本地 `/24` 网段，通过 `GET /v1/models` 探测（Ollama 也可能响应 `GET /api/tags`），检查端口 11434（Ollama）、1234（LM Studio）、8000（vLLM）和 8080（llama.cpp）。需要安装 `curl`、`ip` 和 `xargs`。`--local-only` 仅扫描本机，`--ports` 可指定端口，`--tsv` 和 `--json` 可选择输出格式。`url` 是您熟悉的主机访问地址，`container_url` 是服务实际使用的地址；`reachable` 为 false 表示容器无法访问该服务器，这类服务器不会出现在可选项中。
+
+无终端时，`--llm-provider auto` 会以相同方式搜索，并选择容器可访问的第一个服务器：先检查本机，再检查网络。同一地址上的优先顺序为 Ollama、LM Studio、vLLM、llama.cpp，最后是其他兼容 OpenAI 的服务器。`--llm-model` 可覆盖自动选出的模型；`--llm-url` 则会跳过搜索。如果没有找到服务器，命令以代码 `1` 退出，并提示设置 `--llm-url`。`--llm-url` 适用于所有预设提供商，会替换预设地址，且同样会执行上述 `127.0.0.1` 改写。本地提供商还需要通过 `--llm-model` 指定已加载的模型。智能体可使用 `--llm-provider`、`--llm-key`、`--llm-model` 和 `--llm-url` 参数配置。设置写入仓库根目录下的 `.env` 和 `.rustspace-install.yml`。没有终端时，命令以代码 `2` 退出。
 
 ## 选项和退出代码
 
