@@ -24,7 +24,7 @@ Inspect actual timer schedules with the unit files before enabling them. Do not 
 
 `rustspace metrics` emits Prometheus text. `--statsd HOST:PORT` sends UDP metrics; `--out PATH` appends a timestamped block and rotates by size. `RUSTSPACE_METRICS_LOG_MAX_BYTES` defaults to 1048576 bytes and `RUSTSPACE_METRICS_LOG_KEEP` defaults to 10 rotated files. Rotation writes numbered siblings, with `.1` newest. The metrics timer unit can be configured with `--out` to retain local history.
 
-The parity scripts capture and compare a baseline. A compare result distinguishes pass, regression, and inconclusive outcomes; retain reports as operational evidence. The parity timer depends on a valid baseline and harness paths configured in its service.
+The parity scripts capture and compare a baseline. Results are pass, regression, or inconclusive; retain reports as operational evidence. The parity timer requires valid baseline and harness paths in its service configuration.
 
 ## Backup and rollback
 

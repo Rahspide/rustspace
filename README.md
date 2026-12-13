@@ -62,7 +62,7 @@ OpenCode (`opencode.json`):
 }
 ```
 
-Add `headers` when authentication is configured. Set `disabled` to `true` to disable the server entry.
+Set `disabled` to `true` to disable the server entry. Add `headers` when authentication is configured.
 
 ```json
 {
