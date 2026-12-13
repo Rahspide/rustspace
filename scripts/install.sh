@@ -26,7 +26,9 @@ usage() {
 Usage: scripts/install.sh [options]
 
   --skills-dir DIR    skill root(s) to index; comma-separated list
-                      (default: fixtures/demo-skills in this repository)
+                      (default: every existing one of ~/.agents/skills,
+                      ~/.claude/skills, ~/.local/optional-skills; falls back to
+                      fixtures/demo-skills in this repository)
   --mcp-port N        host port for MCP on 127.0.0.1 (default: 8081)
   --dashboard-port N  host port for the dashboard on 127.0.0.1 (default: 7788)
   --token-file PATH   where to keep the MCP token (default: .env in this
@@ -48,6 +50,14 @@ json_str() {
   s=${s//\"/\\\"}
   s=${s//$'\n'/\\n}
   printf '"%s"' "$s"
+}
+
+json_list() {
+  local out="" item
+  for item in "$@"; do
+    out=${out:+$out,}$(json_str "$item")
+  done
+  printf '[%s]' "$out"
 }
 
 die() { local code=$1; shift; say "error: $*"; exit "$code"; }
@@ -85,20 +95,32 @@ check_port() {
   (( value >= 1 && value <= 65535 )) || die 1 "$name out of range: $value"
 }
 
+add_skill_dir() {
+  local abs
+  abs=$(cd -- "$1" && pwd -P)
+  SKILLS_DIRS+=("$abs")
+  SKILLS_LIST=${SKILLS_LIST:+$SKILLS_LIST,}$abs
+}
+
 resolve_skills() {
-  local dir abs
+  local dir
   SKILLS_LIST=""
   SKILLS_DIRS=()
-  local IFS=,
-  for dir in ${SKILLS_ARG:-"$ROOT/fixtures/demo-skills"}; do
-    [[ -n $dir ]] || continue
-    [[ -d $dir ]] || die 1 "skills directory not found: $dir"
-    abs=$(cd -- "$dir" && pwd -P)
-    SKILLS_DIRS+=("$abs")
-    SKILLS_LIST=${SKILLS_LIST:+$SKILLS_LIST,}$abs
-  done
-  unset IFS
-  ((${#SKILLS_DIRS[@]} > 0)) || die 1 "no skills directory given"
+  if [[ -n $SKILLS_ARG ]]; then
+    local IFS=,
+    for dir in $SKILLS_ARG; do
+      [[ -n $dir ]] || continue
+      [[ -d $dir ]] || die 1 "skills directory not found: $dir"
+      add_skill_dir "$dir"
+    done
+    unset IFS
+  else
+    # Default: the user's own skill roots, first existing wins the list order.
+    for dir in "${HOME:-}/.agents/skills" "${HOME:-}/.claude/skills" "${HOME:-}/.local/optional-skills"; do
+      [[ -d $dir ]] && add_skill_dir "$dir"
+    done
+    ((${#SKILLS_DIRS[@]} > 0)) || add_skill_dir "$ROOT/fixtures/demo-skills"
+  fi
 }
 
 check_token_path() {
@@ -171,7 +193,14 @@ plan() {
     echo "RustSpace install plan (nothing is changed by --dry-run):"
     echo "  repo:            $ROOT"
     echo "  compose project: $PROJECT"
-    echo "  skills:          $SKILLS_LIST"
+    local i
+    for i in "${!SKILLS_DIRS[@]}"; do
+      if ((i == 0)); then
+        echo "  skills:          ${SKILLS_DIRS[$i]}"
+      else
+        echo "                   ${SKILLS_DIRS[$i]}"
+      fi
+    done
     echo "  mcp:             127.0.0.1:$MCP_PORT -> container 8081"
     echo "  dashboard:       127.0.0.1:$DASH_PORT -> container 7788"
     echo "  token file:      $TOKEN_FILE ($token_state, mode 600)"
@@ -198,10 +227,11 @@ plan() {
     while IFS= read -r line; do
       out=${out:+$out,}$(json_str "$line")
     done <<<"$steps"
-    printf '{"ok":true,"dry_run":true,"mcp_url":%s,"dashboard_url":%s,"token_file":%s,"token_env":"RUSTSPACE_MCP_TOKEN","compose_project":%s,"plan":[%s]}\n' \
+    printf '{"ok":true,"dry_run":true,"mcp_url":%s,"dashboard_url":%s,"token_file":%s,"token_env":"RUSTSPACE_MCP_TOKEN","skills_dirs":%s,"compose_project":%s,"plan":[%s]}\n' \
       "$(json_str "http://127.0.0.1:$MCP_PORT/mcp")" \
       "$(json_str "http://127.0.0.1:$DASH_PORT/")" \
       "$(json_str "$TOKEN_FILE")" \
+      "$(json_list "${SKILLS_DIRS[@]}")" \
       "$(json_str "$PROJECT")" "$out"
   fi
   exit 0
@@ -333,11 +363,12 @@ emit_json() {
   for step in "${NEXT_STEPS[@]}"; do
     steps=${steps:+$steps,}$(json_str "$step")
   done
-  printf '{"ok":true,"mcp_url":%s,"dashboard_url":%s,"token_file":%s,"token_env":"RUSTSPACE_MCP_TOKEN","skills_indexed":%s,"health":%s,"mcp":%s,"compose_project":%s,"next_steps":[%s]}\n' \
+  printf '{"ok":true,"mcp_url":%s,"dashboard_url":%s,"token_file":%s,"token_env":"RUSTSPACE_MCP_TOKEN","skills_indexed":%s,"skills_dirs":%s,"health":%s,"mcp":%s,"compose_project":%s,"next_steps":[%s]}\n' \
     "$(json_str "$MCP_URL")" \
     "$(json_str "http://127.0.0.1:$DASH_PORT/")" \
     "$(json_str "$TOKEN_FILE")" \
     "$SKILLS_INDEXED" \
+    "$(json_list "${SKILLS_DIRS[@]}")" \
     "$health_json" "$mcp_json" \
     "$(json_str "$PROJECT")" "$steps"
 }
