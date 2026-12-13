@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# RustSpace installer: one command, no prompts, idempotent.
+# RustSpace installer: one command, idempotent, no prompts unless --configure.
 #
 # Writes a host-local token file, a compose override (.rustspace-install.yml)
 # that pins loopback ports and the skill mounts, then builds, indexes, starts
@@ -18,6 +18,8 @@ ROTATE=0
 START=1
 JSON=0
 DRY=0
+CONFIGURE=0
+CONFIGURED=()
 
 say() { printf '%s\n' "$*" >&2; }
 
@@ -33,6 +35,11 @@ Usage: scripts/install.sh [options]
   --dashboard-port N  host port for the dashboard on 127.0.0.1 (default: 7788)
   --token-file PATH   where to keep the MCP token (default: .env in this
                       repository; inside the repo the name must start with .env)
+  --configure         ask for skill roots, ports, token, dashboard basic auth,
+                      LLM, embeddings, OpenSpace and RUSTSPACE_W_LEX before
+                      installing; answers go to the token file, Enter keeps the
+                      current value, '-' clears a secret. Needs a TTY: without
+                      one it exits 2 and changes nothing.
   --rotate-token      generate a new token even if the file already has one
   --no-start          prepare and index, but do not start the service
   --json              print exactly one JSON object on stdout
@@ -80,6 +87,7 @@ parse_args() {
       --dashboard-port) [[ $# -ge 2 ]] || die 1 "--dashboard-port needs a value"; DASH_PORT=$2; shift 2 ;;
       --token-file) [[ $# -ge 2 ]] || die 1 "--token-file needs a value"; TOKEN_FILE=$2; shift 2 ;;
       --rotate-token) ROTATE=1; shift ;;
+      --configure) CONFIGURE=1; shift ;;
       --no-start) START=0; shift ;;
       --json) JSON=1; shift ;;
       --dry-run) DRY=1; shift ;;
@@ -163,15 +171,193 @@ compose_project() {
   printf '%s' "$name"
 }
 
-compose() { docker compose -f "$ROOT/compose.yml" -f "$OVERRIDE" "$@"; }
+compose() {
+  # --env-file: the token file feeds ${...} interpolation in compose.yml, so
+  # configured LLM and embedding settings win over its empty defaults.
+  docker compose --env-file "$TOKEN_FILE" -f "$ROOT/compose.yml" -f "$OVERRIDE" "$@"
+}
 
-existing_token() {
+# Last value of NAME in the token file, quotes stripped; empty when absent.
+read_var() {
   [[ -f $TOKEN_FILE ]] || return 0
   local value
-  value=$(grep -E '^RUSTSPACE_MCP_TOKEN=' "$TOKEN_FILE" | tail -n 1 | cut -d= -f2- | tr -d '\r' || true)
+  value=$(grep -E "^$1=" "$TOKEN_FILE" | tail -n 1 | cut -d= -f2- | tr -d '\r' || true)
   value=${value%\"}; value=${value#\"}
   value=${value%\'}; value=${value#\'}
   printf '%s' "$value"
+}
+
+# Replace the NAME= line or append it; every other line of the file survives.
+write_var() {
+  local dir tmp
+  dir=$(dirname -- "$TOKEN_FILE")
+  mkdir -p -- "$dir"
+  if [[ ! -f $TOKEN_FILE ]]; then
+    (umask 077 && : >"$TOKEN_FILE")
+  fi
+  tmp=$(mktemp "$dir/.rustspace-env.XXXXXX")
+  chmod 600 "$tmp"
+  K=$1 V=$2 awk '
+    BEGIN { k = ENVIRON["K"] "="; v = ENVIRON["V"]; done = 0 }
+    index($0, k) == 1 { if (!done) { print k v; done = 1 } next }
+    { print }
+    END { if (!done) print k v }
+  ' "$TOKEN_FILE" >"$tmp"
+  chmod 600 "$tmp"
+  mv -f -- "$tmp" "$TOKEN_FILE"
+}
+
+existing_token() { read_var RUSTSPACE_MCP_TOKEN; }
+
+# One question: the prompt goes to stderr so --json stdout stays parseable.
+# A secret is read without echo, so no terminal log keeps it.
+ask() {
+  printf '%s%s: ' "$1" "${2:+ [$2]}" >&2
+  if [[ ${3-} == secret ]]; then
+    IFS= read -rs ANSWER || die 2 "--configure: input ended before every question was answered"
+    printf '\n' >&2
+    return 0
+  fi
+  IFS= read -r ANSWER || die 2 "--configure: input ended before every question was answered"
+}
+
+# Store NAME=value when the answer changes anything; a value is never echoed.
+keep() {
+  local name=$1 cur=$2 answer=$3 value
+  if [[ -z $answer ]]; then
+    value=$cur
+    if [[ -z $value ]]; then
+      value=${4-}
+    fi
+  else
+    value=$answer
+  fi
+  if [[ $value == "$cur" || -z $value ]]; then
+    return 0
+  fi
+  write_var "$name" "$value"
+  CONFIGURED+=("$name")
+  say "wrote $name to $TOKEN_FILE"
+}
+
+# Interactive setup: every question keeps the current value on Enter, and an
+# empty first answer means "leave it unset" where there is nothing to keep.
+configure() {
+  local cur
+  say "interactive configuration: Enter keeps the current value"
+
+  ask "Skill directories (comma-separated)" "$SKILLS_LIST"
+  if [[ -n $ANSWER && $ANSWER != "$SKILLS_LIST" ]]; then
+    SKILLS_ARG=$ANSWER
+    resolve_skills
+    say "skills: $SKILLS_LIST"
+  fi
+
+  while :; do
+    ask "MCP port" "$MCP_PORT"
+    if [[ -z $ANSWER ]]; then break; fi
+    if [[ $ANSWER =~ ^[0-9]+$ ]] && ((ANSWER >= 1 && ANSWER <= 65535)); then
+      MCP_PORT=$ANSWER
+      break
+    fi
+    say "expected a port number from 1 to 65535"
+  done
+  while :; do
+    ask "Dashboard port" "$DASH_PORT"
+    if [[ -z $ANSWER ]]; then break; fi
+    if [[ $ANSWER =~ ^[0-9]+$ ]] && ((ANSWER >= 1 && ANSWER <= 65535)); then
+      DASH_PORT=$ANSWER
+      break
+    fi
+    say "expected a port number from 1 to 65535"
+  done
+  if [[ $MCP_PORT == "$DASH_PORT" ]]; then
+    die 1 "the MCP and dashboard ports must differ"
+  fi
+
+  cur=$(existing_token)
+  if [[ $cur =~ ^[0-9a-f]{48}$ ]]; then
+    ask "MCP token ('new' replaces it)" "Enter keeps current"
+    if [[ $ANSWER == new ]]; then ROTATE=1; fi
+  else
+    say "no usable token in $TOKEN_FILE: a new one will be generated"
+  fi
+
+  cur=$(read_var RUSTSPACE_DASHBOARD_AUTH)
+  while :; do
+    ask "Dashboard basic auth user:password ('-' disables)" "${cur:+Enter keeps current}" secret
+    if [[ -z $ANSWER || $ANSWER == - ]]; then break; fi
+    if [[ $ANSWER == [!:]* && $ANSWER == *:* && $ANSWER != *: ]]; then break; fi
+    say "expected user:password with a non-empty user and password"
+  done
+  if [[ $ANSWER == - ]]; then
+    if [[ -n $cur ]]; then
+      write_var RUSTSPACE_DASHBOARD_AUTH ""
+      CONFIGURED+=(RUSTSPACE_DASHBOARD_AUTH)
+      say "cleared RUSTSPACE_DASHBOARD_AUTH"
+    fi
+  else
+    keep RUSTSPACE_DASHBOARD_AUTH "$cur" "$ANSWER"
+  fi
+
+  cur=$(read_var RUSTSPACE_LLM_URL)
+  ask "LLM URL (OpenAI-compatible, empty means unused)" "$cur"
+  keep RUSTSPACE_LLM_URL "$cur" "$ANSWER"
+  cur=$(read_var RUSTSPACE_LLM_KEY)
+  ask "LLM key" "${cur:+Enter keeps current}" secret
+  keep RUSTSPACE_LLM_KEY "$cur" "$ANSWER"
+  cur=$(read_var RUSTSPACE_LLM_MODEL)
+  ask "LLM model" "$cur"
+  keep RUSTSPACE_LLM_MODEL "$cur" "$ANSWER"
+
+  cur=$(read_var EMBEDDING_BASE_URL)
+  ask "Embeddings URL (empty means unused)" "$cur"
+  keep EMBEDDING_BASE_URL "$cur" "$ANSWER"
+  cur=$(read_var EMBEDDING_MODEL)
+  ask "Embeddings model" "$cur"
+  keep EMBEDDING_MODEL "$cur" "$ANSWER"
+  cur=$(read_var EMBEDDING_API_KEY)
+  ask "Embeddings key" "${cur:+Enter keeps current}" secret
+  keep EMBEDDING_API_KEY "$cur" "$ANSWER"
+
+  cur=$(read_var RUSTSPACE_OPENSPACE_URL)
+  ask "OpenSpace cloud URL" "${cur:-https://open-space.cloud}"
+  keep RUSTSPACE_OPENSPACE_URL "$cur" "$ANSWER" "https://open-space.cloud"
+  cur=$(read_var RUSTSPACE_OPENSPACE_API_KEY)
+  ask "OpenSpace API key" "${cur:+Enter keeps current}" secret
+  keep RUSTSPACE_OPENSPACE_API_KEY "$cur" "$ANSWER"
+  cur=$(read_var RUSTSPACE_OPENSPACE_AGENT)
+  ask "OpenSpace agent name" "$cur"
+  keep RUSTSPACE_OPENSPACE_AGENT "$cur" "$ANSWER"
+  cur=$(read_var RUSTSPACE_OPENSPACE_MODE)
+  while :; do
+    ask "OpenSpace mode (off or live)" "${cur:-off}"
+    if [[ -z $ANSWER ]]; then
+      ANSWER=${cur:-off}
+      break
+    fi
+    if [[ $ANSWER == off || $ANSWER == live ]]; then break; fi
+    say "expected off or live"
+  done
+  keep RUSTSPACE_OPENSPACE_MODE "$cur" "$ANSWER" off
+
+  cur=$(read_var RUSTSPACE_W_LEX)
+  while :; do
+    ask "Lexical weight RUSTSPACE_W_LEX (0-1)" "${cur:-0.1}"
+    if [[ -z $ANSWER ]]; then
+      ANSWER=${cur:-0.1}
+      break
+    fi
+    if [[ $ANSWER =~ ^(0(\.[0-9]+)?|1(\.0*)?)$ ]]; then break; fi
+    say "expected a number from 0 to 1"
+  done
+  keep RUSTSPACE_W_LEX "$cur" "$ANSWER" 0.1
+
+  if ((${#CONFIGURED[@]} > 0)); then
+    say "configured: ${CONFIGURED[*]}"
+  else
+    say "configuration unchanged"
+  fi
 }
 
 new_token() {
@@ -210,6 +396,11 @@ plan() {
     echo "                   health/search/MCP checks"
     if (( ! START )); then
       echo "  --no-start:      service is prepared and indexed but not started"
+    fi
+    if (( CONFIGURE )); then
+      echo "  --configure:     not asked, --dry-run stops first; the real run asks"
+      echo "                   for skills, ports, token, dashboard auth, LLM,"
+      echo "                   embeddings, OpenSpace and RUSTSPACE_W_LEX"
     fi
   } >&2
   if (( JSON )); then
@@ -354,7 +545,7 @@ summary() {
 }
 
 emit_json() {
-  local health_json=null mcp_json=null steps="" step
+  local health_json=null mcp_json=null steps="" step configured=""
   if ((START)); then
     health_json=$(printf '{"url":%s,"status":%s}' \
       "$(json_str "http://127.0.0.1:$DASH_PORT/api/v1/health")" "$HEALTH_CODE")
@@ -363,23 +554,36 @@ emit_json() {
   for step in "${NEXT_STEPS[@]}"; do
     steps=${steps:+$steps,}$(json_str "$step")
   done
-  printf '{"ok":true,"mcp_url":%s,"dashboard_url":%s,"token_file":%s,"token_env":"RUSTSPACE_MCP_TOKEN","skills_indexed":%s,"skills_dirs":%s,"health":%s,"mcp":%s,"compose_project":%s,"next_steps":[%s]}\n' \
+  # Names only: a configured secret never reaches stdout.
+  configured="[]"
+  if ((${#CONFIGURED[@]} > 0)); then
+    configured=$(json_list "${CONFIGURED[@]}")
+  fi
+  printf '{"ok":true,"mcp_url":%s,"dashboard_url":%s,"token_file":%s,"token_env":"RUSTSPACE_MCP_TOKEN","skills_indexed":%s,"skills_dirs":%s,"health":%s,"mcp":%s,"compose_project":%s,"configured":%s,"next_steps":[%s]}\n' \
     "$(json_str "$MCP_URL")" \
     "$(json_str "http://127.0.0.1:$DASH_PORT/")" \
     "$(json_str "$TOKEN_FILE")" \
     "$SKILLS_INDEXED" \
     "$(json_list "${SKILLS_DIRS[@]}")" \
     "$health_json" "$mcp_json" \
-    "$(json_str "$PROJECT")" "$steps"
+    "$(json_str "$PROJECT")" "$configured" "$steps"
 }
 
 main() {
   parse_args "$@"
+  if ((CONFIGURE)) && [[ ! -t 0 ]]; then
+    die 2 "--configure needs an interactive terminal: stdin is not a TTY. Set the values in $TOKEN_FILE or pass flags instead; nothing was changed."
+  fi
   check_port --mcp-port "$MCP_PORT"
   check_port --dashboard-port "$DASH_PORT"
-  [[ $MCP_PORT != "$DASH_PORT" ]] || die 1 "the MCP and dashboard ports must differ"
   check_token_path
   resolve_skills
+  if ((CONFIGURE)) && ((!DRY)); then
+    configure
+  fi
+  if [[ $MCP_PORT == "$DASH_PORT" ]]; then
+    die 1 "the MCP and dashboard ports must differ"
+  fi
   preflight
   PROJECT=$(compose_project)
   MCP_URL="http://127.0.0.1:$MCP_PORT/mcp"
