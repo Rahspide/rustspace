@@ -23,7 +23,7 @@
 
 ## 交互式配置
 
-运行 `./scripts/install.sh --configure`，即可交互配置技能目录、端口、令牌、仪表板身份验证、LLM、向量嵌入、云端和词法权重。LLM 提供 16 个选项：OpenAI、Anthropic、Gemini、Mistral、DeepSeek、OpenRouter、Groq、xAI、Together、Fireworks、Ollama、LM Studio、vLLM、llama.cpp、自定义地址和不使用模型。选择提供商后只需输入密钥；模型会自动填入，也可以修改。由于服务运行在容器中，本地提供商默认通过 `host.docker.internal` 访问。智能体可使用 `--llm-provider`、`--llm-key` 和 `--llm-model` 参数配置。设置写入仓库根目录下的 `.env` 和 `.rustspace-install.yml`。没有终端时，命令以代码 `2` 退出。
+运行 `./scripts/install.sh --configure`，即可交互配置技能目录、端口、令牌、仪表板身份验证、LLM、向量嵌入、云端和词法权重。LLM 提供 16 个选项：OpenAI、Anthropic、Gemini、Mistral、DeepSeek、OpenRouter、Groq、xAI、Together、Fireworks、Ollama、LM Studio、vLLM、llama.cpp、自定义地址和不使用模型。选择提供商后只需输入密钥；模型会自动填入，也可以修改。对于 Ollama、LM Studio、vLLM 和 llama.cpp 这四种本地提供商，配置向导会询问服务器地址。按 Enter 可保留建议地址 `http://host.docker.internal:<端口>/v1`，也可以填写自定义地址，包括网络中的服务器地址，例如 `http://192.168.1.50:11434/v1`。服务运行在容器中，无法通过 `127.0.0.1` 访问宿主机，因此需要使用 `host.docker.internal`。地址必须以 `http://` 或 `https://` 开头并包含主机名；末尾的 `/` 会被移除。`--llm-url` 适用于所有预设提供商，并会替换预设地址。智能体可使用 `--llm-provider`、`--llm-key`、`--llm-model` 和 `--llm-url` 参数配置。设置写入仓库根目录下的 `.env` 和 `.rustspace-install.yml`。没有终端时，命令以代码 `2` 退出。
 
 ## 选项和退出代码
 
