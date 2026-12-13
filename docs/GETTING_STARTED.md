@@ -2,45 +2,143 @@ English | [简体中文](../zh/GETTING_STARTED.md) | [Русский](../ru/GETT
 
 # Getting started
 
-## Build
+This guide indexes local skill directories and connects an MCP client to RustSpace.
 
-RustSpace is the Rust implementation of OpenSpace. Build the binary from source with Rust and Cargo installed:
+## Requirements
+
+- Docker Engine with the Compose plugin for the container path.
+- Rust and Cargo for a source build or local CLI.
+- A directory containing skill folders with `SKILL.md` files. The demo Compose file mounts the checked-in demo fixtures.
+- An OpenAI-compatible chat or embedding endpoint only when you want model-backed capabilities. Lexical search and task guidance can run without one.
+
+Run commands from the repository root. The examples use loopback addresses; they expose services only to the local machine.
+
+## Install with Docker Compose
+
+The demo configuration is intended for a local trial. It persists state in a named volume and publishes MCP and dashboard ports on loopback.
+
+```sh
+docker compose -f compose.demo.yml build
+```
+
+This builds the `rustspace:demo` image from the repository Dockerfile. The first build downloads dependencies and may take time depending on cache and network access.
+
+```sh
+docker compose -f compose.demo.yml run --rm rustspace index
+```
+
+This creates a temporary container for the `skillrouter` service, rebuilds its index, then removes the container. `--rm` removes that container, not the named data volume. Compose configuration controls the service name; use the exact service name from the selected Compose file.
+
+```sh
+docker compose -f compose.demo.yml up -d
+```
+
+`up` starts the configured service and `-d` leaves it running in the background. The demo publishes MCP at `127.0.0.1:8081` and the dashboard at `127.0.0.1:7788`.
+
+The `rustspace-demo-data` volume preserves service data between container replacements. To stop the service while preserving that volume:
+
+```sh
+docker compose -f compose.demo.yml down
+```
+
+The demo mounts `fixtures/demo-skills` read-only. For your own collection, the primary Compose file supports `SKILLS_DIR`; review its volume and environment settings before starting it. Do not publish MCP directly to an untrusted network.
+
+## Install with Cargo
+
+Build the release binary:
 
 ```sh
 cargo build --release
 ```
 
-For the container path, build and start the checked-in Compose service:
+Cargo compiles the package and writes the binary under `target/release`. Provide skill roots with `RUSTSPACE_DIRS` as a comma-separated list; otherwise RustSpace checks its configured default roots. See [Configuration](CONFIGURATION.md) for all settings.
+
+Index the configured roots:
 
 ```sh
-docker compose build
-docker compose up -d skillrouter
+./target/release/rustspace index
 ```
 
-Compose builds from this source checkout. Container startup does not create the search index; run the first indexing pass explicitly:
+The command prints JSON statistics. `scanned` counts discovered skill files, `added` and `updated` report changed records, and `removed` reports records no longer present. `embedded` counts vectors created during this pass; embedding fields may be unset for a lexical-only index. Symlinks are skipped rather than followed. The index database is created at the configured path.
+
+For concise output, the CLI supports `--quiet`; when records change it prints scanned, added, updated, removed, embedded counts and elapsed time. With no changes it prints no summary.
+
+## Start RustSpace
+
+The default `serve` command starts MCP and dashboard listeners together. Run the release binary:
 
 ```sh
-docker compose run --rm skillrouter rustspace index
+./target/release/rustspace serve
 ```
 
-A first build downloads and compiles the Rust dependency graph and can take several minutes; actual duration depends on network access, CPU, and whether Cargo has a warm cache. No fixed build time is promised.
+If no subcommand is provided, the program also selects `serve`. Keep the process running while clients connect. The default MCP address is `127.0.0.1:8081`; the dashboard defaults to `127.0.0.1:7788`.
 
-## Configure a model and agent
+Open the dashboard at <http://127.0.0.1:7788>. The Rust dashboard API is available without a built frontend, but the full dashboard requires frontend assets and `RUSTSPACE_DASHBOARD_DIST` to point to them. The demo Compose configuration does not mount dashboard assets.
 
-Set `RUSTSPACE_LLM_URL`, `RUSTSPACE_LLM_MODEL`, and (when required) `RUSTSPACE_LLM_KEY` for the OpenAI-compatible chat endpoint. Set `RUSTSPACE_MCP_TOKEN` to a non-empty bearer token before exposing MCP beyond loopback. Keep credentials in an environment file or service secret mechanism, not in source control.
+## Connect an agent
 
-The default MCP listener is `127.0.0.1:8081`. Configure your MCP client to use the Streamable HTTP endpoint `http://127.0.0.1:8081/mcp`; add `Authorization: Bearer <token>` if a token is configured. For an agent on another host, use a protected network path and configure the listener, allowed Host headers, and TLS termination appropriately. See [Configuration](CONFIGURATION.md).
+When MCP authentication is enabled, configure the bearer token through your client's supported secret mechanism. Do not place a real token in shared configuration.
+
+### OpenCode
+
+Add a remote MCP entry to the OpenCode configuration:
+
+```json
+{"mcp":{"rustspace":{"type":"remote","url":"http://127.0.0.1:8081/mcp","headers":{"Authorization":"Bearer YOUR_TOKEN"}}}}
+```
+
+Omit `headers` only when authentication is disabled. See [MCP tools](MCP_TOOLS.md) for client notes.
+
+### Claude Code
+
+Register the endpoint:
+
+```sh
+claude mcp add --transport http rustspace http://127.0.0.1:8081/mcp
+```
+
+Configure any required bearer credential using the client's secure credential mechanism.
+
+### Generic MCP client
+
+Use Streamable HTTP at `/mcp`. Initialize an MCP session, send the initialized notification, call `tools/list`, then invoke a tool through `tools/call`. Send `Authorization: Bearer <token>` when the server requires it. The health endpoint is `GET /healthz`.
 
 ## First search
 
-After indexing, search from the CLI:
+Ask the connected agent to call `search_skills` with a focused query and a small limit:
 
-```sh
-cargo run --release -- search "review a pull request" --limit 5
+```json
+{"query":"write a unit test","limit":5}
 ```
 
-Or ask the connected agent to call `search_skills` with `{"query":"review a pull request","limit":5}`. The MCP response contains JSON text with matching skill metadata and scores. See [MCP tools](MCP_TOOLS.md).
+The response is MCP text content containing serialized JSON search results, including skill metadata and scores. A representative result has a skill name and numeric score; exact results depend on the indexed collection and configuration. Do not treat example values as output from a particular installation.
+
+The CLI can also search the same index:
+
+```sh
+./target/release/rustspace search "write a unit test" --limit 5
+```
+
+The CLI prints each hit as a score followed by its skill name. Its default limit is 10; `--limit` changes that value. Add `--json` for a JSON response.
 
 ## First task
 
-Ask the agent to call `execute_task` with a concrete task. The result includes a `task_id`. After the work finishes, call `report_task_result` with that ID, `status` set to `success` or `failed`, and a brief summary. This records the outcome and may start analysis; evolution staging still requires an explicit operator command and apply is never automatic.
+Ask the agent to call `execute_task` with a concrete task, for example:
+
+```json
+{"task":"Add validation to the CSV import","search_scope":"all"}
+```
+
+The tool returns guidance for the caller and, on success, a `task_id`. The caller performs the work; RustSpace does not take over the agent's workspace execution. After the work completes, report the outcome:
+
+```json
+{"task_id":"task-id-from-execute","status":"success","summary":"Added the validation and tests."}
+```
+
+Use `failed` when the task did not succeed. `report_task_result` records the result and may start analysis. Evolution staging requires an explicit operator command; applying a staged change is never automatic.
+
+## What next
+
+- Read [Configuration](CONFIGURATION.md) before exposing listeners or enabling authentication.
+- Review [MCP tools](MCP_TOOLS.md) for tool arguments, result shapes, and compatibility tools.
+- Point `RUSTSPACE_DIRS` at the skill roots you want indexed, then run `index` again after changing the collection.
