@@ -25,6 +25,8 @@ RustSpace — сервис на Rust для разработчиков, кото
 
 ```sh
 git clone https://github.com/Rahspide/rustspace.git && cd rustspace && ./scripts/install.sh
+
+Для интерактивной настройки запусти `./scripts/install.sh --configure`.
 ```
 
 Скрипт работает без вопросов: создаёт токен, запускает службу, индексирует навыки и выводит параметры подключения; подробности и параметры запуска приведены в [руководстве по установке для агентов](docs/ru/AGENT_INSTALL.md).

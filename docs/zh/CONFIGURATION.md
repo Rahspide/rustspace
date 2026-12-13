@@ -19,6 +19,17 @@ MCP 令牌保护主 `/mcp` 路由。内部监听器不会接收令牌，因此�
 
 默认监听器使用回环地址。Compose 在容器内绑定到 `0.0.0.0`，并仅在回环地址发布主机端口 `8081` 和 `7788`。远程客户端需要受保护的网络通道和 TLS 终止。不要通过不受信任的明文 HTTP 发送 Bearer 令牌。
 
+## 云端配置
+
+| 变量 | 默认值 | 用途 |
+|---|---|---|
+| `RUSTSPACE_CLOUD_URL` | `https://open-space.cloud` | 云服务 URL。 |
+| `RUSTSPACE_CLOUD_API_KEY` | 未设置 | 云端 API 密钥。 |
+| `RUSTSPACE_CLOUD_AGENT_NAME` | 未设置 | 云端代理名称。 |
+| `RUSTSPACE_CLOUD_MODE` | `off` | 云端模式：`off` 或 `live`。 |
+
+云端工具可用于检查配置，但原项目的云端客户端尚未移植：此构建没有 HTTPS 客户端。`open-space.cloud` 服务正常运行。`mode=off` 或未配置密钥时，工具会报告云端未配置；`live` 且已配置密钥时，状态为“已配置，但客户端不属于此构建”。
+
 ## 仪表板访问控制
 
 | `RUSTSPACE_*` 变量 | 备用名称 | 默认值 | 用途和行为 | 读取位置 |

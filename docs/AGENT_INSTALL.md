@@ -21,6 +21,10 @@ Replace `<directory>` with the path to one or more skill directories (comma-sepa
 5. Waits up to 120 seconds for health; timeout exits with code `3`.
 6. Checks health, search, and MCP `initialize` and reports the result.
 
+## Interactive configuration
+
+Run `./scripts/install.sh --configure` to configure skill directories, ports, token, dashboard authentication, LLM, embeddings, cloud settings, and lexical weight interactively. It writes the settings to `.env` and `.rustspace-install.yml` in the repository root. Without a terminal, it exits with code `2`.
+
 ## Options and exit codes
 
 | Option | Default / effect |

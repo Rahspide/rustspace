@@ -262,9 +262,9 @@ claude mcp add --transport http rustspace http://127.0.0.1:8081/mcp
 
 `task_id` 会去除首尾空白，且不能为空。除 `success` 或 `failed` 以外的状态都会返回错误。任务不存在时返回 `{"error":"unknown task_id: ...","status":"error"}`。分析最多运行 60 秒。分析发现建议时，会尽力将其提交至演进流程；提交失败不会使已记录的报告失效。
 
-## 云端兼容工具（已禁用）
+## 云端兼容工具
 
-与源实现兼容的云端工具仍会由 `tools/list` 列出，但此构建没有 OpenSpace 云端后端。其架构仍可供客户端使用。调用不会进行身份验证、浏览、导入、上传，也不会联系云服务。以下是具体的本地验证逻辑和错误负载。
+云端设置通过 `RUSTSPACE_CLOUD_URL`、`RUSTSPACE_CLOUD_API_KEY`、`RUSTSPACE_CLOUD_AGENT_NAME` 和 `RUSTSPACE_CLOUD_MODE` 配置。`cloud_auth_flow` 的 `status` 操作会显示模式和缺少的设置。模式为 `off` 或未配置密钥时，工具报告“云端未配置”；模式为 `live` 且已配置密钥时，报告“已配置，但客户端不属于此构建”。原项目的云端客户端尚未移植，因此此构建没有 HTTPS 客户端。`open-space.cloud` 服务正常运行。其他云端操作不会进行身份验证、浏览、导入或上传，也不会联系云服务。
 
 ### `cloud_auth_flow`
 
@@ -279,7 +279,7 @@ claude mcp add --transport http rustspace http://127.0.0.1:8081/mcp
 | `persist` | boolean | 否 | `true` |
 | `credentials_path` | string 或 null | 否 | `null` |
 
-有效操作：`bootstrap_agent_key`、`list_agents`、`login_user`、`register_user`、`rotate_agent_key`、`verify_agent_key`。不支持的操作会返回 `status: "error"` 负载，并列出有效操作。有效操作仍要求 `email` 非空；否则返回 `email is required`。参数有效时，返回内容恰为：
+`status` 操作会显示云端模式和缺少的设置。其他有效操作包括：`bootstrap_agent_key`、`list_agents`、`login_user`、`register_user`、`rotate_agent_key`、`verify_agent_key`。不支持的操作会返回 `status: "error"` 负载，并列出有效操作。有效操作仍要求 `email` 非空；否则返回 `email is required`。参数有效时，返回内容恰为：
 
 ```json
 {"error":"cloud auth is not configured: this build runs without the OpenSpace cloud backend","status":"error"}

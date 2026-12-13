@@ -25,6 +25,8 @@ RustSpace 是一个用 Rust 编写的服务，供开发者通过 MCP 和 Web 仪
 
 ```sh
 git clone https://github.com/Rahspide/rustspace.git && cd rustspace && ./scripts/install.sh
+
+交互式配置请运行 `./scripts/install.sh --configure`。
 ```
 
 该脚本无需交互，会自行创建令牌、启动服务、索引技能并打印连接参数；详情和选项请参阅[智能体安装指南](docs/zh/AGENT_INSTALL.md)。

@@ -10,7 +10,7 @@ RustSpace retains local skill indexing and hybrid search, the MCP tool surface, 
 
 ## Not ported
 
-The cloud skill catalog and cloud authentication/upload are unavailable. MCP compatibility tools return explicit unavailable errors. Local taxonomy/placement actions and their richer cloud flows are also incomplete. The Python TUI, Python API, and original benchmark suite are not provided as RustSpace equivalents. The parity harness in this repository is a separate comparison tool, not a port of the full benchmark suite.
+Cloud settings are available, but the original cloud client has not been ported; this build has no HTTPS client. The cloud service is operational. MCP compatibility tools report status from configuration; cloud operations remain unavailable. Local taxonomy/placement actions and their richer cloud flows are also incomplete. The Python TUI, Python API, and original benchmark suite are not provided as RustSpace equivalents. The parity harness in this repository is a separate comparison tool, not a port of the full benchmark suite.
 
 ## Configuration names
 

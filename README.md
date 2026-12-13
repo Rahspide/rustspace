@@ -25,6 +25,8 @@ Copy this line and give it to your agent, or run it yourself.
 
 ```sh
 git clone https://github.com/Rahspide/rustspace.git && cd rustspace && ./scripts/install.sh
+
+For interactive configuration, run `./scripts/install.sh --configure`.
 ```
 
 The non-interactive script creates a token, starts the service, indexes skills, and prints connection details; see the [agent installation guide](docs/AGENT_INSTALL.md) for details and options.

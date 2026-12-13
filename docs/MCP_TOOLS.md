@@ -262,9 +262,9 @@ Example response text:
 
 `task_id` is trimmed and must be non-empty. Any status other than `success` or `failed` returns an error. An unknown task returns `{"error":"unknown task_id: ...","status":"error"}`. Analysis is bounded to 60 seconds. When analysis finds suggestions, evolution intake runs best-effort; intake failure does not invalidate the recorded report.
 
-## Cloud compatibility tools (disabled)
+## Cloud compatibility tools
 
-The source-compatible cloud tools remain listed by `tools/list`, but this build has no OpenSpace cloud backend. Their schemas remain available to clients. Calls do not authenticate, browse, import, upload, or contact a cloud service. The exact local validation and error payloads follow.
+Cloud settings are available through `RUSTSPACE_CLOUD_URL`, `RUSTSPACE_CLOUD_API_KEY`, `RUSTSPACE_CLOUD_AGENT_NAME`, and `RUSTSPACE_CLOUD_MODE`. `cloud_auth_flow` with action `status` reports the configured mode and missing settings. With mode `off` or no API key, tools report “cloud not configured”; with mode `live` and a key, they report “configured, but the client is not included in this build.” The original cloud client has not been ported, so this build has no HTTPS client. The `open-space.cloud` service is operational. Other cloud operations do not authenticate, browse, import, upload, or contact a cloud service.
 
 ### `cloud_auth_flow`
 
@@ -279,7 +279,7 @@ The source-compatible cloud tools remain listed by `tools/list`, but this build 
 | `persist` | boolean | No | `true` |
 | `credentials_path` | string or null | No | `null` |
 
-Valid actions: `bootstrap_agent_key`, `list_agents`, `login_user`, `register_user`, `rotate_agent_key`, `verify_agent_key`. An unsupported action returns a `status: "error"` payload listing valid actions. A valid action still needs a non-empty `email`; otherwise it returns `email is required`. With valid arguments it returns exactly:
+The `status` action reports the configured cloud mode and missing settings. Other supported actions are `bootstrap_agent_key`, `list_agents`, `login_user`, `register_user`, `rotate_agent_key`, and `verify_agent_key`. An unsupported action returns a `status: "error"` payload listing valid actions. A valid action still needs a non-empty `email`; otherwise it returns `email is required`. With valid arguments it returns exactly:
 
 ```json
 {"error":"cloud auth is not configured: this build runs without the OpenSpace cloud backend","status":"error"}
