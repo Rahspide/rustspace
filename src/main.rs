@@ -245,9 +245,21 @@ fn main() -> Result<()> {
                     Ok(())
                 }
                 (true, None, None) => {
+                    // A run with nothing to do is explained by its numbers:
+                    // `pending` is what this drain was offered, the rest is
+                    // what it wrote.
+                    let pending = match evolution::pending_tasks(&engine, &evidence, limit) {
+                        Ok(count) => count.to_string(),
+                        Err(error) => {
+                            tracing::warn!(
+                                "evolve --drain: cannot count pending analyses: {error}"
+                            );
+                            "?".to_string()
+                        }
+                    };
                     let intake = evolution::drain(&engine, &evidence, limit);
                     println!(
-                        "evolve intake: tasks={} jobs={} packets={} candidates={} merged={} rejected={} skipped={}",
+                        "evolve intake: pending={pending} tasks={} jobs={} packets={} candidates={} merged={} rejected={} skipped={}",
                         intake.tasks,
                         intake.jobs,
                         intake.packets,

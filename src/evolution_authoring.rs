@@ -117,6 +117,7 @@ pub fn drain(
     limit: usize,
 ) -> DrainReport {
     let mut report = DrainReport::default();
+    warn_without_admission(evidence);
     let candidates = match pending(evidence, limit) {
         Ok(rows) => rows,
         Err(error) => {
@@ -163,6 +164,42 @@ struct Candidate {
     /// `admission_results.source_validation_passed`: a CAPTURED authoring
     /// precondition.
     source_validated: bool,
+}
+
+/// Candidates the inner JOIN above cannot see: `status = 'pending'` but no
+/// `admission_results` row for their `admission_id`. They never author, so
+/// name them instead of leaving them pending forever. Read-only: the JOIN is
+/// the spec's, this only reports the gap.
+fn warn_without_admission(evidence: &Store) {
+    let Ok(conn) = evidence.connect() else {
+        return;
+    };
+    let orphans = conn
+        .prepare(
+            "SELECT c.candidate_id, c.admission_id
+               FROM evolution_candidates c
+               LEFT JOIN admission_results a ON a.admission_id = c.admission_id
+              WHERE c.status = 'pending'
+                AND c.blocked_reason = 'awaiting_authoring'
+                AND a.admission_id IS NULL",
+        )
+        .and_then(|mut stmt| {
+            let rows =
+                stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()
+        });
+    match orphans {
+        Ok(orphans) => {
+            for (candidate, admission) in orphans {
+                tracing::warn!(
+                    "evolution authoring: candidate {candidate} stays pending, no admission_results row for admission_id={admission}"
+                );
+            }
+        }
+        Err(error) => tracing::warn!(
+            "evolution authoring: cannot check candidates without an admission row: {error}"
+        ),
+    }
 }
 
 fn pending(evidence: &Store, limit: usize) -> Result<Vec<Candidate>, String> {

@@ -442,6 +442,12 @@ fn record_report(
     // that already carries a final row only skips the model.
     let chat: Arc<dyn Chat> = Arc::new(HttpChat::new(cfg));
     let analyzed = analysis::analyze(&store, &chat, task_id);
+    if !analyzed.analyzed {
+        tracing::warn!(
+            "report_task_result {task_id}: not analyzed: {}",
+            analyzed.reason.as_deref().unwrap_or("no reason given")
+        );
+    }
     crate::recording::finish(cfg, task_id, completed, summary, analyzed.analyzed);
     // The row upgrade is the intake signal: a row that now carries
     // suggestions immediately becomes a trigger job, a packet and a

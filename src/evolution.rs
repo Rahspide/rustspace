@@ -168,6 +168,18 @@ pub(super) struct Suggestion {
 }
 
 impl Suggestion {
+    /// Why [`Self::parse`] refused an entry; the intake logs it instead of
+    /// dropping the proposal without a trace.
+    fn reject_reason(item: &Value) -> String {
+        if !item.is_object() {
+            return "not a JSON object".to_string();
+        }
+        match item.get("type").and_then(Value::as_str) {
+            Some(raw) => format!("unknown type '{raw}'"),
+            None => "missing type".to_string(),
+        }
+    }
+
     /// The analyzer's stored shape (`analysis::suggestion`): `type`,
     /// `target_skills`, `direction`, `capture_contract`, `local_category_path`.
     fn parse(item: &Value) -> Option<Self> {
@@ -224,17 +236,27 @@ fn pending(engine: &Store, task: Option<&str>, limit: usize) -> Result<Vec<Analy
         .map_err(|e| e.to_string())?;
     let rows = stmt
         .query_map(params![ANALYZER, task, limit as i64], |r| {
+            let task_id: String = r.get(1)?;
             let raw: String = r.get(6)?;
             let suggestions = serde_json::from_str::<Value>(&raw)
                 .ok()
                 .and_then(|v| v.as_array().cloned())
                 .unwrap_or_default()
                 .iter()
-                .filter_map(Suggestion::parse)
+                .filter_map(|item| match Suggestion::parse(item) {
+                    Some(suggestion) => Some(suggestion),
+                    None => {
+                        tracing::warn!(
+                            "evolution intake: task {task_id}: dropping evolution suggestion ({}): {item}",
+                            Suggestion::reject_reason(item)
+                        );
+                        None
+                    }
+                })
                 .collect();
             Ok(Analysis {
                 id: r.get(0)?,
-                task_id: r.get(1)?,
+                task_id,
                 completed: r.get::<_, i64>(2)? != 0,
                 note: r.get(3)?,
                 phase_failed: strings(r.get::<_, String>(4)?),
