@@ -235,10 +235,10 @@ export default function SkillDetailPage() {
               <h2 className="text-2xl font-bold font-serif mt-1">{t('skillDetail.evolutionOverview')}</h2>
             </div>
             <div className="flex flex-wrap gap-2 text-xs">
-              <span className="tag px-2 py-1">{skillClass.category}</span>
-              <span className="tag px-2 py-1">{skillClass.visibility}</span>
+              {skillClass.category?.trim() && <span className="tag px-2 py-1">{skillClass.category}</span>}
+              {skillClass.visibility?.trim() && <span className="tag px-2 py-1">{skillClass.visibility}</span>}
               <span className="tag px-2 py-1">{skillClass.is_active ? t('skillDetail.activeTip') : t('skillDetail.inactiveAnchor')}</span>
-              {classSummary.origins.map((origin) => (
+              {classSummary.origins.filter(origin => origin.trim()).map((origin) => (
                 <span key={origin} className="tag px-2 py-1">{origin}</span>
               ))}
               {classSummary.tags.slice(0, 8).map((tag) => (
