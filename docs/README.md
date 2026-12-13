@@ -15,3 +15,4 @@ RustSpace documentation index. Translations: [简体中文](zh/README.md) | [Р�
 - [Migration](MIGRATION.md)
 - [Troubleshooting](TROUBLESHOOTING.md)
 - [Development](DEVELOPMENT.md)
+- [Agent Install](AGENT_INSTALL.md)

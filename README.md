@@ -107,9 +107,13 @@ Add a `headers` object with the `Authorization` bearer value for token authentic
 
 RustSpace separates skill indexing, the MCP service, the dashboard, and evidence-backed evolution storage. See [Architecture](docs/ARCHITECTURE.md).
 
+## Install with an agent
+
+Ask your agent to run the [agent installation guide](docs/AGENT_INSTALL.md) to install RustSpace, configure MCP, and verify skill search.
+
 ## Documentation
 
-See the [documentation index](docs/README.md) for Getting Started, Configuration, MCP Tools, CLI, Dashboard, HTTP API, Search, Evolution, Operations, Architecture, Migration, Troubleshooting, and Development.
+See the [documentation index](docs/README.md) for Getting Started, Configuration, MCP Tools, CLI, Dashboard, HTTP API, Search, Evolution, Operations, Architecture, Migration, Troubleshooting, Development, and Agent Install.
 
 ## Contributing
 

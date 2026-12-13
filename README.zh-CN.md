@@ -107,9 +107,13 @@ claude mcp add --transport http rustspace http://127.0.0.1:8081/mcp
 
 RustSpace 将技能索引、MCP 服务、仪表板和基于证据的演进存储分离。参见[架构](docs/zh/ARCHITECTURE.md)。
 
+## 通过智能体安装
+
+请让智能体按照[智能体安装指南](docs/zh/AGENT_INSTALL.md)安装 RustSpace、配置 MCP 并验证技能搜索。
+
 ## 文档
 
-参见[文档索引](docs/zh/README.md)，其中包含入门、配置、MCP 工具、CLI、仪表板、HTTP API、搜索、演进、运维、架构、迁移、故障排除和开发等内容。
+参见[文档索引](docs/zh/README.md)，其中包含入门、配置、MCP 工具、CLI、仪表板、HTTP API、搜索、演进、运维、架构、迁移、故障排除、开发和智能体安装等内容。
 
 ## 贡献
 

@@ -15,3 +15,4 @@
 - [Миграция](MIGRATION.md)
 - [Устранение неполадок](TROUBLESHOOTING.md)
 - [Разработка](DEVELOPMENT.md)
+- [Установка для агентов](AGENT_INSTALL.md)

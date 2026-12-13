@@ -15,3 +15,4 @@ RustSpace 文档索引。翻译：[English](../README.md) | [Русский](../
 - [迁移](MIGRATION.md)
 - [故障排除](TROUBLESHOOTING.md)
 - [开发](DEVELOPMENT.md)
+- [智能体安装](AGENT_INSTALL.md)
