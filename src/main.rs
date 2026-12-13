@@ -11,8 +11,10 @@
 //!   serve                      MCP on :8081 and dashboard on :7788
 //!   serve-mcp                  MCP only
 //!   serve-dashboard            dashboard only
-//!   metrics [--statsd HOST:PORT]  one Prometheus text block; with --statsd
-//!                              also push the numbers to netdata (udp)
+//!   metrics [--statsd HOST:PORT] [--out PATH]  one Prometheus text block;
+//!                              with --statsd also push the numbers to netdata
+//!                              (udp); with --out also append it to PATH with a
+//!                              timestamp, rotating by size
 //!   evolution [--limit N] [--dry-run]  drain analyzer suggestions into
 //!                              trigger jobs, packets and candidates
 //!   evolve --drain [--limit N]  intake, then author + validate pending FIX,

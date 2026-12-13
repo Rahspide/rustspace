@@ -5,9 +5,14 @@
 //! statsd listener (already running on this host at 127.0.0.1:8125), so the
 //! numbers become charts and reach Prometheus via netdata's `allmetrics`
 //! endpoint without a netdata config change or restart.
+//!
+//! `--out PATH` appends the block to a file with a timestamp header, rotating
+//! it by size (`SKILLROUTER_METRICS_LOG_MAX_BYTES`, `SKILLROUTER_METRICS_LOG_KEEP`).
+//! The file is skillrouter's own history: no collector, no container log.
 
 use anyhow::{Context, Result};
 use std::fs;
+use std::io::Write;
 use std::net::UdpSocket;
 use std::path::{Path, PathBuf};
 
@@ -25,16 +30,24 @@ fn timings_path(db: &Path) -> PathBuf {
 
 pub fn run(cfg: &Config, args: &[String]) -> Result<()> {
     let mut statsd = None;
+    let mut out: Option<PathBuf> = None;
     let mut it = args.iter();
     while let Some(arg) = it.next() {
         match arg.as_str() {
             "--statsd" => statsd = Some(it.next().context("--statsd needs HOST:PORT")?.to_string()),
-            other => anyhow::bail!("unknown metrics flag {other}; expected --statsd HOST:PORT"),
+            "--out" => out = Some(PathBuf::from(it.next().context("--out needs a path")?)),
+            other => anyhow::bail!(
+                "unknown metrics flag {other}; expected --statsd HOST:PORT and/or --out PATH"
+            ),
         }
     }
 
     let snap = Snapshot::collect(cfg);
-    print!("{}", snap.render());
+    let block = snap.render();
+    print!("{block}");
+    if let Some(path) = out {
+        append_snapshot(&path, &block, &log_limits())?;
+    }
     if let Some(addr) = statsd {
         snap.push_statsd(&addr)?;
     }
@@ -238,6 +251,117 @@ fn pidfile_pid(value: &str) -> Option<u32> {
     raw.trim().parse().ok()
 }
 
+/// Rotation limits for `--out`. Defaults: 1 MiB per file, 10 files kept.
+#[derive(Debug, Clone, Copy)]
+struct LogLimits {
+    max_bytes: u64,
+    keep: usize,
+}
+
+const DEFAULT_LOG_MAX_BYTES: u64 = 1024 * 1024;
+const DEFAULT_LOG_KEEP: usize = 10;
+
+fn log_limits() -> LogLimits {
+    LogLimits {
+        max_bytes: env_number("SKILLROUTER_METRICS_LOG_MAX_BYTES", DEFAULT_LOG_MAX_BYTES),
+        keep: env_number("SKILLROUTER_METRICS_LOG_KEEP", DEFAULT_LOG_KEEP),
+    }
+}
+
+/// Garbage in a rotation variable falls back to the default with a warning: a
+/// typo must not stop the timer that collects the numbers.
+fn env_number<T>(name: &str, default: T) -> T
+where
+    T: std::str::FromStr + std::fmt::Display + Copy,
+{
+    match std::env::var(name) {
+        Ok(raw) => parse_number(name, Some(&raw), default),
+        Err(_) => default,
+    }
+}
+
+fn parse_number<T>(name: &str, raw: Option<&str>, default: T) -> T
+where
+    T: std::str::FromStr + std::fmt::Display + Copy,
+{
+    let Some(raw) = raw.map(str::trim).filter(|raw| !raw.is_empty()) else {
+        return default;
+    };
+    match raw.parse() {
+        Ok(value) => value,
+        Err(_) => {
+            tracing::warn!("{name}={raw} is not a number; using {default}");
+            default
+        }
+    }
+}
+
+/// One whole block per run: `create_dir_all`, rotate if the next write would
+/// pass the limit, then a single `write_all` on an append handle. One write on
+/// `O_APPEND` is what keeps two parallel timers from interleaving their blocks.
+fn append_snapshot(path: &Path, block: &str, limits: &LogLimits) -> Result<()> {
+    let entry = format!("# skillrouter metrics {}\n{block}", utc_now());
+    if let Some(parent) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
+        fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
+    }
+    let existing = fs::metadata(path).map(|meta| meta.len()).unwrap_or(0);
+    if existing > 0 && existing + entry.len() as u64 > limits.max_bytes {
+        rotate(path, limits.keep)?;
+    }
+    let mut file = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .with_context(|| format!("open metrics log {}", path.display()))?;
+    file.write_all(entry.as_bytes())
+        .with_context(|| format!("append metrics log {}", path.display()))?;
+    Ok(())
+}
+
+/// `<path>` becomes `<path>.1`, older slots shift up; `<path>.<keep>` is
+/// dropped first so the total never exceeds `keep` rotated files.
+fn rotate(path: &Path, keep: usize) -> Result<()> {
+    let keep = keep.max(1);
+    let slot = |n: usize| -> PathBuf {
+        let mut name = path.as_os_str().to_owned();
+        name.push(format!(".{n}"));
+        PathBuf::from(name)
+    };
+    match fs::remove_file(slot(keep)) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => {
+            return Err(error).with_context(|| format!("remove {}", slot(keep).display()));
+        }
+    }
+    for n in (1..keep).rev() {
+        if slot(n).exists() {
+            fs::rename(slot(n), slot(n + 1))
+                .with_context(|| format!("rotate {} to .{}", path.display(), n + 1))?;
+        }
+    }
+    fs::rename(path, slot(1)).with_context(|| format!("rotate {}", path.display()))?;
+    Ok(())
+}
+
+/// UTC timestamp for a block header. SQLite already links the date formatting
+/// that Prometheus consumers expect, so no date crate is added for one line.
+fn utc_now() -> String {
+    let unix = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs())
+        .unwrap_or(0);
+    rusqlite::Connection::open_in_memory()
+        .and_then(|conn| {
+            conn.query_row(
+                "SELECT strftime('%Y-%m-%dT%H:%M:%SZ', ?1, 'unixepoch')",
+                [unix as i64],
+                |row| row.get(0),
+            )
+        })
+        .unwrap_or_else(|_| unix.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -260,5 +384,110 @@ mod tests {
         assert_eq!(pidfile_pid("4242"), Some(4242));
         assert_eq!(pidfile_pid("/nonexistent/x"), None);
         let _ = fs::remove_dir_all(dir);
+    }
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("skillrouter-metrics-{}-{tag}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn slot(path: &Path, n: usize) -> PathBuf {
+        PathBuf::from(format!("{}.{n}", path.display()))
+    }
+
+    fn rotated_count(path: &Path) -> usize {
+        let dir = path.parent().unwrap();
+        fs::read_dir(dir)
+            .unwrap()
+            .filter(|entry| {
+                let name = entry
+                    .as_ref()
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned();
+                name.starts_with(&format!("{}.", path.file_name().unwrap().to_string_lossy()))
+            })
+            .count()
+    }
+
+    #[test]
+    fn appends_a_timestamped_block_and_creates_the_directory() {
+        let dir = temp_dir("append");
+        let path = dir.join("nested/deeper/metrics.log");
+        let limits = LogLimits {
+            max_bytes: DEFAULT_LOG_MAX_BYTES,
+            keep: 3,
+        };
+        append_snapshot(&path, "# HELP a one\n", &limits).unwrap();
+        append_snapshot(&path, "# HELP b two\n", &limits).unwrap();
+
+        let text = fs::read_to_string(&path).unwrap();
+        let headers: Vec<&str> = text
+            .lines()
+            .filter(|line| line.starts_with("# skillrouter metrics "))
+            .collect();
+        assert_eq!(headers.len(), 2);
+        let stamp = headers[0].split(' ').nth(3).unwrap();
+        assert!(stamp.ends_with('Z') && stamp.contains('T'), "{stamp}");
+        assert!(text.contains("# HELP a one") && text.contains("# HELP b two"));
+        assert_eq!(rotated_count(&path), 0);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn rotates_when_the_next_block_would_exceed_the_limit() {
+        let dir = temp_dir("rotate");
+        let path = dir.join("metrics.log");
+        let block = format!("# HELP x filler\n{}\n", "z".repeat(100));
+        let limits = LogLimits {
+            max_bytes: 200,
+            keep: 3,
+        };
+        append_snapshot(&path, &block, &limits).unwrap();
+        assert_eq!(rotated_count(&path), 0);
+        append_snapshot(&path, &block, &limits).unwrap();
+        assert!(slot(&path, 1).exists());
+        assert!(fs::metadata(&path).unwrap().len() < limits.max_bytes);
+        let old = fs::read_to_string(slot(&path, 1)).unwrap();
+        assert!(old.starts_with("# skillrouter metrics "));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn keeps_only_the_configured_number_of_files() {
+        let dir = temp_dir("keep");
+        let path = dir.join("metrics.log");
+        let block = format!("{}\n", "z".repeat(120));
+        let limits = LogLimits {
+            max_bytes: 200,
+            keep: 2,
+        };
+        for _ in 0..8 {
+            append_snapshot(&path, &block, &limits).unwrap();
+        }
+        assert_eq!(rotated_count(&path), 2);
+        assert!(slot(&path, 1).exists() && slot(&path, 2).exists());
+        assert!(!slot(&path, 3).exists());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn garbage_rotation_variables_fall_back_to_defaults() {
+        assert_eq!(parse_number("X", Some("abc"), 7u64), 7);
+        assert_eq!(parse_number("X", Some("  "), 7u64), 7);
+        assert_eq!(parse_number("X", None, 7u64), 7);
+        assert_eq!(parse_number("X", Some("42"), 7u64), 42);
+
+        // SAFETY: this test owns SKILLROUTER_METRICS_LOG_KEEP; no other test
+        // reads or writes it, and the variable is restored before returning.
+        unsafe { std::env::set_var("SKILLROUTER_METRICS_LOG_KEEP", "not-a-number") };
+        assert_eq!(log_limits().keep, DEFAULT_LOG_KEEP);
+        unsafe { std::env::set_var("SKILLROUTER_METRICS_LOG_KEEP", "3") };
+        assert_eq!(log_limits().keep, 3);
+        unsafe { std::env::remove_var("SKILLROUTER_METRICS_LOG_KEEP") };
     }
 }

@@ -27,7 +27,9 @@ Environment is read by the process. Unless stated otherwise, unset variables use
 | `SKILLROUTER_LLM_URL` | unset | OpenAI-compatible chat base URL; `src/config.rs:117` |
 | `SKILLROUTER_LLM_MODEL` | unset | Chat model; `src/config.rs:121` |
 | `SKILLROUTER_LLM_KEY` | empty | Chat bearer credential; `src/config.rs:123` |
-| `SKILLROUTER_PIDFILE` | unset | PID file used for process metrics; `src/metrics.rs:104` |
+| `SKILLROUTER_PIDFILE` | unset | PID file used for process metrics; `src/metrics.rs:103` |
+| `SKILLROUTER_METRICS_LOG_MAX_BYTES` | `1048576` | Rotate the `metrics --out` file once the next block would pass this size; invalid values warn and fall back; `src/metrics.rs:266` |
+| `SKILLROUTER_METRICS_LOG_KEEP` | `10` | Rotated files kept beside the live one (`.1` is newest); invalid values warn and fall back; `src/metrics.rs:267` |
 | `EMBEDDING_BASE_URL` | unset | OpenAI-compatible embedding base URL; `src/config.rs:102` |
 | `EMBEDDING_MODEL` | unset | Embedding model; `src/config.rs:106` |
 | `EMBEDDING_API_KEY` | empty | Embedding bearer credential; `src/config.rs:108` |

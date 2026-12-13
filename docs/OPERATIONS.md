@@ -8,12 +8,26 @@
 - `skillrouter-dashboard-local.service`: dashboard only at `127.0.0.1:7789`.
 - `skillrouter-index.timer`: index every 5 minutes, first 2 minutes after boot.
 - `skillrouter-evolve.timer`: `evolve --drain` every 30 minutes, first 5 minutes after boot; never applies.
-- `skillrouter-metrics.timer`: metrics and UDP StatsD at `127.0.0.1:8125` every 60 seconds, first after 60 seconds.
+- `skillrouter-metrics.timer`: metrics and UDP StatsD at `127.0.0.1:8125` every 60 seconds, first after 60 seconds; add `--out` to the unit to keep history (see [Metrics and parity](#metrics-and-parity)).
 - `skillrouter-parity.timer`: intended six-hourly baseline comparison plus boot run and randomized delay. Its checked-in `OnCalendar` is a single line; validate with `systemd-analyze verify` before enabling. The parity service expects the harness and baseline at its configured paths.
 
 ## Metrics and parity
 
-`skillrouter metrics` prints one Prometheus text block. `skillrouter metrics --statsd HOST:PORT` also sends UDP metrics. The harness requires an explicitly captured baseline:
+`skillrouter metrics` prints one Prometheus text block. `skillrouter metrics --statsd HOST:PORT` also sends UDP metrics. `--out PATH` appends the block to `PATH` with a UTC timestamp header, and is the supported way to keep metric history on this host. No monitoring agent, sidecar or log scrape is involved: skillrouter writes the file itself, so the numbers survive without a collector and without growing the container or unit journal.
+
+```bash
+skillrouter metrics --out ~/.local/share/skillrouter/metrics.log
+```
+
+Rotation is built in. When the next block would push the file past `SKILLROUTER_METRICS_LOG_MAX_BYTES` (default 1048576) the file is renamed to `PATH.1`, older `<PATH>.2`… slots shift up, and only `SKILLROUTER_METRICS_LOG_KEEP` (default 10) rotated files are kept. A missing parent directory is created. Each run appends its block with a single write, so parallel `--out` runs on the same file do not interleave. Read history with `tail`, e.g. `tail -n 40 PATH`.
+
+To enable collection, add `--out` to the metrics service unit (`deploy/skillrouter-metrics.service`) and point it at a path the service user owns:
+
+```ini
+ExecStart=%h/.local/bin/skillrouter metrics --statsd 127.0.0.1:8125 --out %h/.local/share/skillrouter/metrics.log
+```
+
+The harness requires an explicitly captured baseline:
 
 ```bash
 python3 tools/parity.py capture --endpoint http://127.0.0.1:8081/mcp --out baseline.json
