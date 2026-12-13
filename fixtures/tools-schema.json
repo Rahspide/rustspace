@@ -110,7 +110,7 @@
             "title": "Task",
             "type": "string"
           },
-          "workspace_dir": {
+          "skill_name": {
             "anyOf": [
               {
                 "type": "string"
@@ -120,39 +120,8 @@
               }
             ],
             "default": null,
-            "title": "Workspace Dir"
-          },
-          "max_iterations": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Max Iterations"
-          },
-          "skill_dirs": {
-            "anyOf": [
-              {
-                "items": {
-                  "type": "string"
-                },
-                "type": "array"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Skill Dirs"
-          },
-          "search_scope": {
-            "default": "all",
-            "title": "Search Scope",
-            "type": "string"
+            "description": "Run this skill instead of searching: the name is trimmed and matched against the index (case-insensitive, exact name first), and an empty or omitted value falls back to the best hit for `task`. A name the index does not have answers {\"status\": \"error\"} with \"skill not found\".",
+            "title": "Skill Name"
           }
         },
         "required": [
