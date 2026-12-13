@@ -65,7 +65,8 @@
     "agentActions_many": "{{count}} действий агента",
     "agentActions_other": "{{count}} действия агента",
     "tags": "+{{count}} меток",
-    "cancel": "Отмена"
+    "cancel": "Отмена",
+    "retry": "Повторить"
   },
   "langSwitch": {
     "label": "Язык"
@@ -145,7 +146,8 @@
     "loadedScope": "Показаны загруженные версии, сгруппированные в классы. Поиск выполняется только по навыкам; лимит ответа — 200 версий.",
     "catalog": "Каталог навыков",
     "loadedClasses": "Загружено классов: {{count}}",
-    "loadedClassesLabel": "Загруженные классы"
+    "loadedClassesLabel": "Загруженные классы",
+    "emptySearchDesc": "Попробуйте другой запрос или очистите поиск."
   },
   "skillDetail": {
     "loadingDetail": "Загрузка навыка…",

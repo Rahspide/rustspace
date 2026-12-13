@@ -8,7 +8,7 @@ import { formatDate, formatInstruction } from '../utils/format';
 type TraceMetricProps = {
   label: string;
   value: ReactNode;
-  hint: string;
+  hint?: string;
 };
 
 function stringify(value: unknown): string {
@@ -61,7 +61,7 @@ function TraceMetric({ label, value, hint }: TraceMetricProps) {
     <div className="trace-metric">
       <div className="trace-kicker">{label}</div>
       <div className="trace-metric-value">{value}</div>
-      <div className="trace-metric-hint">{hint}</div>
+      {hint && <div className="trace-metric-hint">{hint}</div>}
     </div>
   );
 }
@@ -414,7 +414,7 @@ export default function AgentTracePage() {
             </div>
             <div className="trace-panel w-full xl:max-w-md p-4">
               <div className="grid grid-cols-2 gap-4">
-                <TraceMetric label={t('agentTrace.started')} value={formatDate(workflow.start_time)} hint={formatDate(workflow.end_time)} />
+                <TraceMetric label={t('agentTrace.started')} value={<time className="trace-start-date" dateTime={workflow.start_time ?? undefined}>{formatDate(workflow.start_time)}</time>} hint={workflow.end_time && formatDate(workflow.end_time) !== formatDate(workflow.start_time) ? t('workflowDetail.ended', { date: formatDate(workflow.end_time) }) : undefined} />
                 <TraceMetric label={t('agentTrace.status')} value={t(`status.${workflow.status}`, { defaultValue: workflow.status })} hint={t('common.steps', { count: workflow.total_steps })} />
                 <TraceMetric label={t('agentTrace.events')} value={trace.summary.total_events} hint={t('workflowDetail.iteration', { count: trace.summary.iterations.length })} />
                 <TraceMetric label={t('agentTrace.tools')} value={trace.summary.tools.length} hint={t('agentTrace.agentCount', { count: trace.summary.agents.length })} />

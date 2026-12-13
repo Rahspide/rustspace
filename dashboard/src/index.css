@@ -1135,3 +1135,5 @@
 input::placeholder, textarea::placeholder { color: var(--color-muted); opacity: 1; }
 .trace-run-control .trace-select { padding-right: 2.25rem; text-overflow: ellipsis; overflow: hidden; white-space: nowrap; }
 @media (max-width: 640px) { .evolution-page .empty-state { padding: 1rem .5rem; } }
+
+.trace-start-date { display: block; font-size: .75rem; white-space: nowrap; letter-spacing: -.025em; }

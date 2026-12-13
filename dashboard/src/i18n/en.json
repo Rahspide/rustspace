@@ -23,7 +23,8 @@
     "agentActions_one": "{{count}} agent action",
     "agentActions_other": "{{count}} agent actions",
     "tags": "+{{count}} tags",
-    "cancel": "Cancel"
+    "cancel": "Cancel",
+    "retry": "Retry"
   },
   "langSwitch": {
     "label": "Language"
@@ -103,7 +104,8 @@
     "loadedScope": "Loaded versions are grouped into classes. Search covers skills only; each response is limited to 200 versions.",
     "catalog": "Skill catalog",
     "loadedClasses": "Loaded classes: {{count}}",
-    "loadedClassesLabel": "Loaded classes"
+    "loadedClassesLabel": "Loaded classes",
+    "emptySearchDesc": "Try another query or clear the search."
   },
   "skillDetail": {
     "loadingDetail": "Loading skill detail…",

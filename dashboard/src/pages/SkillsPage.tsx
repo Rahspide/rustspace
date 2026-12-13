@@ -96,7 +96,7 @@ export default function SkillsPage() {
       {error ? <div className="text-sm text-danger">{error}</div> : null}
 
       {!loading && !error && filteredClasses.length === 0 ? (
-        <EmptyState title={t('skills.noSkillsMatch')} description={t('skills.noSkillsMatchDesc')} />
+        <EmptyState title={t('skills.noSkillsMatch')} description={t(query.trim() ? 'skills.emptySearchDesc' : 'skills.noSkillsMatchDesc')} />
       ) : null}
 
       {!loading && !error && filteredClasses.length > 0 ? (

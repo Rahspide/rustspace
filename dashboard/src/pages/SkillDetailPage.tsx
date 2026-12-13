@@ -1,3 +1,4 @@
+import { isAxiosError } from 'axios';
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams, useParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
@@ -20,6 +21,7 @@ export default function SkillDetailPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const [skillClass, setSkillClass] = useState<SkillDetail | null>(null);
   const [lineageGraph, setLineageGraph] = useState<SkillLineage | null>(null);
+  const [retry, setRetry] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [selectedVersion, setSelectedVersion] = useState<SkillDetail | null>(null);
@@ -49,7 +51,7 @@ export default function SkillDetailPage() {
         }
       } catch (err) {
         if (!cancelled) {
-          setError(err instanceof Error ? err.message : t('skillDetail.failedToLoad'));
+          setError(t(isAxiosError(err) && err.response?.status === 404 ? 'skillDetail.skillNotFound' : 'skillDetail.failedToLoad'));
         }
       } finally {
         if (!cancelled) {
@@ -65,7 +67,7 @@ export default function SkillDetailPage() {
     return () => {
       cancelled = true;
     };
-  }, [skillId, t]);
+  }, [skillId, t, retry]);
 
   useEffect(() => {
     if (!selectedVersionId) {
@@ -214,7 +216,7 @@ export default function SkillDetailPage() {
   }
 
   if (error || !skillClass) {
-    return <div className="p-6 text-sm text-danger">{error ?? t('skillDetail.skillNotFound')}</div>;
+    return <div className="page"><section className="panel-surface p-6 space-y-4"><h1 className="text-xl">{t('skillDetail.failedToLoad')}</h1><p role="alert" className="text-sm text-muted">{error ?? t('skillDetail.skillNotFound')}</p><button type="button" className="btn-outline" onClick={() => setRetry(value => value + 1)}>{t('common.retry')}</button></section></div>;
   }
 
   return (

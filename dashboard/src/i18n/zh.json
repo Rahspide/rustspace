@@ -23,7 +23,8 @@
     "agentActions_one": "{{count}} 个 Agent 操作",
     "agentActions_other": "{{count}} 个 Agent 操作",
     "tags": "+{{count}} 个标签",
-    "cancel": "取消"
+    "cancel": "取消",
+    "retry": "重试"
   },
   "langSwitch": {
     "label": "语言"
@@ -103,7 +104,8 @@
     "loadedScope": "已加载的版本按技能类别分组。搜索仅覆盖技能；每次响应最多包含 200 个版本。",
     "catalog": "技能目录",
     "loadedClasses": "已加载技能类别：{{count}}",
-    "loadedClassesLabel": "已加载的技能类别"
+    "loadedClassesLabel": "已加载的技能类别",
+    "emptySearchDesc": "请尝试其他查询或清空搜索。"
   },
   "skillDetail": {
     "loadingDetail": "正在加载技能详情…",
