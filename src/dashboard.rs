@@ -3543,12 +3543,10 @@ fn workflow_log_folder(dir: &FsPath, root: Option<&FsPath>) -> PathBuf {
 }
 
 fn metadata_instruction(metadata: &Map<String, Value>) -> String {
-    for key in ["instruction"] {
-        if let Some(value) = metadata.get(key) {
-            let text = value_text(value);
-            if !text.is_empty() {
-                return text;
-            }
+    if let Some(value) = metadata.get("instruction") {
+        let text = value_text(value);
+        if !text.is_empty() {
+            return text;
         }
     }
     if let Some(text) = metadata
