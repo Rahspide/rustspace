@@ -1,0 +1,400 @@
+#!/usr/bin/env bash
+# RustSpace installer: one command, no prompts, idempotent.
+#
+# Writes a host-local token file, a compose override (.rustspace-install.yml)
+# that pins loopback ports and the skill mounts, then builds, indexes, starts
+# and verifies the stack. Everything that is not the result goes to stderr;
+# with --json stdout carries exactly one JSON object.
+set -euo pipefail
+
+ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
+OVERRIDE="$ROOT/.rustspace-install.yml"
+
+SKILLS_ARG=""
+MCP_PORT=8081
+DASH_PORT=7788
+TOKEN_FILE="$ROOT/.env"
+ROTATE=0
+START=1
+JSON=0
+DRY=0
+
+say() { printf '%s\n' "$*" >&2; }
+
+usage() {
+  cat <<'EOF'
+Usage: scripts/install.sh [options]
+
+  --skills-dir DIR    skill root(s) to index; comma-separated list
+                      (default: fixtures/demo-skills in this repository)
+  --mcp-port N        host port for MCP on 127.0.0.1 (default: 8081)
+  --dashboard-port N  host port for the dashboard on 127.0.0.1 (default: 7788)
+  --token-file PATH   where to keep the MCP token (default: .env in this
+                      repository; inside the repo the name must start with .env)
+  --rotate-token      generate a new token even if the file already has one
+  --no-start          prepare and index, but do not start the service
+  --json              print exactly one JSON object on stdout
+  --dry-run           show the plan and exit 0 without changing anything
+  -h, --help          this text
+
+Exit codes: 0 ok, 1 usage or check failure, 2 missing prerequisite,
+3 health timeout.
+EOF
+}
+
+json_str() {
+  local s=$1
+  s=${s//\\/\\\\}
+  s=${s//\"/\\\"}
+  s=${s//$'\n'/\\n}
+  printf '"%s"' "$s"
+}
+
+die() { local code=$1; shift; say "error: $*"; exit "$code"; }
+
+fail() {
+  local code=$1 step=$2 msg=$3
+  if (( JSON )); then
+    printf '{"ok":false,"step":%s,"error":%s,"code":%s}\n' \
+      "$(json_str "$step")" "$(json_str "$msg")" "$code"
+  fi
+  say "error: $msg"
+  exit "$code"
+}
+
+parse_args() {
+  while (($#)); do
+    case "$1" in
+      --skills-dir) [[ $# -ge 2 ]] || die 1 "--skills-dir needs a value"; SKILLS_ARG=$2; shift 2 ;;
+      --mcp-port) [[ $# -ge 2 ]] || die 1 "--mcp-port needs a value"; MCP_PORT=$2; shift 2 ;;
+      --dashboard-port) [[ $# -ge 2 ]] || die 1 "--dashboard-port needs a value"; DASH_PORT=$2; shift 2 ;;
+      --token-file) [[ $# -ge 2 ]] || die 1 "--token-file needs a value"; TOKEN_FILE=$2; shift 2 ;;
+      --rotate-token) ROTATE=1; shift ;;
+      --no-start) START=0; shift ;;
+      --json) JSON=1; shift ;;
+      --dry-run) DRY=1; shift ;;
+      -h | --help) usage; exit 0 ;;
+      *) usage >&2; die 1 "unknown argument: $1" ;;
+    esac
+  done
+}
+
+check_port() {
+  local name=$1 value=$2
+  [[ $value =~ ^[0-9]+$ ]] || die 1 "$name must be a number, got '$value'"
+  (( value >= 1 && value <= 65535 )) || die 1 "$name out of range: $value"
+}
+
+resolve_skills() {
+  local dir abs
+  SKILLS_LIST=""
+  SKILLS_DIRS=()
+  local IFS=,
+  for dir in ${SKILLS_ARG:-"$ROOT/fixtures/demo-skills"}; do
+    [[ -n $dir ]] || continue
+    [[ -d $dir ]] || die 1 "skills directory not found: $dir"
+    abs=$(cd -- "$dir" && pwd -P)
+    SKILLS_DIRS+=("$abs")
+    SKILLS_LIST=${SKILLS_LIST:+$SKILLS_LIST,}$abs
+  done
+  unset IFS
+  ((${#SKILLS_DIRS[@]} > 0)) || die 1 "no skills directory given"
+}
+
+check_token_path() {
+  if [[ $TOKEN_FILE != /* ]]; then
+    TOKEN_FILE="$ROOT/$TOKEN_FILE"
+  fi
+  local parent base
+  parent=$(dirname -- "$TOKEN_FILE")
+  base=$(basename -- "$TOKEN_FILE")
+  parent=$(cd -- "$parent" 2>/dev/null && pwd -P || printf '%s' "$parent")
+  TOKEN_FILE="$parent/$base"
+  case "$TOKEN_FILE" in
+    "$ROOT"/*)
+      [[ $base == .env* ]] ||
+        die 1 "token file inside the repository must be named .env* (got $base)"
+      ;;
+  esac
+}
+
+preflight() {
+  command -v docker >/dev/null 2>&1 ||
+    die 2 "docker is required. Alternative without containers: cargo build --release && RUSTSPACE_MCP_TOKEN=<token> ./target/release/rustspace serve"
+  docker compose version >/dev/null 2>&1 ||
+    die 2 "docker compose is required (docker compose version failed). Alternative: cargo build --release && RUSTSPACE_MCP_TOKEN=<token> ./target/release/rustspace serve"
+  docker info >/dev/null 2>&1 ||
+    die 2 "the docker daemon is not reachable; start docker or install from source with cargo"
+  command -v curl >/dev/null 2>&1 ||
+    die 2 "curl is required for the health and MCP checks"
+  [[ -f $ROOT/compose.yml ]] || die 2 "compose.yml not found in $ROOT"
+}
+
+compose_project() {
+  local name
+  name=$(docker compose -f "$ROOT/compose.yml" config --format json 2>/dev/null |
+    grep -m1 -o '"name":[[:space:]]*"[^"]*"' |
+    sed 's/.*"name":[[:space:]]*"//; s/"$//') || true
+  if [[ -z ${name:-} ]]; then
+    name=$(basename -- "$ROOT" | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9_-')
+  fi
+  printf '%s' "$name"
+}
+
+compose() { docker compose -f "$ROOT/compose.yml" -f "$OVERRIDE" "$@"; }
+
+existing_token() {
+  [[ -f $TOKEN_FILE ]] || return 0
+  local value
+  value=$(grep -E '^RUSTSPACE_MCP_TOKEN=' "$TOKEN_FILE" | tail -n 1 | cut -d= -f2- | tr -d '\r' || true)
+  value=${value%\"}; value=${value#\"}
+  value=${value%\'}; value=${value#\'}
+  printf '%s' "$value"
+}
+
+new_token() {
+  if command -v openssl >/dev/null 2>&1; then
+    openssl rand -hex 24
+  else
+    od -An -tx1 -N24 /dev/urandom | tr -d ' \n'
+  fi
+}
+
+plan() {
+  local token_state="will be generated"
+  local old
+  old=$(existing_token)
+  if (( ! ROTATE )) && [[ $old =~ ^[0-9a-f]{48}$ ]]; then
+    token_state="reused from existing file"
+  fi
+  {
+    echo "RustSpace install plan (nothing is changed by --dry-run):"
+    echo "  repo:            $ROOT"
+    echo "  compose project: $PROJECT"
+    echo "  skills:          $SKILLS_LIST"
+    echo "  mcp:             127.0.0.1:$MCP_PORT -> container 8081"
+    echo "  dashboard:       127.0.0.1:$DASH_PORT -> container 7788"
+    echo "  token file:      $TOKEN_FILE ($token_state, mode 600)"
+    echo "  override file:   $OVERRIDE"
+    echo "  steps:           write token file, write override, compose build,"
+    echo "                   rustspace index, compose up -d, health wait <=120s,"
+    echo "                   health/search/MCP checks"
+    if (( ! START )); then
+      echo "  --no-start:      service is prepared and indexed but not started"
+    fi
+  } >&2
+  if (( JSON )); then
+    local steps
+    steps=$(printf '%s\n' \
+      "write token file $TOKEN_FILE" \
+      "write $OVERRIDE" \
+      "docker compose -f compose.yml -f .rustspace-install.yml build" \
+      "docker compose ... run --rm rustspace rustspace index" \
+      "docker compose ... up -d" \
+      "wait for health on http://127.0.0.1:$DASH_PORT/api/v1/health (<=120s)" \
+      "check search via rustspace search --json" \
+      "check MCP initialize on http://127.0.0.1:$MCP_PORT/mcp")
+    local out="" line
+    while IFS= read -r line; do
+      out=${out:+$out,}$(json_str "$line")
+    done <<<"$steps"
+    printf '{"ok":true,"dry_run":true,"mcp_url":%s,"dashboard_url":%s,"token_file":%s,"token_env":"RUSTSPACE_MCP_TOKEN","compose_project":%s,"plan":[%s]}\n' \
+      "$(json_str "http://127.0.0.1:$MCP_PORT/mcp")" \
+      "$(json_str "http://127.0.0.1:$DASH_PORT/")" \
+      "$(json_str "$TOKEN_FILE")" \
+      "$(json_str "$PROJECT")" "$out"
+  fi
+  exit 0
+}
+
+write_token_file() {
+  local dir tmp
+  dir=$(dirname -- "$TOKEN_FILE")
+  mkdir -p -- "$dir"
+  tmp=$(mktemp "$dir/.rustspace-env.XXXXXX")
+  chmod 600 "$tmp"
+  if [[ -f $TOKEN_FILE ]]; then
+    grep -vE '^(RUSTSPACE_MCP_TOKEN|SKILLS_DIR|RUSTSPACE_MCP_ALLOWED_HOSTS)=' "$TOKEN_FILE" >"$tmp" || true
+  fi
+  {
+    printf 'RUSTSPACE_MCP_TOKEN=%s\n' "$TOKEN"
+    printf 'SKILLS_DIR=%s\n' "$SKILLS_LIST"
+    printf 'RUSTSPACE_MCP_ALLOWED_HOSTS=localhost:%s,127.0.0.1:%s\n' "$MCP_PORT" "$MCP_PORT"
+  } >>"$tmp"
+  chmod 600 "$tmp"
+  mv -f -- "$tmp" "$TOKEN_FILE"
+}
+
+write_override() {
+  local i target dirs mounts="" nl=""
+  dirs=""
+  for i in "${!SKILLS_DIRS[@]}"; do
+    local dir=${SKILLS_DIRS[$i]}
+    if ((i == 0)); then target=/skills; else target="/skills-$i"; fi
+    mounts+="$nl      - \"$dir:$target:ro\""
+    nl=$'\n'
+    dirs=${dirs:+$dirs,}$target
+  done
+  cat >"$OVERRIDE" <<EOF
+# Generated by scripts/install.sh. Do not edit; re-run the installer instead.
+# The compose project keeps its own container name and publishes loopback-only
+# host ports, so a production container named "rustspace" is left untouched.
+services:
+  rustspace:
+    container_name: rustspace-install-$PROJECT
+    ports: !override
+      - "127.0.0.1:$MCP_PORT:8081"
+      - "127.0.0.1:$DASH_PORT:7788"
+    volumes:
+$mounts
+    env_file: !override
+      - path: $TOKEN_FILE
+        required: true
+    environment:
+      RUSTSPACE_DIRS: "$dirs"
+      RUSTSPACE_MCP_ALLOWED_HOSTS: "localhost:$MCP_PORT,127.0.0.1:$MCP_PORT"
+EOF
+}
+
+wait_health() {
+  local deadline=$((SECONDS + 120)) code
+  say "waiting for health on 127.0.0.1:$DASH_PORT (up to 120s)"
+  while ((SECONDS < deadline)); do
+    code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 3 \
+      "http://127.0.0.1:$DASH_PORT/api/v1/health" || true)
+    if [[ $code == 200 ]]; then
+      HEALTH_CODE=200
+      return 0
+    fi
+    sleep 1
+  done
+  compose ps >&2 || true
+  compose logs --tail=30 rustspace >&2 || true
+  fail 3 health "the dashboard health endpoint did not return 200 within 120s"
+}
+
+check_search() {
+  local out hits
+  out=$(compose exec -T rustspace rustspace search "python test design" --json)
+  hits=$(printf '%s' "$out" | sed -n 's/.*"count":\([0-9]\+\).*/\1/p')
+  [[ -n $hits ]] || fail 1 search "search returned no parseable count: $out"
+  ((hits > 0)) || fail 1 search "search for 'python test design' returned no results"
+  SEARCH_HITS=$hits
+}
+
+check_mcp() {
+  local body code
+  body='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"rustspace-install","version":"1"}}}'
+  code=$(printf 'header = "Authorization: Bearer %s"\n' "$TOKEN" |
+    curl -sS -o /dev/null -w '%{http_code}' --max-time 10 \
+      --config - \
+      -H 'Content-Type: application/json' \
+      -H 'Accept: application/json, text/event-stream' \
+      --data "$body" "$MCP_URL" 2>/dev/null) ||
+    fail 1 mcp "MCP initialize request to $MCP_URL failed"
+  [[ $code == 200 ]] || fail 1 mcp "MCP initialize returned HTTP $code"
+  MCP_CODE=200
+}
+
+next_steps() {
+  NEXT_STEPS=(
+    "OpenCode: add to opencode.json under \"mcp\": {\"rustspace\": {\"type\": \"remote\", \"url\": \"$MCP_URL\", \"headers\": {\"Authorization\": \"Bearer <RUSTSPACE_MCP_TOKEN>\"}}} and restart opencode."
+    "Claude Code: claude mcp add --transport http rustspace $MCP_URL --header \"Authorization: Bearer <RUSTSPACE_MCP_TOKEN>\""
+    "Generic MCP client: POST to $MCP_URL with headers Authorization: Bearer <RUSTSPACE_MCP_TOKEN>, Accept: application/json, text/event-stream, Content-Type: application/json. The token is in $TOKEN_FILE (variable RUSTSPACE_MCP_TOKEN)."
+  )
+}
+
+summary() {
+  echo "RustSpace is ready."
+  echo "  MCP:        $MCP_URL"
+  echo "  Dashboard:  http://127.0.0.1:$DASH_PORT/"
+  echo "  Token file: $TOKEN_FILE (RUSTSPACE_MCP_TOKEN, mode 600; value not printed)"
+  echo "  Skills:     $SKILLS_INDEXED indexed from $SKILLS_LIST"
+  if ((START)); then
+    echo "  Checks:     health $HEALTH_CODE, search $SEARCH_HITS hits, MCP initialize $MCP_CODE"
+  else
+    echo "  Checks:     not started (--no-start); run 'docker compose -f compose.yml -f .rustspace-install.yml up -d'"
+  fi
+  echo "  Compose:    project $PROJECT, container rustspace-install-$PROJECT"
+  echo "Next steps:"
+  local step
+  for step in "${NEXT_STEPS[@]}"; do
+    echo "  - $step"
+  done
+}
+
+emit_json() {
+  local health_json=null mcp_json=null steps="" step
+  if ((START)); then
+    health_json=$(printf '{"url":%s,"status":%s}' \
+      "$(json_str "http://127.0.0.1:$DASH_PORT/api/v1/health")" "$HEALTH_CODE")
+    mcp_json=$(printf '{"url":%s,"status":%s}' "$(json_str "$MCP_URL")" "$MCP_CODE")
+  fi
+  for step in "${NEXT_STEPS[@]}"; do
+    steps=${steps:+$steps,}$(json_str "$step")
+  done
+  printf '{"ok":true,"mcp_url":%s,"dashboard_url":%s,"token_file":%s,"token_env":"RUSTSPACE_MCP_TOKEN","skills_indexed":%s,"health":%s,"mcp":%s,"compose_project":%s,"next_steps":[%s]}\n' \
+    "$(json_str "$MCP_URL")" \
+    "$(json_str "http://127.0.0.1:$DASH_PORT/")" \
+    "$(json_str "$TOKEN_FILE")" \
+    "$SKILLS_INDEXED" \
+    "$health_json" "$mcp_json" \
+    "$(json_str "$PROJECT")" "$steps"
+}
+
+main() {
+  parse_args "$@"
+  check_port --mcp-port "$MCP_PORT"
+  check_port --dashboard-port "$DASH_PORT"
+  [[ $MCP_PORT != "$DASH_PORT" ]] || die 1 "the MCP and dashboard ports must differ"
+  check_token_path
+  resolve_skills
+  preflight
+  PROJECT=$(compose_project)
+  MCP_URL="http://127.0.0.1:$MCP_PORT/mcp"
+
+  if ((DRY)); then
+    plan
+  fi
+
+  local old_token
+  old_token=$(existing_token)
+  if ((ROTATE)) || [[ ! $old_token =~ ^[0-9a-f]{48}$ ]]; then
+    TOKEN=$(new_token)
+  else
+    TOKEN=$old_token
+  fi
+
+  say "writing token file $TOKEN_FILE"
+  write_token_file
+  say "writing $OVERRIDE"
+  write_override
+
+  say "building image"
+  compose build 1>&2
+  say "indexing skills"
+  local index_out
+  index_out=$(compose run --rm rustspace rustspace index)
+  SKILLS_INDEXED=$(printf '%s' "$index_out" | sed -n 's/.*"scanned"[[:space:]]*:[[:space:]]*\([0-9]\+\).*/\1/p' | head -n 1)
+  [[ -n ${SKILLS_INDEXED:-} ]] || SKILLS_INDEXED=0
+
+  HEALTH_CODE=""
+  MCP_CODE=""
+  if ((START)); then
+    say "starting service"
+    compose up -d
+    wait_health
+    check_search
+    check_mcp
+  fi
+
+  MCP_URL="http://127.0.0.1:$MCP_PORT/mcp"
+  next_steps
+  if ((JSON)); then
+    emit_json
+  else
+    summary
+  fi
+}
+
+main "$@"
