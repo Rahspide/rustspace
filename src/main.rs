@@ -81,14 +81,16 @@ fn main() -> Result<()> {
             let stats = index::rebuild(&cfg, &mut conn)?;
             if !quiet {
                 println!("{}", serde_json::to_string_pretty(&stats)?);
-            } else if stats.added + stats.updated + stats.removed > 0 {
+            } else if stats.added + stats.updated + stats.removed > 0 || stats.skipped_symlinks > 0
+            {
                 println!(
-                    "index: scanned={} added={} updated={} removed={} embedded={} in {:?}",
+                    "index: scanned={} added={} updated={} removed={} embedded={} skipped_symlinks={} in {:?}",
                     stats.scanned,
                     stats.added,
                     stats.updated,
                     stats.removed,
                     stats.embedded,
+                    stats.skipped_symlinks,
                     started.elapsed()
                 );
             }
