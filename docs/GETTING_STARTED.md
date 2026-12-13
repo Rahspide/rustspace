@@ -27,7 +27,7 @@ This builds the `rustspace:demo` image from the repository Dockerfile. The first
 docker compose -f compose.demo.yml run --rm rustspace index
 ```
 
-This creates a temporary container for the `skillrouter` service, rebuilds its index, then removes the container. `--rm` removes that container, not the named data volume. Compose configuration controls the service name; use the exact service name from the selected Compose file.
+This creates a temporary container for the `rustspace` service, rebuilds its index, then removes the container. `--rm` removes that container, not the named data volume. Compose configuration controls the service name; use the exact service name from the selected Compose file.
 
 ```sh
 docker compose -f compose.demo.yml up -d

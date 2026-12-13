@@ -2,7 +2,7 @@ English | [简体中文](../zh/CLI.md) | [Русский](../ru/CLI.md)
 
 # CLI reference
 
-Run the executable as `rustspace`; Cargo invokes it with `cargo run -- <command>`. With no command, `serve` runs. The process reads its Rustspace configuration from the environment before dispatching the command. For each `RUSTSPACE_<NAME>`, it prefers the new name over the legacy `SKILLROUTER_<NAME>`; a legacy read logs a deprecation warning. The data root uses `XDG_DATA_HOME`, or `$HOME/.local/share` when unset. Defaults include `rustspace/index.db`, `rustspace/skillrouter.db`, `rustspace/evidence.db`, and `rustspace/evolution` beneath that root. `RUSTSPACE_DIRS` is a comma-separated skill directory list; unset uses `.agents/skills`, `.claude/skills`, and `.local/optional-skills` under `HOME`. See [Configuration lookup order](#configuration-lookup-order) for variable precedence and defaults.
+Run the executable as `rustspace`; Cargo invokes it with `cargo run -- <command>`. With no command, `serve` runs. The process reads its RustSpace configuration from the environment before dispatching the command. For each `RUSTSPACE_<NAME>`, it prefers the new name over the legacy `SKILLROUTER_<NAME>`; a legacy read logs a deprecation warning. The data root uses `XDG_DATA_HOME`, or `$HOME/.local/share` when unset. Defaults include `rustspace/index.db`, `rustspace/skillrouter.db`, `rustspace/evidence.db`, and `rustspace/evolution` beneath that root. `RUSTSPACE_DIRS` is a comma-separated skill directory list; unset uses `.agents/skills`, `.claude/skills`, and `.local/optional-skills` under `HOME`. See [Configuration lookup order](#configuration-lookup-order) for variable precedence and defaults.
 
 ## Commands
 
@@ -82,7 +82,7 @@ rustspace evolve --apply ACTION_ID
 
 ## Configuration lookup order
 
-`Config::from_env` runs before command dispatch. For supported Rustspace names, the lookup order is `RUSTSPACE_NAME`, then legacy `SKILLROUTER_NAME`, then the default. A present new-name value wins even when blank. Path and nonblank helpers treat whitespace-only values as unset; plain string settings may remain blank. Legacy-name reads emit a deprecation warning. The following variables are read by the CLI configuration:
+`Config::from_env` runs before command dispatch. For supported RustSpace names, the lookup order is `RUSTSPACE_NAME`, then legacy `SKILLROUTER_NAME`, then the default. A present new-name value wins even when blank. Path and nonblank helpers treat whitespace-only values as unset; plain string settings may remain blank. Legacy-name reads emit a deprecation warning. The following variables are read by the CLI configuration:
 
 | Variable | Purpose and default |
 |---|---|

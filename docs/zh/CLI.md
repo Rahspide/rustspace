@@ -2,7 +2,7 @@ English | 简体中文 | [Русский](../ru/CLI.md)
 
 # CLI 参考
 
-将可执行文件作为 `rustspace` 运行；Cargo 可通过 `cargo run -- <command>` 调用它。未指定命令时运行 `serve`。进程会在分派命令前从环境中读取 Rustspace 配置。对于每个 `RUSTSPACE_<NAME>`，优先使用新名称而非旧名称 `SKILLROUTER_<NAME>`；读取旧名称时会记录弃用警告。数据根目录使用 `XDG_DATA_HOME`；未设置时使用 `$HOME/.local/share`。默认路径包括该根目录下的 `rustspace/index.db`、`rustspace/skillrouter.db`、`rustspace/evidence.db` 和 `rustspace/evolution`。`RUSTSPACE_DIRS` 是以逗号分隔的技能目录列表；未设置时，使用 `HOME` 下的 `.agents/skills`、`.claude/skills` 和 `.local/optional-skills`。变量优先级和默认值见[配置查找顺序](#配置查找顺序)。
+将可执行文件作为 `rustspace` 运行；Cargo 可通过 `cargo run -- <command>` 调用它。未指定命令时运行 `serve`。进程会在分派命令前从环境中读取 RustSpace 配置。对于每个 `RUSTSPACE_<NAME>`，优先使用新名称而非旧名称 `SKILLROUTER_<NAME>`；读取旧名称时会记录弃用警告。数据根目录使用 `XDG_DATA_HOME`；未设置时使用 `$HOME/.local/share`。默认路径包括该根目录下的 `rustspace/index.db`、`rustspace/skillrouter.db`、`rustspace/evidence.db` 和 `rustspace/evolution`。`RUSTSPACE_DIRS` 是以逗号分隔的技能目录列表；未设置时，使用 `HOME` 下的 `.agents/skills`、`.claude/skills` 和 `.local/optional-skills`。变量优先级和默认值见[配置查找顺序](#配置查找顺序)。
 
 ## 命令
 
@@ -82,7 +82,7 @@ rustspace evolve --apply ACTION_ID
 
 ## 配置查找顺序
 
-`Config::from_env` 会在分派命令前运行。对于受支持的 Rustspace 名称，查找顺序为 `RUSTSPACE_NAME`、旧名称 `SKILLROUTER_NAME`，最后是默认值。只要新名称存在，即使其值为空，也会优先使用。路径和非空辅助函数会将纯空白值视为未设置；普通字符串设置则可能保留空值。读取旧名称时会输出弃用警告。CLI 配置会读取以下变量：
+`Config::from_env` 会在分派命令前运行。对于受支持的 RustSpace 名称，查找顺序为 `RUSTSPACE_NAME`、旧名称 `SKILLROUTER_NAME`，最后是默认值。只要新名称存在，即使其值为空，也会优先使用。路径和非空辅助函数会将纯空白值视为未设置；普通字符串设置则可能保留空值。读取旧名称时会输出弃用警告。CLI 配置会读取以下变量：
 
 | 变量 | 用途和默认值 |
 |---|---|
