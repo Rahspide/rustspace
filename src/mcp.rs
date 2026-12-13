@@ -306,27 +306,39 @@ impl Mcp {
                 }
             }
             "fix_skill" => skills::fix_skill(&self.cfg, &self.db_path, args).await,
-            "get_skill" => self.get_skill(args),
-            "list_skills" => self.list_skills(args),
+            "get_skill" => self.get_skill(args).await,
+            "list_skills" => self.list_skills(args).await,
             "report_task_result" => self.report_task_result(args).await,
             other => error_json(&format!("unknown tool '{other}'")),
         }
     }
 
-    fn get_skill(&self, args: &JsonObject) -> String {
-        let conn = match index::open(&self.db_path) {
-            Ok(conn) => conn,
-            Err(e) => return error_json(&format!("index unavailable: {e:#}")),
+    /// Index reads block on SQLite; keep them off the async workers, the way
+    /// `execute_task` does.
+    async fn get_skill(&self, args: &JsonObject) -> String {
+        let db_path = Arc::clone(&self.db_path);
+        let args = args.to_owned();
+        let run = move || match index::open(&db_path) {
+            Ok(conn) => get_skill(&conn, &args),
+            Err(e) => error_json(&format!("index unavailable: {e:#}")),
         };
-        get_skill(&conn, args)
+        match tokio::task::spawn_blocking(run).await {
+            Ok(text) => text,
+            Err(error) => error_json(&format!("get_skill join: {error}")),
+        }
     }
 
-    fn list_skills(&self, args: &JsonObject) -> String {
-        let conn = match index::open(&self.db_path) {
-            Ok(conn) => conn,
-            Err(e) => return error_json(&format!("index unavailable: {e:#}")),
+    async fn list_skills(&self, args: &JsonObject) -> String {
+        let db_path = Arc::clone(&self.db_path);
+        let args = args.to_owned();
+        let run = move || match index::open(&db_path) {
+            Ok(conn) => list_skills(&conn, &args),
+            Err(e) => error_json(&format!("index unavailable: {e:#}")),
         };
-        list_skills(&conn, args)
+        match tokio::task::spawn_blocking(run).await {
+            Ok(text) => text,
+            Err(error) => error_json(&format!("list_skills join: {error}")),
+        }
     }
 
     /// Ninth tool: the caller's completion signal. Writes into the OpenSpace
