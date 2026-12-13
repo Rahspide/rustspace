@@ -161,10 +161,7 @@ Select a local skill for a task and return the skill instructions to the caller.
 | Argument | Type | Required | Default | Description |
 |---|---|---:|---|---|
 | `task` | string | Yes | — | Task description. Must not be blank. |
-| `workspace_dir` | string or null | No | `null` | Published schema option; behavior depends on the skill execution implementation. |
-| `max_iterations` | integer or null | No | `null` | Published schema option; behavior depends on the skill execution implementation. |
-| `skill_dirs` | array of strings or null | No | `null` | Published schema option; behavior depends on the skill execution implementation. |
-| `search_scope` | string | No | `all` | Published search scope option. |
+| `skill_name` | string | No | — | Select this skill directly; exact name first, then case-insensitive lookup. |
 
 Response on a selected skill:
 
@@ -183,7 +180,7 @@ Response on a selected skill:
 Example request:
 
 ```json
-{"task":"Add validation to the CSV import","search_scope":"all"}
+{"task":"Add validation to the CSV import","skill_name":"csv"}
 ```
 
 Example response text:
@@ -192,7 +189,7 @@ Example response text:
 {"status":"success","mode":"delegated","skill":{"skill_id":"csv","name":"csv","description":"CSV handling","path":"/skills/csv/SKILL.md","category":"workflow"},"response":"# Skill: csv\n...\n## Now do this\n...","skills_used":["csv"],"evolved_skills":[],"upload_ready":false,"next":"run the skill in the caller's session","task_id":"task_0123456789abcdef01234567"}
 ```
 
-When `skill_name` is not supplied, the implementation searches for the task and selects the best hit only if its score is at least 0.35. Otherwise it returns `status: "no_match"` with up to three candidate names and descriptions and a hint. The implementation also accepts `skill_name` for explicit selection, although that argument is absent from the published fixture schema. `response` includes at most 20,000 body characters. The implementation records invocation data best-effort.
+The original OpenSpace `execute_task` also had `workspace_dir`, `max_iterations`, `skill_dirs`, and `search_scope`; RustSpace does not accept or use these arguments. When `skill_name` is omitted, the implementation searches for the task and selects the best hit only if its score is at least 0.35. Otherwise it returns `status: "no_match"` with up to three candidate names and descriptions and a hint. When supplied, `skill_name` selects the named skill directly, using exact-name lookup first and case-insensitive lookup as fallback. `response` includes at most 20,000 body characters. The implementation records invocation data best-effort.
 
 ### `fix_skill`
 
