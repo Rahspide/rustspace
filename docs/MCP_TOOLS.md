@@ -264,7 +264,17 @@ Example response text:
 
 ## Cloud compatibility tools
 
-Cloud settings are available through `RUSTSPACE_CLOUD_URL`, `RUSTSPACE_CLOUD_API_KEY`, `RUSTSPACE_CLOUD_AGENT_NAME`, and `RUSTSPACE_CLOUD_MODE`. `cloud_auth_flow` with action `status` reports the configured mode and missing settings. With mode `off` or no API key, tools report “cloud not configured”; with mode `live` and a key, they report “configured, but the client is not included in this build.” The original cloud client has not been ported, so this build has no HTTPS client. The `open-space.cloud` service is operational. Other cloud operations do not authenticate, browse, import, upload, or contact a cloud service.
+Cloud settings are available through `RUSTSPACE_CLOUD_URL`, `RUSTSPACE_CLOUD_API_KEY`, `RUSTSPACE_CLOUD_AGENT_NAME`, and `RUSTSPACE_CLOUD_MODE`. This build ports three reads of the OpenSpace cloud API v2: the key check, the skill search, and the skill detail. `cloud_auth_flow` with action `status` reports the configured mode and missing settings. With mode `off` or no API key, every cloud action stops at `cloud is not configured: set RUSTSPACE_CLOUD_MODE=live and RUSTSPACE_CLOUD_API_KEY (see docs/CONFIGURATION.md)` and no request leaves the process.
+
+The base URL must be plain `http://`; the client appends `/api/v2`. An `https://` URL is refused with a message naming the reason, because TLS is left to a local proxy:
+
+```json
+{"status":"error","code":"CLOUD_UNAVAILABLE","message":"https is not supported: this build speaks plain HTTP, so point the endpoint at a local proxy that terminates TLS and forwards to the service (e.g. http://127.0.0.1:PORT) instead of https://open-space.cloud","retryable":true}
+```
+
+Every call carries `X-API-Key: <RUSTSPACE_CLOUD_API_KEY>`, `User-Agent: RustSpace-Client/0.1`, and `Accept: application/json`. JSON bodies add `Content-Type: application/json`. The key is never logged, echoed, or returned: only `api_key_configured` and `key_configured` report its presence. JSON calls time out after 30 seconds.
+
+A server error keeps its own shape: `status: "error"`, `status_code`, plus whichever of `code` (`code`, `error_code`, `error`, `type`), `message` (`message` or `detail`), `retryable`, `field_errors`, `suggested_action`, and `request_id` (`request_id`, `trace_id`, or the `X-Request-ID` header) the body or headers carry. `retryable` defaults to `true` for a 5xx. A local failure (connection refused, timeout, non-JSON body) reports `code: "CLOUD_UNAVAILABLE"` or `"CLOUD_NON_JSON_RESPONSE"` with a message naming the cause.
 
 ### `cloud_auth_flow`
 
@@ -279,25 +289,33 @@ Cloud settings are available through `RUSTSPACE_CLOUD_URL`, `RUSTSPACE_CLOUD_API
 | `persist` | boolean | No | `true` |
 | `credentials_path` | string or null | No | `null` |
 
-The `status` action reports the configured cloud mode and missing settings. Other supported actions are `bootstrap_agent_key`, `list_agents`, `login_user`, `register_user`, `rotate_agent_key`, and `verify_agent_key`. An unsupported action returns a `status: "error"` payload listing valid actions. A valid action still needs a non-empty `email`; otherwise it returns `email is required`. With valid arguments it returns exactly:
+The `status` action reports the configured mode, whether a URL and a key are set, the agent name, the settings still missing for `live`, and which cloud actions this build ports. The only other action that calls out is `verify_agent_key`, which sends `GET /api/v2/smoke` with the key the process already holds and needs no `email`.
+
+A successful check returns:
 
 ```json
-{"error":"cloud auth is not configured: this build runs without the OpenSpace cloud backend","status":"error"}
+{"status":"success","action":"verify_agent_key","ok":true,"method":"v2_smoke","key_configured":true,"response_code":200,"body":"{\"principal\":{\"agent_id\":\"agent_01\"}}"}
 ```
+
+`body` is the first 500 characters of the response. A 401 or 403 means the key is wrong or revoked:
+
+```json
+{"status":"error","action":"verify_agent_key","ok":false,"message":"ключ неверен: the cloud API rejected RUSTSPACE_CLOUD_API_KEY","key_configured":true,"response_code":401,"response":{"status":"error","status_code":401,"code":"UNAUTHORIZED","message":"bad key"}}
+```
+
+Any other status or a dead connection returns the error payload described above. An unsupported action returns a `status: "error"` payload listing valid actions. The remaining actions — `bootstrap_agent_key`, `list_agents`, `login_user`, `register_user`, `rotate_agent_key` — still validate `email` (empty returns `email is required`) and then report `cloud is configured, but this action is not ported into this build: it supports verify_agent_key, search_skills and fetch_skill_detail over plain HTTP`. Password, name, agent, persistence, and credentials-path values are not used.
 
 Example request:
 
 ```json
-{"action":"list_agents","email":"user@example.invalid"}
+{"action":"verify_agent_key"}
 ```
 
 Example response text:
 
 ```json
-{"error":"cloud auth is not configured: this build runs without the OpenSpace cloud backend","status":"error"}
+{"status":"success","action":"verify_agent_key","ok":true,"method":"v2_smoke","key_configured":true,"response_code":200,"body":"{\"ok\":true}"}
 ```
-
-The tool does not use password, name, agent, persistence, or credentials-path values to perform cloud operations in this build.
 
 ### `cloud_browse_skills`
 
@@ -320,23 +338,37 @@ The tool does not use password, name, agent, persistence, or credentials-path va
 
 Valid actions: `local_placement`, `local_taxonomy`, `recall`, `pull_projection`, `search_skills`, `fetch_skill_detail`, `import_skill`, `import_package_bundle`. Unknown actions return `status: "error"`, code `UNKNOWN_CLOUD_BROWSE_ACTION`, the supplied action, valid actions, and a recommended sequence. The recommended sequence is `recall`, `pull_projection`, `search_skills`, `fetch_skill_detail`, `local_placement`, `import_skill`.
 
-For `local_taxonomy` and `local_placement`, a configured legacy store that exists yields `{"error":"local taxonomy is not ported: use the dashboard skills list in this build","status":"error"}`. If that store is absent or does not exist, the response is `{"error":"unable to open database file","status":"error"}`. Every other valid action returns:
+For `local_taxonomy` and `local_placement`, a configured legacy store that exists yields `{"error":"local taxonomy is not ported: use the dashboard skills list in this build","status":"error"}`. If that store is absent or does not exist, the response is `{"error":"unable to open database file","status":"error"}`. These two stay local and need no cloud settings.
 
-```json
-{"error":"cloud browsing is not configured: this build runs without the OpenSpace cloud backend","status":"error"}
-```
+`search_skills` sends `POST /api/v2/skills/search` with `request_id` (generated as `skill-search-<hex>`), `query` (trimmed, required), `audience`, `limit` clamped to 1–50, `artifact_filter`, and `package_id` only when given. The cloud answer is returned as it arrives: `results[]` (`cloud_skill_id`, `title`, `summary`, `package_id`, `package_path`, `effective_visibility`, `manifest_hash`, `downloadable`, `metadata_only`, `score`, `snippet`), plus `audience`, `root_package_id`, `root_package_path`, `skill_search_id`, `requested_mode`, `served_mode`, `semantic_status`, and `fallback_reason`.
 
 Example request:
 
 ```json
-{"action":"search_skills","query":"testing","limit":8}
+{"action":"search_skills","query":"validate imported CSV rows","limit":5}
 ```
 
 Example response text:
 
 ```json
-{"error":"cloud browsing is not configured: this build runs without the OpenSpace cloud backend","status":"error"}
+{"results":[{"cloud_skill_id":"cs_7f21","title":"CSV row validator","summary":"Checks rows before import","package_id":"pk_3","package_path":"root/data/quality","effective_visibility":"public","manifest_hash":"mh_9c","downloadable":true,"metadata_only":false,"score":0.83,"snippet":"validate rows"}],"audience":"requester_visible","root_package_id":"pk_1","root_package_path":"root","skill_search_id":"ss_5b","requested_mode":"semantic","served_mode":"lexical","semantic_status":"degraded","fallback_reason":"embedding_unavailable"}
 ```
+
+`fetch_skill_detail` sends `GET /api/v2/skills/{cloud_skill_id}`, percent-encoding the id the way `urllib.parse.quote(value, safe="")` does, and returns the cloud answer unchanged: `authored_metadata{name,description}`, `title`, `summary`, `package_id`, `package_path`, `manifest_hash`.
+
+Example request:
+
+```json
+{"action":"fetch_skill_detail","cloud_skill_id":"cs_7f21"}
+```
+
+Example response text:
+
+```json
+{"authored_metadata":{"name":"csv-row-validator","description":"Checks rows before import"},"title":"CSV row validator","summary":"Checks rows before import","package_id":"pk_3","package_path":"root/data/quality","manifest_hash":"mh_9c"}
+```
+
+`query` and `cloud_skill_id` are required for their actions; without them the tool returns a `CLOUD_UNAVAILABLE` payload and sends nothing. The other valid actions — `recall`, `pull_projection`, `import_skill`, `import_package_bundle` — report `cloud is configured, but this action is not ported into this build: it supports verify_agent_key, search_skills and fetch_skill_detail over plain HTTP` when settings are present, and the not-configured message when they are not.
 
 ### `upload_skill`
 

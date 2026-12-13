@@ -971,81 +971,194 @@ impl std::fmt::Display for HttpError {
 
 impl std::error::Error for HttpError {}
 
-/// Minimal HTTP/1.1 POST. No new dependency is allowed, the embedding endpoint
-/// is plain HTTP on localhost, and `Connection: close` keeps it one-shot.
-pub(crate) fn post_json(
-    url: &str,
-    payload: &serde_json::Value,
-    bearer: &str,
-) -> Result<String, HttpError> {
-    let rest = url
-        .strip_prefix("http://")
-        .ok_or_else(|| HttpError::Other(format!("only http:// endpoints supported: {url}")))?;
+/// One HTTP/1.1 exchange: method, URL, headers, optional body, timeout.
+pub(crate) struct HttpRequest<'a> {
+    pub method: &'a str,
+    pub url: &'a str,
+    pub headers: Vec<(String, String)>,
+    pub body: Option<&'a [u8]>,
+    pub timeout: Duration,
+}
+
+/// The raw answer: status, headers, decoded body (chunked or content-length).
+pub(crate) struct HttpResponse {
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+}
+
+impl HttpResponse {
+    /// Header value, case-insensitive.
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
+    }
+
+    /// The body as text, cut to `cap` characters for a payload.
+    pub fn text(&self, cap: usize) -> String {
+        String::from_utf8_lossy(&self.body)
+            .chars()
+            .take(cap)
+            .collect()
+    }
+}
+
+/// Minimal HTTP/1.1 client. No new dependency is allowed: plain `http://`
+/// only, one request per connection (`Connection: close`), read to EOF.
+/// `https://` is refused with a hint, because TLS is a proxy's job here.
+pub(crate) fn http_request(request: &HttpRequest<'_>) -> Result<HttpResponse, HttpError> {
+    let (scheme, rest) = request
+        .url
+        .split_once("://")
+        .ok_or_else(|| HttpError::Other(format!("not an absolute URL: {}", request.url)))?;
+    if scheme.eq_ignore_ascii_case("https") {
+        return Err(HttpError::Other(format!(
+            "https is not supported: this build speaks plain HTTP, so point the endpoint at a \
+             local proxy that terminates TLS and forwards to the service (e.g. \
+             http://127.0.0.1:PORT) instead of {}",
+            request.url
+        )));
+    }
+    if !scheme.eq_ignore_ascii_case("http") {
+        return Err(HttpError::Other(format!(
+            "unsupported scheme '{scheme}': only http:// endpoints are supported"
+        )));
+    }
     let (authority, path) = match rest.find('/') {
         Some(idx) => (&rest[..idx], &rest[idx..]),
         None => (rest, "/"),
     };
+    if authority.is_empty() {
+        return Err(HttpError::Other(format!("no host in URL: {}", request.url)));
+    }
     let addr = if authority.contains(':') {
         authority.to_string()
     } else {
         format!("{authority}:80")
     };
 
-    let body = payload.to_string();
-    let mut request = format!(
-        "POST {path} HTTP/1.1\r\nHost: {authority}\r\nContent-Type: application/json\r\n\
-         Content-Length: {}\r\nConnection: close\r\n",
-        body.len()
+    let mut head = format!(
+        "{} {path} HTTP/1.1\r\nHost: {authority}\r\nConnection: close\r\n",
+        request.method
     );
-    if !bearer.is_empty() {
-        request.push_str(&format!("Authorization: Bearer {bearer}\r\n"));
+    for (name, value) in &request.headers {
+        head.push_str(&format!("{name}: {value}\r\n"));
     }
-    request.push_str("\r\n");
-    request.push_str(&body);
+    if let Some(body) = request.body {
+        head.push_str(&format!("Content-Length: {}\r\n\r\n", body.len()));
+    } else {
+        head.push_str("\r\n");
+    }
+
+    // Head and body go out in one write: a server that answers after reading
+    // once (the test mocks do) must already have the whole request.
+    let mut out = head.into_bytes();
+    if let Some(body) = request.body {
+        out.extend_from_slice(body);
+    }
 
     let mut stream =
         TcpStream::connect(&addr).map_err(|e| HttpError::Other(format!("connect {addr}: {e}")))?;
-    let timeout = Some(Duration::from_secs(120));
+    let timeout = Some(request.timeout);
     let _ = stream.set_read_timeout(timeout);
     let _ = stream.set_write_timeout(timeout);
     stream
-        .write_all(request.as_bytes())
+        .write_all(&out)
         .map_err(|e| HttpError::Other(format!("write {addr}: {e}")))?;
 
     let mut raw = Vec::new();
-    stream
-        .read_to_end(&mut raw)
-        .map_err(|e| HttpError::Other(format!("read {addr}: {e}")))?;
+    stream.read_to_end(&mut raw).map_err(|e| {
+        if matches!(
+            e.kind(),
+            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+        ) {
+            HttpError::Other(format!(
+                "timeout: {addr} sent nothing within {}s",
+                request.timeout.as_secs_f32()
+            ))
+        } else {
+            HttpError::Other(format!("read {addr}: {e}"))
+        }
+    })?;
     parse_http_response(&raw)
 }
 
-fn parse_http_response(raw: &[u8]) -> Result<String, HttpError> {
+fn parse_http_response(raw: &[u8]) -> Result<HttpResponse, HttpError> {
     let split = raw
         .windows(4)
         .position(|w| w == b"\r\n\r\n")
         .ok_or_else(|| HttpError::Other("malformed response: no header end".into()))?;
     let head = String::from_utf8_lossy(&raw[..split]).to_string();
-    let body = &raw[split + 4..];
+    let rest = &raw[split + 4..];
 
     let mut lines = head.lines();
     let status_line = lines.next().unwrap_or_default();
-    let code: u16 = status_line
+    let status: u16 = status_line
         .split_whitespace()
         .nth(1)
         .and_then(|c| c.parse().ok())
         .ok_or_else(|| HttpError::Other(format!("bad status line: {status_line}")))?;
-    let chunked = head
-        .to_ascii_lowercase()
-        .contains("transfer-encoding: chunked");
-
-    let body = if chunked {
-        dechunk(body)
-    } else {
-        body.to_vec()
+    let headers: Vec<(String, String)> = lines
+        .filter_map(|line| line.split_once(':'))
+        .map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))
+        .collect();
+    let find = |name: &str| {
+        headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
     };
-    let text = String::from_utf8_lossy(&body).to_string();
-    if !(200..300).contains(&code) {
-        return Err(HttpError::Status(code, text.chars().take(300).collect()));
+
+    let body = if find("transfer-encoding")
+        .is_some_and(|v| v.to_ascii_lowercase().contains("chunked"))
+    {
+        dechunk(rest)
+    } else if let Some(len) = find("content-length").and_then(|v| v.trim().parse::<usize>().ok()) {
+        if rest.len() < len {
+            return Err(HttpError::Other(format!(
+                "short body: {} of {len} bytes",
+                rest.len()
+            )));
+        }
+        rest[..len].to_vec()
+    } else {
+        rest.to_vec()
+    };
+
+    Ok(HttpResponse {
+        status,
+        headers,
+        body,
+    })
+}
+
+/// Minimal HTTP/1.1 JSON POST, 120 s. Kept for the embedding, rewrite and chat
+/// callers, which all want a JSON body and a text answer.
+pub(crate) fn post_json(
+    url: &str,
+    payload: &serde_json::Value,
+    bearer: &str,
+) -> Result<String, HttpError> {
+    let body = payload.to_string();
+    let mut headers = vec![("Content-Type".to_string(), "application/json".to_string())];
+    if !bearer.is_empty() {
+        headers.push(("Authorization".to_string(), format!("Bearer {bearer}")));
+    }
+    let response = http_request(&HttpRequest {
+        method: "POST",
+        url,
+        headers,
+        body: Some(body.as_bytes()),
+        timeout: Duration::from_secs(120),
+    })?;
+    let text = String::from_utf8_lossy(&response.body).to_string();
+    if !(200..300).contains(&response.status) {
+        return Err(HttpError::Status(
+            response.status,
+            text.chars().take(300).collect(),
+        ));
     }
     Ok(text)
 }
