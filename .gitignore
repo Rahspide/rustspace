@@ -3,6 +3,8 @@
 *.bak*
 /reports
 .env
+.env.*
+!.env.example
 
 # Python scratch from the parity harness
 __pycache__/
