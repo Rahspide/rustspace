@@ -53,7 +53,7 @@ RustSpace считывает переменные окружения при за
 | `RUSTSPACE_LEGACY_STORE` | `SKILLROUTER_LEGACY_STORE` | `$XDG_DATA_HOME/rustspace/skillrouter.db` | Реестр и хранилище траекторий, совместимые с OpenSpace. | `src/config.rs:97-99` |
 | `RUSTSPACE_EVOLUTION_EVIDENCE_DB_PATH` | `SKILLROUTER_EVOLUTION_EVIDENCE_DB_PATH` | `evidence.db` рядом с legacy-хранилищем | Путь к базе доказательств и эволюции. | `src/config.rs:100-109`; `src/dashboard.rs:280-287` |
 | `RUSTSPACE_EVOLUTION_STORAGE_ROOT` | `SKILLROUTER_EVOLUTION_STORAGE_ROOT` | `evolution` рядом с legacy-хранилищем | Базовый каталог; для явно заданного корня RustSpace добавляет `.openspace/evolution`. | `src/config.rs:110-118` |
-| `RUSTSPACE_WORKFLOW_ROOTS` | `SKILLROUTER_WORKFLOW_ROOTS` | Не задано; корней рабочих процессов нет | Корни, разделённые запятыми; используются для поиска записей рабочих процессов на страницах панели. | `src/dashboard.rs:306-313` |
+| `RUSTSPACE_WORKFLOW_ROOTS` | `SKILLROUTER_WORKFLOW_ROOTS` | Тот же корень, в который пишет рекордер: `RUSTSPACE_RECORDINGS_DIR`, иначе `recordings` рядом с legacy-хранилищем | Корни, разделённые запятыми; используются для поиска записей рабочих процессов на страницах панели. Явное значение полностью заменяет корень по умолчанию. | `src/dashboard.rs:306-317` |
 | `RUSTSPACE_RECORDINGS_DIR` | `SKILLROUTER_RECORDINGS_DIR` | `recordings` рядом с legacy-хранилищем | Каталог записей задач. | `src/recording.rs:11-21` |
 | `RUSTSPACE_EVOLUTION_ALLOWED_READ_ROOTS` | `SKILLROUTER_EVOLUTION_ALLOWED_READ_ROOTS` | Не задано | Дополнительные корни, разрешённые для предварительного просмотра доказательств; разделяются двоеточиями. | `src/dashboard.rs:3161-3179` |
 | `HOME` | Нет | `.` если не задано | Резервное значение для корней навыков и пути данных по умолчанию. | `src/config.rs:83-87,93-95` |
@@ -78,7 +78,8 @@ RustSpace считывает вес лексического вклада оди
 | `RUSTSPACE_PIDFILE` | `SKILLROUTER_PIDFILE` | Не задано | Путь к файлу PID или числовой PID; используется для включения RSS другого процесса в метрики. | `src/metrics.rs:103-108,237-244` |
 | `RUSTSPACE_METRICS_LOG_MAX_BYTES` | `SKILLROUTER_METRICS_LOG_MAX_BYTES` | `1048576` байт | Порог размера журнала метрик перед ротацией при записи снимка через `metrics --out`. | `src/metrics.rs:266-278` |
 | `RUSTSPACE_METRICS_LOG_KEEP` | `SKILLROUTER_METRICS_LOG_KEEP` | `10` ротированных файлов | Число сохраняемых ротированных файлов метрик; ротация оставляет как минимум один файл. | `src/metrics.rs:266-278,317-340` |
-| `RUSTSPACE_ANALYZE_RETRY_MINUTES` | `SKILLROUTER_ANALYZE_RETRY_MINUTES` | `30` минут | Возрастной порог для повторного анализа ошибок или устаревших записей при `evolve --drain`. | `src/analysis.rs:312-320` |
+| `RUSTSPACE_ANALYZE_RETRY_MINUTES` | `SKILLROUTER_ANALYZE_RETRY_MINUTES` | `30` минут | Возрастной порог для повторного анализа ошибок или устаревших записей при `evolve --drain`. | `src/analysis.rs:340-343` |
+| `RUSTSPACE_ANALYZE_RETRY_LIMIT` | `SKILLROUTER_ANALYZE_RETRY_LIMIT` | `10` записей | Сколько записей один проход повторных попыток может передать модели; ограничивается флагом `--limit` команды drain. Проход также останавливается после трёх ошибок подряд. | `src/analysis.rs:50,346-353` |
 | `RUSTSPACE_SESSION_ID` | `SKILLROUTER_SESSION_ID` | `local` | Область сеанса, используемая для идемпотентности при приёме доказательств эволюции. | `src/evolution.rs:82-85` |
 | `RUSTSPACE_EVOLUTION_SEMANTIC` | `SKILLROUTER_EVOLUTION_SEMANTIC` | `false` | Включает необязательную проверку на основе семантического анализа при подготовке эволюции. | `src/evolution_authoring.rs:92-95` |
 | `RUSTSPACE_EVOLUTION_BEHAVIOR_EVAL` | `SKILLROUTER_EVOLUTION_BEHAVIOR_EVAL` | `false` | Включает оценку поведения при подготовке эволюции. | `src/evolution_authoring.rs:96-99` |
@@ -155,7 +156,7 @@ Compose задаёт внутри контейнера `RUSTSPACE_MCP_ADDR=0.0.0
 
 ## Переключатели анализа и эволюции
 
-`RUSTSPACE_ANALYZE_RETRY_MINUTES` принимает положительное целое число. Если значение отсутствует, некорректно или не положительно, используется заданное при компиляции окно повторных попыток в 30 минут. Команда `evolve --drain` повторно обрабатывает устаревшие записи анализа перед разбором ожидающих задач эволюции.
+`RUSTSPACE_ANALYZE_RETRY_MINUTES` принимает положительное целое число. Если значение отсутствует, некорректно или не положительно, используется заданное при компиляции окно повторных попыток в 30 минут. `RUSTSPACE_ANALYZE_RETRY_LIMIT` принимает положительное целое число и по умолчанию равен 10. Команда `evolve --drain` повторно обрабатывает устаревшие записи анализа перед разбором ожидающих задач эволюции.
 
 `RUSTSPACE_EVOLUTION_SEMANTIC` и `RUSTSPACE_EVOLUTION_BEHAVIOR_EVAL` — необязательные переключатели. После удаления пробелов по краям анализатор распознаёт регистрозависимые строки `1`, `true` и `yes`. Если значение отсутствует или содержит любую другую строку, результат — `false`. Эти настройки выбирают режимы подготовки эволюции, но сами по себе не запускают команду эволюции.
 

@@ -53,7 +53,7 @@ MCP 令牌保护主 `/mcp` 路由。内部监听器不会接收令牌，因此�
 | `RUSTSPACE_LEGACY_STORE` | `SKILLROUTER_LEGACY_STORE` | `$XDG_DATA_HOME/rustspace/skillrouter.db` | 与 OpenSpace 兼容的注册表和轨迹存储。 | `src/config.rs:97-99` |
 | `RUSTSPACE_EVOLUTION_EVIDENCE_DB_PATH` | `SKILLROUTER_EVOLUTION_EVIDENCE_DB_PATH` | 旧版存储旁的 `evidence.db` | 证据和演进数据库路径。 | `src/config.rs:100-109`；`src/dashboard.rs:280-287` |
 | `RUSTSPACE_EVOLUTION_STORAGE_ROOT` | `SKILLROUTER_EVOLUTION_STORAGE_ROOT` | 旧版存储旁的 `evolution` | 基础目录；显式指定根目录时，RustSpace 会追加 `.openspace/evolution`。 | `src/config.rs:110-118` |
-| `RUSTSPACE_WORKFLOW_ROOTS` | `SKILLROUTER_WORKFLOW_ROOTS` | 未设置；无工作流根目录 | 以逗号分隔的根目录，用于在仪表板视图中发现工作流记录。 | `src/dashboard.rs:306-313` |
+| `RUSTSPACE_WORKFLOW_ROOTS` | `SKILLROUTER_WORKFLOW_ROOTS` | 与记录器写入的根目录相同：`RUSTSPACE_RECORDINGS_DIR`，否则为旧版存储旁的 `recordings` | 以逗号分隔的根目录，用于在仪表板视图中发现工作流记录。显式设置的值会完全替换默认根目录。 | `src/dashboard.rs:306-317` |
 | `RUSTSPACE_RECORDINGS_DIR` | `SKILLROUTER_RECORDINGS_DIR` | 旧版存储旁的 `recordings` | 任务记录输出目录。 | `src/recording.rs:11-21` |
 | `RUSTSPACE_EVOLUTION_ALLOWED_READ_ROOTS` | `SKILLROUTER_EVOLUTION_ALLOWED_READ_ROOTS` | 未设置 | 以冒号分隔的额外根目录，允许用于预览证据。 | `src/dashboard.rs:3161-3179` |
 | `HOME` | 无 | 未设置时为 `.` | 默认技能根目录和数据路径的备用值。 | `src/config.rs:83-87,93-95` |
@@ -78,7 +78,8 @@ RustSpace 只读取一次词法权重，并在进程中缓存。更改该值后�
 | `RUSTSPACE_PIDFILE` | `SKILLROUTER_PIDFILE` | 未设置 | PID 文件路径或数字 PID，用于将另一个进程的 RSS 纳入指标。 | `src/metrics.rs:103-108,237-244` |
 | `RUSTSPACE_METRICS_LOG_MAX_BYTES` | `SKILLROUTER_METRICS_LOG_MAX_BYTES` | `1048576` 字节 | `metrics --out` 写入快照时，触发日志轮转的大小阈值。 | `src/metrics.rs:266-278` |
 | `RUSTSPACE_METRICS_LOG_KEEP` | `SKILLROUTER_METRICS_LOG_KEEP` | `10` 个轮转文件 | 保留的轮转指标文件数量；轮转至少保留一个文件。 | `src/metrics.rs:266-278,317-340` |
-| `RUSTSPACE_ANALYZE_RETRY_MINUTES` | `SKILLROUTER_ANALYZE_RETRY_MINUTES` | `30` 分钟 | `evolve --drain` 重试失败或过期分析时使用的时间阈值。 | `src/analysis.rs:312-320` |
+| `RUSTSPACE_ANALYZE_RETRY_MINUTES` | `SKILLROUTER_ANALYZE_RETRY_MINUTES` | `30` 分钟 | `evolve --drain` 重试失败或过期分析时使用的时间阈值。 | `src/analysis.rs:340-343` |
+| `RUSTSPACE_ANALYZE_RETRY_LIMIT` | `SKILLROUTER_ANALYZE_RETRY_LIMIT` | `10` 条 | 单次重试可交给模型的行数，受 drain 的 `--limit` 限制；连续三次失败后该轮也会停止。 | `src/analysis.rs:50,346-353` |
 | `RUSTSPACE_SESSION_ID` | `SKILLROUTER_SESSION_ID` | `local` | 演进证据接收幂等性的会话范围。 | `src/evolution.rs:82-85` |
 | `RUSTSPACE_EVOLUTION_SEMANTIC` | `SKILLROUTER_EVOLUTION_SEMANTIC` | `false` | 启用演进内容编写的可选语义审核路径。 | `src/evolution_authoring.rs:92-95` |
 | `RUSTSPACE_EVOLUTION_BEHAVIOR_EVAL` | `SKILLROUTER_EVOLUTION_BEHAVIOR_EVAL` | `false` | 启用演进内容编写的行为评估路径。 | `src/evolution_authoring.rs:96-99` |
@@ -155,7 +156,7 @@ Compose 会从主机变量获取模型 URL 和模型名称，缺少时传入空�
 
 ## 分析和演进开关
 
-`RUSTSPACE_ANALYZE_RETRY_MINUTES` 接受正整数。缺失、无效或非正值会使用编译时设定的 30 分钟重试窗口。命令 `evolve --drain` 会在清空待处理演进工作前重试过期分析条目。
+`RUSTSPACE_ANALYZE_RETRY_MINUTES` 接受正整数。缺失、无效或非正值会使用编译时设定的 30 分钟重试窗口。`RUSTSPACE_ANALYZE_RETRY_LIMIT` 接受正整数，默认值为 10。命令 `evolve --drain` 会在清空待处理演进工作前重试过期分析条目。
 
 `RUSTSPACE_EVOLUTION_SEMANTIC` 和 `RUSTSPACE_EVOLUTION_BEHAVIOR_EVAL` 是可选开关。解析器会在去除空格后识别区分大小写的字符串 `1`、`true` 和 `yes`。缺少值或其他所有字符串都会解析为 false。这些设置用于选择演进内容编写路径，本身不会运行演进命令。
 

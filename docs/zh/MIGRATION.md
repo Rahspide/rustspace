@@ -18,7 +18,7 @@ RustSpace 保留了本地技能索引和混合搜索、MCP 工具接口、仪表
 
 ## 数据和行为差异
 
-旧版存储默认路径为 `$XDG_DATA_HOME/rustspace/skillrouter.db`；将 `RUSTSPACE_LEGACY_STORE` 设为现有 Python 存储路径，以保留注册表和轨迹访问。Rust 搜索索引默认单独存放在 `$XDG_DATA_HOME/rustspace/index.db`；运行 `rustspace index`，根据已配置的技能根目录构建索引。演进证据默认存放在旧版存储旁的 `evidence.db` 中。
+旧版存储默认路径为 `$XDG_DATA_HOME/rustspace/skillrouter.db`；将 `RUSTSPACE_LEGACY_STORE` 设为现有 Python 存储路径，以保留注册表和轨迹访问。从重命名之前的版本升级时，如果 `rustspace` 数据目录尚不存在而 `skillrouter` 存在，RustSpace 会继续使用旧目录；若要迁移数据，请显式设置 `RUSTSPACE_*` 路径。Rust 搜索索引默认单独存放在 `$XDG_DATA_HOME/rustspace/index.db`；运行 `rustspace index`，根据已配置的技能根目录构建索引。演进证据默认存放在旧版存储旁的 `evidence.db` 中。
 
 RustSpace 在索引时会跳过符号链接；技能更改后必须显式重新索引；搜索结果数量有上限；演进更改会先暂存，等待显式应用。云端调用不会访问云服务。迁移前应审核监听器的身份验证和绑定默认值；未设置 MCP 令牌时，MCP 不受身份验证保护。
 
