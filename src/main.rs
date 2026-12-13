@@ -293,12 +293,8 @@ fn main() -> Result<()> {
                         limit,
                     );
                     println!(
-                        "evolve drain: authored={} staged={} rejected={} failed={} without_admission={}",
-                        report.authored,
-                        report.staged,
-                        report.rejected,
-                        report.failed,
-                        report.without_admission
+                        "evolve drain: authored={} staged={} rejected={} failed={}",
+                        report.authored, report.staged, report.rejected, report.failed
                     );
                     Ok(())
                 }

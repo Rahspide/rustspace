@@ -72,9 +72,6 @@ pub struct DrainReport {
     pub staged: usize,
     pub rejected: usize,
     pub failed: usize,
-    /// Pending candidates with no `admission_results` row: counted here, never
-    /// authored (the admission row is the gate).
-    pub without_admission: usize,
 }
 
 /// What one `--apply` did.
@@ -120,6 +117,8 @@ pub fn drain(
     limit: usize,
 ) -> DrainReport {
     let mut report = DrainReport::default();
+    // Orphans are named here and left out of the queue: an admission row is the
+    // gate, and a candidate without one must not hold a `limit` slot.
     warn_without_admission(evidence);
     let candidates = match pending(evidence, limit) {
         Ok(rows) => rows,
@@ -129,12 +128,6 @@ pub fn drain(
         }
     };
     for candidate in candidates {
-        // The admission row is the gate, not the queue: a candidate it is
-        // missing for is counted and left exactly as it is.
-        if !candidate.admitted {
-            report.without_admission += 1;
-            continue;
-        }
         match author_one(cfg, chat, engine, evidence, &candidate) {
             Ok(Stage::Staged) => {
                 report.authored += 1;
@@ -173,14 +166,11 @@ struct Candidate {
     /// `admission_results.source_validation_passed`: a CAPTURED authoring
     /// precondition.
     source_validated: bool,
-    /// Whether an `admission_results` row exists for `admission_id`. The queue
-    /// shows the candidate either way; authoring needs the row.
-    admitted: bool,
 }
 
-/// Candidates the LEFT JOIN in [`pending`] can see but that have no
-/// `admission_results` row: `status = 'pending'` and nothing authoring may do
-/// with them. Name them instead of leaving them anonymous. Read-only.
+/// Pending candidates with no `admission_results` row: nothing authoring may do
+/// with them, and the queue skips them. Name them here instead of leaving them
+/// anonymous. Read-only.
 fn warn_without_admission(evidence: &Store) {
     let Ok(conn) = evidence.connect() else {
         return;
@@ -221,13 +211,14 @@ fn pending(evidence: &Store, limit: usize) -> Result<Vec<Candidate>, String> {
                     c.decision_id, c.admission_id, COALESCE(a.packet_id, ''),
                     c.source_task_ids_json, COALESCE(d.trigger_job_id, ''),
                     c.proposed_action, COALESCE(d.proposal_contract_json, '{}'),
-                    COALESCE(a.source_validation_passed, 0), a.admission_id IS NOT NULL
+                    COALESCE(a.source_validation_passed, 0)
                FROM evolution_candidates c
                LEFT JOIN admission_results a ON a.admission_id = c.admission_id
                LEFT JOIN decision_rationales d ON d.decision_id = c.decision_id
               WHERE c.status = 'pending'
                 AND c.blocked_reason = 'awaiting_authoring'
                 AND c.proposed_action IN ('FIX', 'DERIVED', 'CAPTURED')
+                AND a.admission_id IS NOT NULL
               ORDER BY c.created_at
               LIMIT ?1",
         )
@@ -258,7 +249,6 @@ fn pending(evidence: &Store, limit: usize) -> Result<Vec<Candidate>, String> {
                 job_id: r.get(7)?,
                 contract: serde_json::from_str(&r.get::<_, String>(9)?).unwrap_or(json!({})),
                 source_validated: r.get::<_, i64>(10)? != 0,
-                admitted: r.get::<_, i64>(11)? != 0,
             })
         })
         .map_err(|e| e.to_string())?;
