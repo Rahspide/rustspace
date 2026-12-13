@@ -21,6 +21,7 @@ Environment is read by the process. Unless stated otherwise, unset variables use
 | `SKILLROUTER_RECORDINGS_DIR` | `recordings` beside the store | Root for task recordings |
 | `SKILLROUTER_EVOLUTION_ALLOWED_READ_ROOTS` | unset | Colon-separated additional allowed evidence preview roots; store and evidence parents are already allowed; `src/dashboard.rs:3198` |
 | `SKILLROUTER_SESSION_ID` | `local` | Session scope for intake idempotency; `src/evolution.rs:82` |
+| `SKILLROUTER_ANALYZE_RETRY_MINUTES` | `30` | Minutes a report row may stay unanalyzed before `evolve --drain` re-analyzes it; `src/analysis.rs:314` |
 | `SKILLROUTER_EVOLUTION_SEMANTIC` | false | Enable optional FIX semantic review, warnings only; `src/evolution_authoring.rs:92` |
 | `SKILLROUTER_EVOLUTION_BEHAVIOR_EVAL` | false | Enable behavior-evaluation path, whose built-in worker cannot approve; `src/evolution_authoring.rs:96` |
 | `SKILLROUTER_LLM_URL` | unset | OpenAI-compatible chat base URL; `src/config.rs:117` |

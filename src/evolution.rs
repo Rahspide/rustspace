@@ -20,6 +20,7 @@
 use crate::analysis::ANALYZER;
 use crate::store::{Store, sha256_hex, stamp_iso};
 use rusqlite::{Connection, OptionalExtension, params};
+use std::collections::HashSet;
 
 /// Packet profile the ANALYSIS trigger uses (`policies.py`).
 pub const PROFILE: &str = "analysis_current_task";
@@ -90,23 +91,7 @@ fn session_scope() -> String {
 /// still absent.
 pub fn pending_tasks(engine: &Store, evidence: &Store, limit: usize) -> Result<usize, String> {
     let session = session_scope();
-    let conn = evidence.connect().map_err(|e| e.to_string())?;
-    let mut fresh = 0;
-    for analysis in pending(engine, None, limit)? {
-        let name = format!("analysis_intake:{session}:{}", analysis.task_id);
-        let seen: Option<String> = conn
-            .query_row(
-                "SELECT checkpoint_value FROM trigger_checkpoints WHERE checkpoint_name = ?1",
-                [&name],
-                |r| r.get(0),
-            )
-            .optional()
-            .map_err(|e| e.to_string())?;
-        if seen.is_none() {
-            fresh += 1;
-        }
-    }
-    Ok(fresh)
+    Ok(fresh_ids(engine, evidence, &session, None, limit)?.len())
 }
 
 /// Drain every pending analysis, oldest first.
@@ -121,14 +106,14 @@ pub fn drain_task(engine: &Store, evidence: &Store, task_id: &str) -> DrainRepor
 
 fn run(engine: &Store, evidence: &Store, task: Option<&str>, limit: usize) -> DrainReport {
     let mut report = DrainReport::default();
-    let rows = match pending(engine, task, limit) {
+    let session = session_scope();
+    let rows = match pending(engine, evidence, &session, task, limit) {
         Ok(rows) => rows,
         Err(error) => {
             tracing::warn!("evolution intake: cannot read analyses: {error}");
             return report;
         }
     };
-    let session = session_scope();
     for analysis in rows {
         match intake(engine, evidence, &analysis, &session) {
             Ok(done) if done.skipped => report.skipped += 1,
@@ -220,22 +205,94 @@ impl Suggestion {
     }
 }
 
-fn pending(engine: &Store, task: Option<&str>, limit: usize) -> Result<Vec<Analysis>, String> {
+/// The task ids one drain would take: unconsumed analyses, oldest first,
+/// capped at `limit` **after** the checkpoint dedupe. The rows that already
+/// have a checkpoint are dropped before the cap, so a long history cannot push
+/// fresh rows out of a small drain.
+fn fresh_ids(
+    engine: &Store,
+    evidence: &Store,
+    session: &str,
+    task: Option<&str>,
+    limit: usize,
+) -> Result<Vec<i64>, String> {
+    let consumed = consumed_tasks(evidence, session)?;
     let conn = engine.connect().map_err(|e| e.to_string())?;
     let mut stmt = conn
         .prepare(
-            "SELECT id, task_id, task_completed, execution_note,
-                    skill_phase_failed_skill_ids, tool_issues, evolution_suggestions
-               FROM execution_analyses
+            "SELECT id, task_id FROM execution_analyses
               WHERE candidate_for_evolution = 1
                 AND analyzed_by = ?1
                 AND (?2 IS NULL OR task_id = ?2)
-              ORDER BY id
-              LIMIT ?3",
+              ORDER BY id",
         )
         .map_err(|e| e.to_string())?;
     let rows = stmt
-        .query_map(params![ANALYZER, task, limit as i64], |r| {
+        .query_map(params![ANALYZER, task], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+        })
+        .map_err(|e| e.to_string())?;
+    let mut ids = Vec::new();
+    for row in rows {
+        let (id, task_id) = row.map_err(|e| e.to_string())?;
+        if consumed.contains(&task_id) {
+            continue;
+        }
+        ids.push(id);
+        if ids.len() == limit {
+            break;
+        }
+    }
+    Ok(ids)
+}
+
+/// Task ids this session already drained: one checkpoint row per task, written
+/// with the packet.
+fn consumed_tasks(evidence: &Store, session: &str) -> Result<HashSet<String>, String> {
+    let conn = evidence.connect().map_err(|e| e.to_string())?;
+    let prefix = format!("analysis_intake:{session}:");
+    let mut stmt = conn
+        .prepare(
+            "SELECT checkpoint_name FROM trigger_checkpoints
+              WHERE substr(checkpoint_name, 1, length(?1)) = ?1",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([&prefix], |r| r.get::<_, String>(0))
+        .map_err(|e| e.to_string())?;
+    let mut tasks = HashSet::new();
+    for row in rows {
+        let name = row.map_err(|e| e.to_string())?;
+        if let Some(task_id) = name.strip_prefix(&prefix) {
+            tasks.insert(task_id.to_string());
+        }
+    }
+    Ok(tasks)
+}
+
+fn pending(
+    engine: &Store,
+    evidence: &Store,
+    session: &str,
+    task: Option<&str>,
+    limit: usize,
+) -> Result<Vec<Analysis>, String> {
+    let ids = fresh_ids(engine, evidence, session, task, limit)?;
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let conn = engine.connect().map_err(|e| e.to_string())?;
+    let marks = vec!["?"; ids.len()].join(", ");
+    let sql = format!(
+        "SELECT id, task_id, task_completed, execution_note,
+                skill_phase_failed_skill_ids, tool_issues, evolution_suggestions
+           FROM execution_analyses
+          WHERE id IN ({marks})
+          ORDER BY id"
+    );
+    let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map(rusqlite::params_from_iter(&ids), |r| {
             let task_id: String = r.get(1)?;
             let raw: String = r.get(6)?;
             let suggestions = serde_json::from_str::<Value>(&raw)

@@ -245,6 +245,18 @@ fn main() -> Result<()> {
                     Ok(())
                 }
                 (true, None, None) => {
+                    let chat: std::sync::Arc<dyn skillrouter::llm::Chat> =
+                        std::sync::Arc::new(skillrouter::llm::HttpChat::new(&cfg));
+                    // Self-healing first: a report row whose analysis timed out
+                    // or came back garbled is offered to the analyzer again, so
+                    // one bad model turn stops being a life sentence.
+                    let retried = skillrouter::analysis::retry_stale(&engine, &chat, limit);
+                    println!(
+                        "evolve retry: window={}m analyzed={} failed={}",
+                        skillrouter::analysis::retry_minutes(),
+                        retried.analyzed,
+                        retried.failed
+                    );
                     // A run with nothing to do is explained by its numbers:
                     // `pending` is what this drain was offered, the rest is
                     // what it wrote.
@@ -268,13 +280,20 @@ fn main() -> Result<()> {
                         intake.rejected,
                         intake.skipped
                     );
-                    let chat = skillrouter::llm::HttpChat::new(&cfg);
                     let report = skillrouter::evolution_authoring::drain(
-                        &cfg, &chat, &engine, &evidence, limit,
+                        &cfg,
+                        chat.as_ref(),
+                        &engine,
+                        &evidence,
+                        limit,
                     );
                     println!(
-                        "evolve drain: authored={} staged={} rejected={} failed={}",
-                        report.authored, report.staged, report.rejected, report.failed
+                        "evolve drain: authored={} staged={} rejected={} failed={} without_admission={}",
+                        report.authored,
+                        report.staged,
+                        report.rejected,
+                        report.failed,
+                        report.without_admission
                     );
                     Ok(())
                 }

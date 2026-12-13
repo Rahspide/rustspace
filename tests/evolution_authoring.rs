@@ -592,6 +592,36 @@ fn a_reply_that_never_finalizes_is_retried_once_then_leaves_the_candidate_pendin
 }
 
 #[test]
+fn a_candidate_without_an_admission_row_is_counted_and_never_authored() {
+    let fixture = fixture("no-admission");
+    candidate(&fixture, "FIX");
+    // The row the gate turns on. Gone, the candidate stays in the queue.
+    fixture
+        .evidence
+        .connect()
+        .unwrap()
+        .execute("DELETE FROM admission_results", [])
+        .unwrap();
+
+    let chat = Scripted::with(vec![Err(EngineError::Model("must not be called".into()))]);
+    let report =
+        evolution_authoring::drain(&fixture.cfg, &chat, &fixture.engine, &fixture.evidence, 10);
+    assert_eq!(report.without_admission, 1, "the LEFT JOIN, not the gate");
+    assert_eq!((report.authored, report.staged, report.failed), (0, 0, 0));
+    assert_eq!(chat.calls.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        row(&fixture, "SELECT status FROM evolution_candidates"),
+        "pending"
+    );
+    assert_eq!(
+        row(&fixture, "SELECT blocked_reason FROM evolution_candidates"),
+        "awaiting_authoring"
+    );
+    assert_eq!(count(&fixture, "evolution_actions"), 0);
+    assert_eq!(count(&fixture, "validation_results"), 0);
+}
+
+#[test]
 fn a_declined_authoring_writes_no_action_row() {
     let fixture = fixture("declined");
     candidate(&fixture, "FIX");

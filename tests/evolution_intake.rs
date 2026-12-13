@@ -4,7 +4,7 @@
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 use skillrouter::analysis::ANALYZER;
-use skillrouter::evolution::{drain_task, job_key};
+use skillrouter::evolution::{drain, drain_task, job_key};
 use skillrouter::store::Store;
 use std::path::PathBuf;
 
@@ -185,17 +185,43 @@ fn fixture(name: &str) -> Fixture {
 }
 
 fn analysis(fixture: &Fixture, suggestions: Value) {
+    analysis_for(fixture, "task_1", suggestions);
+}
+
+fn analysis_for(fixture: &Fixture, task: &str, suggestions: Value) {
     let conn = fixture.engine.connect().unwrap();
     conn.execute(
         "INSERT INTO execution_analyses
             (task_id, timestamp, task_completed, execution_note,
              candidate_for_evolution, evolution_suggestions, analyzed_by, analyzed_at)
-         VALUES ('task_1', '2026-12-06T00:00:02', 0,
+         VALUES (?1, '2026-12-06T00:00:02', 0,
                  'the skill told the caller to pass --force and the tool rejected it',
-                 1, ?1, ?2, '2026-12-06T00:00:03')",
-        params![suggestions.to_string(), ANALYZER],
+                 1, ?2, ?3, '2026-12-06T00:00:03')",
+        params![task, suggestions.to_string(), ANALYZER],
     )
     .unwrap();
+}
+
+/// The drain's own scope, so the test writes the checkpoint the code reads.
+fn session() -> String {
+    std::env::var("SKILLROUTER_SESSION_ID")
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| "local".into())
+}
+
+fn checkpoint(fixture: &Fixture, task: &str) {
+    fixture
+        .evidence
+        .connect()
+        .unwrap()
+        .execute(
+            "INSERT INTO trigger_checkpoints (checkpoint_name, checkpoint_value, updated_at)
+             VALUES (?1, 'drained', '2026-12-06T00:00:04')",
+            [format!("analysis_intake:{}:{task}", session())],
+        )
+        .unwrap();
 }
 
 fn fix(target: &str, direction: &str) -> Value {
@@ -285,7 +311,10 @@ fn a_failed_fix_becomes_one_candidate_and_a_second_drain_adds_nothing() {
     );
 
     let second = drain_task(&fixture.engine, &fixture.evidence, "task_1");
-    assert_eq!(second.skipped, 1);
+    // The checkpoint drops the row before the drain ever sees it, so the second
+    // pass is empty rather than a skipped row.
+    assert_eq!(second.tasks, 0);
+    assert_eq!(second.skipped, 0);
     assert_eq!(second.candidates, 0);
     assert_eq!(
         count(&fixture, "SELECT count(*) FROM evolution_candidates"),
@@ -568,4 +597,42 @@ fn a_retriage_keeps_a_candidate_that_already_left_the_intake_park() {
         after_decision, decision,
         "the decision stays with its admission row"
     );
+}
+
+/// The limit applies to what is left after the checkpoint dedupe, so a drained
+/// history longer than the limit cannot starve a fresh analysis.
+#[test]
+fn a_drained_history_does_not_push_a_fresh_analysis_past_the_limit() {
+    let fixture = fixture("dedupe-before-limit");
+    for task in ["task_1", "task_2", "task_3"] {
+        analysis_for(&fixture, task, fix("alpha__imp_1", "stop passing --force"));
+        checkpoint(&fixture, task);
+    }
+    analysis_for(
+        &fixture,
+        "task_4",
+        fix("alpha__imp_1", "stop passing --force"),
+    );
+
+    let report = drain(&fixture.engine, &fixture.evidence, 1);
+    assert_eq!(
+        report.tasks, 1,
+        "the one row the limit kept is the fresh one"
+    );
+    assert_eq!(report.skipped, 0);
+    assert_eq!(
+        count(
+            &fixture,
+            "SELECT count(*) FROM trigger_checkpoints WHERE checkpoint_name LIKE '%:task_4'"
+        ),
+        1,
+        "the fresh task was the one drained"
+    );
+    let key: String = fixture
+        .evidence
+        .connect()
+        .unwrap()
+        .query_row("SELECT idempotency_key FROM trigger_jobs", [], |r| r.get(0))
+        .unwrap();
+    assert!(key.ends_with(":task_4"), "{key}");
 }

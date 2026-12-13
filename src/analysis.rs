@@ -38,6 +38,12 @@ pub const ANALYZER: &str = "execution_analyzer";
 /// report, before anything read the trace.
 pub const REPORT_ANALYZED_BY: [&str; 2] = ["task_result", "report_task_result"];
 
+/// How long a report row may stay unanalyzed before `evolve --drain` offers it
+/// to the analyzer again: a model timeout or a garbled reply leaves the row as
+/// the report wrote it, so a later pass can still finish the job.
+/// `SKILLROUTER_ANALYZE_RETRY_MINUTES` overrides it.
+pub const RETRY_MINUTES: i64 = 30;
+
 /// Hard bound on the one model call. The transport's own socket timeout is
 /// 120 s, so the call runs on a detached thread and the caller stops waiting
 /// here; the thread is left to finish (and be dropped) on its own.
@@ -266,6 +272,86 @@ pub fn analyze(store: &Store, chat: &Arc<dyn Chat>, task_id: &str) -> Analyzed {
         },
         Err(error) => not_analyzed(format!("store write failed: {error}")),
     }
+}
+
+/// What one self-healing pass did.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Retried {
+    pub analyzed: usize,
+    pub failed: usize,
+}
+
+/// Re-analyze the report rows older than `retry_minutes()`, oldest first, up to
+/// `limit`. A row whose analysis failed stays a report row, so this is the same
+/// call `report_task_result` makes, run again: `analyze` is idempotent, and a
+/// row it already upgraded is not in the window (`analyzed_by` is `ANALYZER`).
+pub fn retry_stale(store: &Store, chat: &Arc<dyn Chat>, limit: usize) -> Retried {
+    let mut done = Retried::default();
+    let tasks = match stale(store, retry_minutes(), limit) {
+        Ok(tasks) => tasks,
+        Err(error) => {
+            tracing::warn!("analysis retry: cannot read report rows: {error}");
+            return done;
+        }
+    };
+    for task_id in tasks {
+        let analyzed = analyze(store, chat, &task_id);
+        if analyzed.analyzed {
+            done.analyzed += 1;
+        } else {
+            done.failed += 1;
+            tracing::warn!(
+                "analysis retry: task {task_id} still unanalyzed: {}",
+                analyzed.reason.unwrap_or_default()
+            );
+        }
+    }
+    done
+}
+
+/// The retry window in minutes: `SKILLROUTER_ANALYZE_RETRY_MINUTES` when it
+/// parses to a positive integer, [`RETRY_MINUTES`] otherwise.
+pub fn retry_minutes() -> i64 {
+    retry_minutes_of(
+        std::env::var("SKILLROUTER_ANALYZE_RETRY_MINUTES")
+            .ok()
+            .as_deref(),
+    )
+}
+
+fn retry_minutes_of(raw: Option<&str>) -> i64 {
+    raw.and_then(|value| value.trim().parse::<i64>().ok())
+        .filter(|minutes| *minutes > 0)
+        .unwrap_or(RETRY_MINUTES)
+}
+
+/// Task ids whose row is still a report row and whose `analyzed_at` is at least
+/// `minutes` old. `analyzed_at` is written by `stamp_iso`, so both sides are
+/// `%Y-%m-%dT%H:%M:%S` UTC.
+fn stale(store: &Store, minutes: i64, limit: usize) -> Result<Vec<String>, String> {
+    let conn = store.connect().map_err(|e| e.to_string())?;
+    let mut stmt = conn
+        .prepare(
+            "SELECT task_id FROM execution_analyses
+              WHERE analyzed_by IN (?1, ?2)
+                AND analyzed_at <= strftime('%Y-%m-%dT%H:%M:%S', 'now', ?3)
+              ORDER BY analyzed_at
+              LIMIT ?4",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map(
+            params![
+                REPORT_ANALYZED_BY[0],
+                REPORT_ANALYZED_BY[1],
+                format!("-{minutes} minutes"),
+                limit as i64
+            ],
+            |r| r.get::<_, String>(0),
+        )
+        .map_err(|e| e.to_string())?;
+    rows.collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(|e| e.to_string())
 }
 
 /// One model call with the 60 s bound. The worker owns its strings and the
@@ -1613,5 +1699,53 @@ mod tests {
         assert_eq!(again.calls(), 0);
 
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// A row still owned by the report and past the window gets the same
+    /// `analyze` the report made; a fresh row is left for the report's own call.
+    #[test]
+    fn only_a_report_row_past_the_retry_window_is_analyzed_again() {
+        let (dir, store) = store("retry-window");
+        report_result(&store, "task_x", true, "it worked", None).unwrap();
+
+        let model = json!({"task_completed": true, "execution_note": "fine"});
+        let scripted = Scripted::new(vec![Ok(reply(&model.to_string()))]);
+        let chat: Arc<dyn Chat> = scripted.clone();
+
+        // Fresh: the report wrote it seconds ago, so the drain leaves it alone.
+        assert_eq!(retry_stale(&store, &chat, 10), Retried::default());
+        assert_eq!(scripted.calls(), 0);
+        assert_eq!(row(&store).3, "report_task_result");
+
+        // Backdated past the window: the analyzer runs and the row is final.
+        store
+            .connect()
+            .unwrap()
+            .execute(
+                "UPDATE execution_analyses SET analyzed_at = '2026-01-01T00:00:00'",
+                [],
+            )
+            .unwrap();
+        let retried = retry_stale(&store, &chat, 10);
+        assert_eq!((retried.analyzed, retried.failed), (1, 0));
+        assert_eq!(scripted.calls(), 1);
+        assert_eq!(row(&store).3, ANALYZER);
+
+        // Idempotent: nothing left in the window, no second model call.
+        assert_eq!(retry_stale(&store, &chat, 10), Retried::default());
+        assert_eq!(scripted.calls(), 1);
+
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn the_retry_window_reads_the_env_override_and_ignores_junk() {
+        assert_eq!(retry_minutes_of(None), RETRY_MINUTES);
+        assert_eq!(retry_minutes_of(Some("5")), 5);
+        assert_eq!(retry_minutes_of(Some(" 120 ")), 120);
+        assert_eq!(retry_minutes_of(Some("0")), RETRY_MINUTES);
+        assert_eq!(retry_minutes_of(Some("-5")), RETRY_MINUTES);
+        assert_eq!(retry_minutes_of(Some("thirty")), RETRY_MINUTES);
+        assert_eq!(retry_minutes_of(Some("")), RETRY_MINUTES);
     }
 }
