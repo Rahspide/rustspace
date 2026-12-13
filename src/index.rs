@@ -1252,11 +1252,21 @@ pub(crate) fn post_json(
     payload: &serde_json::Value,
     bearer: &str,
 ) -> Result<String, HttpError> {
-    let body = payload.to_string();
     let mut headers = vec![("Content-Type".to_string(), "application/json".to_string())];
     if !bearer.is_empty() {
         headers.push(("Authorization".to_string(), format!("Bearer {bearer}")));
     }
+    post_json_headers(url, payload, headers)
+}
+
+/// The same POST with the caller's own headers, for a protocol that is not
+/// `Authorization: Bearer` (Anthropic wants `x-api-key`).
+pub(crate) fn post_json_headers(
+    url: &str,
+    payload: &serde_json::Value,
+    headers: Vec<(String, String)>,
+) -> Result<String, HttpError> {
+    let body = payload.to_string();
     let response = http_request(&HttpRequest {
         method: "POST",
         url,

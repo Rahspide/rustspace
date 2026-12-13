@@ -25,10 +25,13 @@ pub struct Config {
     pub evidence_db: PathBuf,
     /// Root that holds `staging/` and the evolution artifacts.
     pub evolution_root: PathBuf,
-    /// OpenAI-compatible chat endpoint for `fix_skill` and the evolution
-    /// authoring path. Empty when not configured.
+    /// Chat endpoint for `fix_skill` and the evolution authoring path. Empty
+    /// when not configured. `llm_protocol` says how it is spoken to.
     pub llm_url: String,
     pub llm_model: String,
+    /// Wire format of `llm_url`: OpenAI-compatible `/chat/completions` or
+    /// Anthropic `/messages`. Anthropic has no OpenAI-compatible route.
+    pub llm_protocol: LlmProtocol,
     /// Bearer for the chat endpoint from `RUSTSPACE_LLM_KEY` (legacy
     /// `SKILLROUTER_LLM_KEY` still reads).
     pub llm_key: String,
@@ -84,6 +87,55 @@ impl CloudMode {
                     );
                 }
                 Self::Off
+            }
+        }
+    }
+}
+
+/// How the chat endpoint is spoken to. Anthropic has no OpenAI-compatible
+/// `/chat/completions`, so a `RUSTSPACE_LLM_URL` under `api.anthropic.com`
+/// needs the `messages` protocol instead.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LlmProtocol {
+    /// `POST {url}/chat/completions`, bearer auth. The default, and the only
+    /// one a local or gateway endpoint needs.
+    #[default]
+    Openai,
+    /// `POST {url}/messages`, `x-api-key` + `anthropic-version`.
+    Anthropic,
+}
+
+impl LlmProtocol {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Openai => "openai",
+            Self::Anthropic => "anthropic",
+        }
+    }
+
+    /// `RUSTSPACE_LLM_PROTOCOL`: `openai` unless it is exactly `anthropic`. An
+    /// empty value and an unknown one both stay `openai`; only the unknown one
+    /// warns, once, because the installer never writes a value it does not
+    /// understand.
+    fn from_env() -> Self {
+        let raw = env_var("LLM_PROTOCOL")
+            .map(|v| v.trim().to_ascii_lowercase())
+            .filter(|v| !v.is_empty());
+        match raw.as_deref() {
+            Some("anthropic") => Self::Anthropic,
+            None | Some("openai") => Self::Openai,
+            Some(other) => {
+                let mut warned = WARNED_LEGACY
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if !warned.contains(&"LLM_PROTOCOL_VALUE") {
+                    warned.push("LLM_PROTOCOL_VALUE");
+                    tracing::warn!(
+                        value = other,
+                        "RUSTSPACE_LLM_PROTOCOL must be `openai` or `anthropic`; using `openai`"
+                    );
+                }
+                Self::Openai
             }
         }
     }
@@ -216,6 +268,7 @@ impl Config {
                 .to_string(),
             llm_model: env_var("LLM_MODEL").unwrap_or_default(),
             llm_key: non_empty("LLM_KEY").unwrap_or_default(),
+            llm_protocol: LlmProtocol::from_env(),
             // No default endpoint: the address belongs to whoever runs this.
             cloud_url: non_empty("CLOUD_URL")
                 .unwrap_or_default()
@@ -456,5 +509,59 @@ mod tests {
         drop(warned);
         // SAFETY: as above.
         unsafe { std::env::remove_var("RUSTSPACE_CLOUD_MODE") };
+    }
+
+    #[test]
+    fn llm_protocol_reads_both_names_and_defaults_to_openai() {
+        let _guard = ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // SAFETY: `ENV_LOCK` makes this test the only writer of these names.
+        unsafe {
+            std::env::remove_var("SKILLROUTER_LLM_PROTOCOL");
+            std::env::remove_var("RUSTSPACE_LLM_PROTOCOL");
+        }
+        assert_eq!(Config::from_env().llm_protocol, LlmProtocol::Openai);
+        // An empty value is the default, not a mistake.
+        // SAFETY: as above.
+        unsafe { std::env::set_var("RUSTSPACE_LLM_PROTOCOL", "  ") };
+        assert_eq!(Config::from_env().llm_protocol, LlmProtocol::Openai);
+        // SAFETY: as above.
+        unsafe { std::env::set_var("RUSTSPACE_LLM_PROTOCOL", " Anthropic ") };
+        assert_eq!(Config::from_env().llm_protocol, LlmProtocol::Anthropic);
+        // SAFETY: as above.
+        unsafe { std::env::remove_var("RUSTSPACE_LLM_PROTOCOL") };
+        // SAFETY: as above.
+        unsafe { std::env::set_var("SKILLROUTER_LLM_PROTOCOL", "anthropic") };
+        assert_eq!(Config::from_env().llm_protocol, LlmProtocol::Anthropic);
+        // SAFETY: as above.
+        unsafe { std::env::remove_var("SKILLROUTER_LLM_PROTOCOL") };
+    }
+
+    #[test]
+    fn junk_llm_protocol_stays_openai_with_one_warning() {
+        let _guard = ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // SAFETY: `ENV_LOCK` makes this test the only writer of this name.
+        unsafe {
+            std::env::remove_var("SKILLROUTER_LLM_PROTOCOL");
+            std::env::set_var("RUSTSPACE_LLM_PROTOCOL", "grpc");
+        }
+        assert_eq!(Config::from_env().llm_protocol, LlmProtocol::Openai);
+        assert_eq!(Config::from_env().llm_protocol, LlmProtocol::Openai);
+        let warned = WARNED_LEGACY
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert_eq!(
+            warned
+                .iter()
+                .filter(|name| **name == "LLM_PROTOCOL_VALUE")
+                .count(),
+            1
+        );
+        drop(warned);
+        // SAFETY: as above.
+        unsafe { std::env::remove_var("RUSTSPACE_LLM_PROTOCOL") };
     }
 }

@@ -34,15 +34,18 @@ Dashboard Basic authentication applies to dashboard routes and API routes, with 
 | Variable | Legacy name | Default | Purpose and behavior | Read at |
 |---|---|---|---|---|
 | `RUSTSPACE_LLM_URL` | `SKILLROUTER_LLM_URL` | Empty | Base URL for the OpenAI-compatible chat-completions endpoint. The client appends `/chat/completions`. | `src/config.rs:135-138`; used in `src/llm.rs:37-65` |
-| `RUSTSPACE_LLM_MODEL` | `SKILLROUTER_LLM_MODEL` | Empty | Chat model name sent in the completion request. | `src/config.rs:139`; `src/llm.rs:39-46` |
-| `RUSTSPACE_LLM_KEY` | `SKILLROUTER_LLM_KEY` | Empty | Bearer credential for chat requests. Empty values are treated as unset. | `src/config.rs:140`; `src/llm.rs:57-65` |
+| `RUSTSPACE_LLM_PROTOCOL` | `SKILLROUTER_LLM_PROTOCOL` | `openai` | Wire format for `RUSTSPACE_LLM_URL`: `openai` (`POST {url}/chat/completions`) or `anthropic` (`POST {url}/messages`). Case-insensitive after trimming; an empty value is `openai`, and any other value stays `openai` and logs one warning. | `src/config.rs:99-155,271`; `src/llm.rs:64-105` |
+| `RUSTSPACE_LLM_MODEL` | `SKILLROUTER_LLM_MODEL` | Empty | Chat model name sent in the completion request. | `src/config.rs:269`; `src/llm.rs:64-105` |
+| `RUSTSPACE_LLM_KEY` | `SKILLROUTER_LLM_KEY` | Empty | Chat credential: `Authorization: Bearer` under `openai`, `x-api-key` under `anthropic`. Empty values are treated as unset. | `src/config.rs:270`; `src/llm.rs:64-105` |
 | `EMBEDDING_BASE_URL` | None | Empty | Base URL for the OpenAI-compatible embeddings endpoint; trailing slash is removed. | `src/config.rs:146-149`; `src/index.rs` |
 | `EMBEDDING_MODEL` | None | Empty | Embedding model name. | `src/config.rs:150`; `src/index.rs` |
 | `EMBEDDING_API_KEY` | None | Empty | Bearer credential for embedding requests. | `src/config.rs:151`; `src/index.rs` |
 
 The `EMBEDDING_*` names have no prefixes. Chat settings configure task execution, `fix_skill`, and evolution authoring. Embedding settings configure vector generation during indexing and semantic search. Without a chat URL, model-backed operations that require chat return a configuration error. Without an embedding endpoint, indexing maintains lexical data but cannot create vectors through that endpoint.
 
-Keep model credentials outside source control. The chat client places its key in the Authorization header. Configure trusted endpoints because requests send task or skill content to the configured endpoint.
+`RUSTSPACE_LLM_MODEL` names the model at your endpoint. With `RUSTSPACE_LLM_PROTOCOL=anthropic` the request uses Anthropic's own protocol, because Anthropic publishes no OpenAI-compatible `/chat/completions`: the client posts to `{url}/messages` with `x-api-key` and `anthropic-version: 2023-06-01`, sends the model and `max_tokens` (1024, since the field is mandatory), and joins the `text` blocks of the reply's `content` array. A server error is reported with Anthropic's own `error.type` and `error.message`. Leave the default `openai` for every OpenAI-compatible endpoint, including local servers and gateways that front an Anthropic model.
+
+Keep model credentials outside source control. The chat client places its key in the `Authorization: Bearer` header, or in `x-api-key` when the protocol is `anthropic`. Configure trusted endpoints because requests send task or skill content to the configured endpoint.
 
 ## OpenSpace cloud
 
@@ -122,6 +125,7 @@ RUSTSPACE_MCP_ADDR=127.0.0.1:8081
 RUSTSPACE_MCP_TOKEN=replace-with-a-private-token
 RUSTSPACE_DASHBOARD_ADDR=127.0.0.1:7788
 RUSTSPACE_LLM_URL=https://model.example/v1
+RUSTSPACE_LLM_PROTOCOL=openai
 RUSTSPACE_LLM_MODEL=model-name
 RUSTSPACE_LLM_KEY=replace-with-a-private-key
 EMBEDDING_BASE_URL=https://embedding.example/v1

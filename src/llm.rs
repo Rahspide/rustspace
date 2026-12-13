@@ -1,6 +1,11 @@
 //! The one chat client: an OpenAI-compatible completion plus the rewrite
 //! prompt that `fix_skill` and the evolution authoring path share.
 //!
+//! Two wire formats, picked by `RUSTSPACE_LLM_PROTOCOL`: `/chat/completions`
+//! with `Authorization: Bearer` (the default, and everything OpenAI-compatible
+//! behind a gateway) or Anthropic's `/messages` with `x-api-key`, because
+//! Anthropic publishes no OpenAI-compatible route.
+//!
 //! Transport is `index::post_json` (120 s socket timeout), so an `http://` or
 //! `https://` endpoint both work and TLS is verified against the shipped roots.
 //! Retry policy — one retry on 429/5xx, 2 s apart — lives here so neither the
@@ -10,7 +15,7 @@
 //! trait is the only abstraction in the crate, and it exists so the tests do
 //! not need a live model endpoint.
 
-use crate::config::Config;
+use crate::config::{Config, LlmProtocol};
 use crate::index::{self, HttpError};
 use crate::store::EngineError;
 use serde::de::DeserializeOwned;
@@ -19,10 +24,22 @@ use std::time::Duration;
 /// Delay before the single retry.
 pub const RETRY_DELAY: Duration = Duration::from_secs(2);
 
+/// Anthropic's `max_tokens` is required, and the rewrite is a whole file, so
+/// the default is generous but bounded.
+pub const ANTHROPIC_MAX_TOKENS: u32 = 1024;
+
+/// `anthropic-version` the `messages` request is written against.
+pub const ANTHROPIC_VERSION: &str = "2023-06-01";
+
 /// One chat turn. `complete` is one attempt; retrying is `chat`'s job, so a
-/// test double can script a 429 followed by a success.
+/// test double can script a 429 followed by a success. `reply` turns the body
+/// into text and follows the protocol; the default is the OpenAI shape.
 pub trait Chat: Send + Sync {
     fn complete(&self, system: &str, user: &str) -> Result<String, EngineError>;
+
+    fn reply(&self, body: &str) -> Result<String, EngineError> {
+        completion_text(body)
+    }
 }
 
 /// The production `Chat`, configured by `Config`.
@@ -30,6 +47,7 @@ pub struct HttpChat {
     url: String,
     model: String,
     key: String,
+    protocol: LlmProtocol,
 }
 
 impl HttpChat {
@@ -38,15 +56,12 @@ impl HttpChat {
             url: cfg.llm_url.trim().trim_end_matches('/').to_string(),
             model: cfg.llm_model.clone(),
             key: cfg.llm_key.clone(),
+            protocol: cfg.llm_protocol,
         }
     }
-}
 
-impl Chat for HttpChat {
-    fn complete(&self, system: &str, user: &str) -> Result<String, EngineError> {
-        if self.url.is_empty() {
-            return Err(EngineError::Model("RUSTSPACE_LLM_URL is not set".into()));
-        }
+    /// `POST {url}/chat/completions`, bearer auth.
+    fn complete_openai(&self, system: &str, user: &str) -> Result<String, EngineError> {
         let payload = serde_json::json!({
             "model": self.model,
             "temperature": 0.2,
@@ -65,12 +80,73 @@ impl Chat for HttpChat {
         )
         .map_err(http_error)
     }
+
+    /// `POST {url}/messages`, `x-api-key` + `anthropic-version`. Their `system`
+    /// is a top-level field, not a message.
+    fn complete_anthropic(&self, system: &str, user: &str) -> Result<String, EngineError> {
+        let mut payload = serde_json::json!({
+            "model": self.model,
+            "max_tokens": ANTHROPIC_MAX_TOKENS,
+            "messages": [{"role": "user", "content": user}],
+        });
+        if !system.is_empty() {
+            payload["system"] = serde_json::Value::String(system.to_string());
+        }
+        let headers = vec![
+            ("x-api-key".to_string(), self.key.clone()),
+            (
+                "anthropic-version".to_string(),
+                ANTHROPIC_VERSION.to_string(),
+            ),
+        ];
+        index::post_json_headers(&format!("{}/messages", self.url), &payload, headers)
+            .map_err(anthropic_error)
+    }
+}
+
+impl Chat for HttpChat {
+    fn complete(&self, system: &str, user: &str) -> Result<String, EngineError> {
+        if self.url.is_empty() {
+            return Err(EngineError::Model("RUSTSPACE_LLM_URL is not set".into()));
+        }
+        match self.protocol {
+            LlmProtocol::Openai => self.complete_openai(system, user),
+            LlmProtocol::Anthropic => self.complete_anthropic(system, user),
+        }
+    }
+
+    fn reply(&self, body: &str) -> Result<String, EngineError> {
+        match self.protocol {
+            LlmProtocol::Openai => completion_text(body),
+            LlmProtocol::Anthropic => anthropic_text(body),
+        }
+    }
 }
 
 fn http_error(error: HttpError) -> EngineError {
     match error {
         HttpError::Status(code, body) => EngineError::Http(code, body),
         HttpError::Other(message) => EngineError::Model(message),
+    }
+}
+
+/// Anthropic's error body is `{"type":"error","error":{"type":…,"message":…}}`.
+/// The readable pair replaces the raw body; the status code still drives the
+/// retry decision. Neither the key nor the request ever reaches this text.
+fn anthropic_error(error: HttpError) -> EngineError {
+    let HttpError::Status(code, body) = error else {
+        return http_error(error);
+    };
+    let parsed: Option<serde_json::Value> = serde_json::from_str(&body).ok();
+    let field = |name: &str| {
+        parsed
+            .as_ref()
+            .and_then(|v| v.pointer(&format!("/error/{name}")))
+            .and_then(serde_json::Value::as_str)
+    };
+    match (field("type"), field("message")) {
+        (Some(kind), Some(message)) => EngineError::Http(code, format!("{kind}: {message}")),
+        _ => EngineError::Http(code, body),
     }
 }
 
@@ -88,7 +164,7 @@ fn chat_with_delay(
     let mut attempt = 0;
     loop {
         match chat.complete(system, user) {
-            Ok(body) => return completion_text(&body),
+            Ok(body) => return chat.reply(&body),
             Err(error) if attempt == 0 && retryable(&error) => {
                 attempt = 1;
                 std::thread::sleep(delay);
@@ -215,6 +291,30 @@ fn completion_text(body: &str) -> Result<String, EngineError> {
     non_empty(&out)
 }
 
+/// The reply text from Anthropic's `messages` object: `content` is a list of
+/// blocks and only `text` blocks carry the answer. Code-fence stripping is the
+/// caller's job, as for OpenAI.
+fn anthropic_text(body: &str) -> Result<String, EngineError> {
+    let trimmed = body.trim();
+    let value: serde_json::Value = serde_json::from_str(trimmed)
+        .map_err(|e| EngineError::Model(format!("model returned unreadable JSON: {e}")))?;
+    let blocks = value
+        .get("content")
+        .and_then(serde_json::Value::as_array)
+        .ok_or_else(|| {
+            EngineError::Model(format!("model returned no content: {:.200}", trimmed))
+        })?;
+    let mut out = String::new();
+    for block in blocks {
+        if block.get("type").and_then(serde_json::Value::as_str) == Some("text")
+            && let Some(text) = block.get("text").and_then(serde_json::Value::as_str)
+        {
+            out.push_str(text);
+        }
+    }
+    non_empty(&out)
+}
+
 fn non_empty(text: &str) -> Result<String, EngineError> {
     if text.trim().is_empty() {
         return Err(EngineError::Model("model returned an empty rewrite".into()));
@@ -261,6 +361,160 @@ mod tests {
             "choices": [{"message": {"role": "assistant", "content": content}}]
         })
         .to_string()
+    }
+
+    /// A key shaped like a real one, so a leaked copy is obvious in an assertion.
+    const KEY: &str = "llm-key-do-not-print";
+
+    /// One-shot HTTP/1.1 server on 127.0.0.1, as in `cloud.rs`: `reply` is the
+    /// raw answer and the second value collects each request, so a test can
+    /// assert on the path, the headers and the body.
+    fn serve(reply: &str) -> (String, std::sync::Arc<Mutex<Vec<String>>>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let seen = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let sink = seen.clone();
+        let reply = reply.to_string();
+        std::thread::spawn(move || {
+            let Ok((mut stream, _)) = listener.accept() else {
+                return;
+            };
+            let mut request = Vec::new();
+            let mut buf = [0u8; 4096];
+            // Read the head, then exactly Content-Length bytes.
+            loop {
+                let Ok(n) = stream.read(&mut buf) else { return };
+                if n == 0 {
+                    break;
+                }
+                request.extend_from_slice(&buf[..n]);
+                let text = String::from_utf8_lossy(&request).to_string();
+                if let Some((head, body)) = text.split_once("\r\n\r\n") {
+                    let len = head
+                        .lines()
+                        .find_map(|line| {
+                            let (name, value) = line.split_once(':')?;
+                            name.eq_ignore_ascii_case("content-length")
+                                .then(|| value.trim().parse::<usize>().ok())?
+                        })
+                        .unwrap_or(0);
+                    if body.len() >= len {
+                        break;
+                    }
+                }
+            }
+            sink.lock()
+                .unwrap()
+                .push(String::from_utf8_lossy(&request).to_string());
+            let _ = stream.write_all(reply.as_bytes());
+        });
+        (format!("http://{addr}"), seen)
+    }
+
+    fn http(status: u16, body: &str) -> String {
+        format!(
+            "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+    }
+
+    fn chat_at(url: &str, protocol: LlmProtocol) -> HttpChat {
+        HttpChat::new(&Config {
+            llm_url: url.into(),
+            llm_model: "mock-model".into(),
+            llm_key: KEY.into(),
+            llm_protocol: protocol,
+            ..Config::from_env()
+        })
+    }
+
+    /// The request a test captured: head, body.
+    fn seen_request(seen: &std::sync::Arc<Mutex<Vec<String>>>) -> (String, String) {
+        let request = seen.lock().unwrap()[0].clone();
+        let (head, body) = request.split_once("\r\n\r\n").unwrap_or((&request, ""));
+        (head.to_string(), body.to_string())
+    }
+
+    #[test]
+    fn openai_reply_goes_to_chat_completions_with_a_bearer() {
+        let (url, seen) = serve(&http(200, &json_reply("hello")));
+        let chat = chat_at(&url, LlmProtocol::Openai);
+        assert_eq!(
+            chat_with_delay(&chat, "sys", "hi", Duration::ZERO).unwrap(),
+            "hello"
+        );
+        let (head, body) = seen_request(&seen);
+        assert!(
+            head.starts_with("POST /chat/completions HTTP/1.1\r\n"),
+            "{head}"
+        );
+        assert!(
+            head.contains(&format!("Authorization: Bearer {KEY}")),
+            "{head}"
+        );
+        assert!(body.contains("\"messages\""), "{body}");
+    }
+
+    #[test]
+    fn anthropic_reply_goes_to_messages_with_its_own_headers() {
+        let reply = r#"{"content":[{"type":"text","text":"---\nname: demo\n"},{"type":"text","text":"---\n\nbody\n"}],"stop_reason":"end_turn"}"#;
+        let (url, seen) = serve(&http(200, reply));
+        let chat = chat_at(&url, LlmProtocol::Anthropic);
+        assert_eq!(
+            chat_with_delay(&chat, "SYSTEM", "USER", Duration::ZERO).unwrap(),
+            "---\nname: demo\n---\n\nbody\n",
+            "text blocks are joined in order"
+        );
+        let (head, body) = seen_request(&seen);
+        assert!(head.starts_with("POST /messages HTTP/1.1\r\n"), "{head}");
+        assert!(head.contains(&format!("x-api-key: {KEY}")), "{head}");
+        assert!(
+            head.contains(&format!("anthropic-version: {ANTHROPIC_VERSION}")),
+            "{head}"
+        );
+        assert!(
+            !head.to_ascii_lowercase().contains("authorization"),
+            "no bearer on the anthropic path: {head}"
+        );
+        let payload: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(payload["model"], "mock-model");
+        assert_eq!(payload["max_tokens"], ANTHROPIC_MAX_TOKENS);
+        assert_eq!(payload["system"], "SYSTEM");
+        assert_eq!(
+            payload["messages"],
+            serde_json::json!([{"role": "user", "content": "USER"}])
+        );
+    }
+
+    #[test]
+    fn anthropic_error_reports_their_type_and_message() {
+        let reply = r#"{"type":"error","error":{"type":"invalid_request_error","message":"max_tokens: 999999 > 64000"}}"#;
+        let (url, _seen) = serve(&http(400, reply));
+        let chat = chat_at(&url, LlmProtocol::Anthropic);
+        match chat_with_delay(&chat, "s", "u", Duration::ZERO) {
+            Err(EngineError::Http(400, message)) => {
+                assert!(message.contains("invalid_request_error"), "{message}");
+                assert!(message.contains("max_tokens: 999999"), "{message}");
+                assert!(!message.contains(KEY), "the key must not leak: {message}");
+            }
+            other => panic!("expected a 400 with their message, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn anthropic_empty_content_is_an_error() {
+        for reply in [
+            r#"{"content":[],"stop_reason":"max_tokens"}"#,
+            r#"{"content":[{"type":"tool_use","id":"x"}],"stop_reason":"tool_use"}"#,
+        ] {
+            let (url, _seen) = serve(&http(200, reply));
+            let chat = chat_at(&url, LlmProtocol::Anthropic);
+            assert!(
+                chat_with_delay(&chat, "s", "u", Duration::ZERO).is_err(),
+                "no text block in {reply} must not pass as a rewrite"
+            );
+        }
     }
 
     #[test]
