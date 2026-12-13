@@ -1,40 +1,40 @@
+English | [简体中文](../zh/ARCHITECTURE.md) | [Русский](../ru/ARCHITECTURE.md)
+
 # Architecture
+
+RustSpace is a Rust service with three independent SQLite stores, an indexer, MCP and dashboard HTTP surfaces, and an optional model endpoint.
 
 ## Modules
 
 | Module | Responsibility |
 |---|---|
-| `index` | Scan skills, maintain FTS5 and embeddings, HTTP transport. |
-| `search` | Combine lexical and vector search, filter and rank. |
-| `store` | SQLite connections, IDs, timestamps and hashes. |
-| `trajectory` | Task and skill lifecycle events. |
-| `llm` | Chat completions and retry. |
-| `analysis` | Analyze task outcomes and persist suggestions. |
-| `evolution` | Intake, evidence packets and trigger checkpoints. |
-| `evolution_triage` | Evidence policy, candidates and admission. |
-| `evolution_authoring` | Model authoring, validation, staging and explicit apply. |
+| `config` | Environment configuration and legacy-name fallback. |
+| `index` | Scan skill roots; maintain FTS5 rows and embeddings. |
+| `search` | Hybrid lexical, vector, and precision ranking. |
+| `store`, `schema` | SQLite access and schema provisioning. |
+| `model` | Shared response models. |
+| `skills` | Task execution, skill lookup, and validated fix operations. |
+| `trajectory`, `recording` | Task lifecycle and workflow recording. |
+| `llm`, `analysis` | Model requests and task-outcome analysis. |
+| `evolution`, `evolution_triage`, `evolution_authoring` | Intake, evidence policy, candidate authoring, validation, staging, and explicit apply. |
 | `mcp` | Streamable HTTP MCP endpoints and tool dispatch. |
-| `dashboard` | Dashboard routes, search UI, static frontend and evidence previews. |
-| `metrics` | Prometheus text output and optional StatsD. |
-| `schema` | Idempotent provisioning of store and evidence schemas. |
-| `skills` | Skill execution guidance, direct validated `fix_skill` writes and filesystem operations. |
+| `dashboard` | Dashboard API, static files, search page, workflow/evidence views. |
+| `metrics` | Prometheus text and optional StatsD output. |
 
-## Storage
+## Storage and indexing
 
-Three SQLite files are independent: `index.db` is owned by the indexer and read by search; `skillrouter.db` is the skill registry, trajectories and analysis store; `evidence.db` holds evolution jobs, packets, candidates, decisions, validation and actions. `schema/*.sql` provisions the latter two; `index` owns its own DDL. `init` is idempotent provisioning, not a schema migration.
+`index.db` contains indexed skill metadata, text-search rows, and vector bytes. `skillrouter.db` retains the OpenSpace-compatible skill registry, task trajectories, and analysis records. `evidence.db` stores evolution jobs, packets, candidates, decisions, validation, and actions. The indexer owns its schema; `schema/*.sql` provisions the registry and evidence stores. `init` is idempotent provisioning, not a migration system.
 
-## Indexing
-
-`index` walks the configured skill roots to a fixed depth and records only files literally named `SKILL.md`. Symlinks are never followed: the tree contains self-referential directory links (`super-code/c/c/c/...`) and following them would multiply one skill into thousands of paths. Every skipped link is logged at `warn` and counted in `skipped_symlinks` in the `index` output, so a skill that exists only behind a link is visible as a count, not silently missing. To index such a skill, point `SKILLROUTER_SKILL_DIRS` at the link's target or replace the link with a real directory.
-
-`search_skills` caps the caller's `limit` at `search::MAX_LIMIT` (100, the same bound the dashboard search applies) before sizing any buffer, and runs the index read and the search on a blocking worker. `execute_task` and `report_task_result` do their SQLite, search and model work there too.
+Indexing walks configured roots to a bounded depth and selects files named `SKILL.md`. It does not follow symlinks; skipped links are counted and logged. See [Search](SEARCH.md).
 
 ## Data flow
 
-`execute_task` selects skills and records trajectory/task context, returning a task ID. A client calls `report_task_result` with that ID and success or failure. The raw report is recorded before model analysis; a failed or timed-out analysis leaves it intact. Intake converts analyzed suggestions to idempotent jobs and frozen evidence packets; triage may reject, park or admit a candidate. Authoring produces validated staging artifacts; only an explicit apply command can alter active skills. See [evolution](EVOLUTION.md).
+A client calls `execute_task`; RustSpace searches the index and records task context in the registry. The client reports completion with `report_task_result`. Analysis may produce suggestions; intake creates evidence-linked candidates. Triage and authoring are separate steps. Validated artifacts remain staged until an explicit apply command changes active files. See [Evolution](EVOLUTION.md).
 
-MCP serves `/mcp` and `/healthz`. Dashboard serves `/search`, `/api/v1/search`, and `/api/v1` health, skills, evolution, evidence, quality and workflow routes; it may serve a configured static distribution. Its only mutation route is candidate rejection. Dashboard authentication is optional and unset by default; do not expose an unauthenticated listener to untrusted networks.
+The MCP listener serves `/mcp` and `/healthz`. The dashboard serves `/search`, `/api/v1/*`, and an optional static distribution. Dashboard authentication is optional and MCP bearer authentication is optional unless configured; protect exposed listeners.
 
-## Failure and concurrency
+## Failures and concurrency
 
-SQLite uses a 5-second busy timeout and short-lived store connections. Embedding/chat HTTP uses 120-second socket read/write timeouts. Chat retries once after 2 seconds on 429 or 5xx. The analyzer waits at most 60 seconds for its model call. Server startup provisions store and evidence best-effort, warning and continuing if provisioning fails; `init` and evolution commands fail instead. Search falls back to lexical-only if embeddings are unavailable. Behavior evaluation is disabled by default; the built-in worker cannot approve. Cloud compatibility tools do not connect to a cloud service; an external implementation is needed for cloud functionality.
+Synchronous SQLite and model work from MCP request handlers runs on blocking workers where needed, keeping async request workers available. SQLite operations use a bounded busy timeout. HTTP model clients use bounded timeouts; search can fall back to lexical ranking when embeddings are unavailable. Task reports persist before analysis so a failed analysis can be retried. Store provisioning during server startup is best-effort; explicit initialization and evolution commands report failures.
+
+Cloud compatibility MCP tools do not connect to a cloud backend. Evolution authoring never applies automatically; explicit apply checks staged content and base hashes. See [Troubleshooting](TROUBLESHOOTING.md).
