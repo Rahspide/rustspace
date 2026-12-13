@@ -1595,7 +1595,7 @@ async fn api_search(
     if text.is_empty() {
         return Err(ApiError::new(StatusCode::BAD_REQUEST, "empty query"));
     }
-    let limit = int_arg(&query, "limit", 20).clamp(1, 100) as usize;
+    let limit = int_arg(&query, "limit", 20).clamp(1, search::MAX_LIMIT as i64) as usize;
     let db = state.index_db.clone();
     let cfg = state.cfg.clone();
     let body = blocking(move || {

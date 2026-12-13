@@ -27,11 +27,13 @@ use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-/// A search hit below this is not a plausible match; delegated mode answers
-/// `no_match` with alternatives instead of pushing a random skill. Sits between
-/// the noise band on this corpus (unrelated queries top out around 0.21) and
-/// real hits (0.40 and up), and matches the floor `search.rs` uses for docs with
-/// no lexical signal.
+/// A final hybrid score below this is not a plausible match; delegated mode
+/// answers `no_match` with alternatives instead of pushing a random skill.
+/// Calibrated on this corpus: unrelated queries top out around 0.21, real hits
+/// score 0.40 and up. It bounds the weighted sum of cosine, lexical and name
+/// precision, so it is not the same quantity as `search.rs`'s `COS_FLOOR`,
+/// which bounds cosine alone; the shared value 0.35 is a coincidence of two
+/// separate calibrations.
 const MIN_SCORE: f64 = 0.35;
 /// SKILL.md characters handed to the caller, same cap as `get_skill`.
 const BODY_LIMIT: usize = 20_000;

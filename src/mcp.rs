@@ -276,26 +276,37 @@ impl ServerHandler for Mcp {
 impl Mcp {
     pub(crate) async fn dispatch(&self, tool: &str, args: &JsonObject) -> String {
         match tool {
-            "search_skills" => self.search_skills(args),
+            "search_skills" => self.search_skills(args).await,
             "cloud_auth_flow" => cloud_auth_flow(args),
             "cloud_browse_skills" => cloud_browse_skills(self.cfg.legacy_store.as_deref(), args),
             "upload_skill" => upload_skill(args),
             "execute_task" => {
-                let result = skills::execute_task(&self.cfg, &self.db_path, args);
-                let parsed: Value = serde_json::from_str(&result).unwrap_or_default();
-                let query = args.get("task").and_then(Value::as_str).unwrap_or("");
-                let id = parsed
-                    .get("task_id")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| crate::trajectory::new_task_id(query));
-                crate::recording::start(&self.cfg, &id, query, &parsed);
-                result
+                // Index lookup, search and the recording write all block; the
+                // async workers are not the place for any of them.
+                let cfg = Arc::clone(&self.cfg);
+                let db_path = Arc::clone(&self.db_path);
+                let args = args.to_owned();
+                let run = move || {
+                    let result = skills::execute_task(&cfg, &db_path, &args);
+                    let parsed: Value = serde_json::from_str(&result).unwrap_or_default();
+                    let query = args.get("task").and_then(Value::as_str).unwrap_or("");
+                    let id = parsed
+                        .get("task_id")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| crate::trajectory::new_task_id(query));
+                    crate::recording::start(&cfg, &id, query, &parsed);
+                    result
+                };
+                match tokio::task::spawn_blocking(run).await {
+                    Ok(result) => result,
+                    Err(error) => error_json(&format!("execute_task join: {error}")),
+                }
             }
             "fix_skill" => skills::fix_skill(&self.cfg, &self.db_path, args).await,
             "get_skill" => self.get_skill(args),
             "list_skills" => self.list_skills(args),
-            "report_task_result" => self.report_task_result(args),
+            "report_task_result" => self.report_task_result(args).await,
             other => error_json(&format!("unknown tool '{other}'")),
         }
     }
@@ -318,12 +329,13 @@ impl Mcp {
 
     /// Ninth tool: the caller's completion signal. Writes into the OpenSpace
     /// store only; the index is untouched.
-    fn report_task_result(&self, args: &JsonObject) -> String {
+    async fn report_task_result(&self, args: &JsonObject) -> String {
         let Some(task_id) = args
             .get("task_id")
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|id| !id.is_empty())
+            .map(str::to_owned)
         else {
             return error_json("task_id is required");
         };
@@ -332,86 +344,126 @@ impl Mcp {
             Some("failed") => false,
             _ => return error_json("status must be 'success' or 'failed'"),
         };
-        let summary = args.get("summary").and_then(Value::as_str).unwrap_or("");
-        let details = args.get("details").and_then(Value::as_str);
-        let store = Store::new(self.cfg.legacy_store.clone());
-
-        #[derive(serde::Serialize)]
-        struct Recorded<'a> {
-            status: &'static str,
-            task_id: &'a str,
-            analyzed: bool,
-            #[serde(skip_serializing_if = "Option::is_none")]
-            reason: Option<&'a str>,
+        let summary = args
+            .get("summary")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let details = args
+            .get("details")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let cfg = Arc::clone(&self.cfg);
+        // Store writes, the analyzer (one model call, 60 s bound) and the
+        // intake all block on SQLite or a socket: keep them off the async
+        // workers, the way `fix_skill` does.
+        let run = move || record_report(&cfg, &task_id, completed, &summary, details.as_deref());
+        match tokio::task::spawn_blocking(run).await {
+            Ok(text) => text,
+            Err(error) => error_json(&format!("report_task_result join: {error}")),
         }
-        #[derive(serde::Serialize)]
-        struct Failed<'a> {
-            error: &'a str,
-            status: &'static str,
-        }
+    }
 
-        let outcome = match analysis::report_result(&store, task_id, completed, summary, details) {
-            Ok(outcome) => outcome,
-            Err(error) => {
-                return serde_json::to_string(&Failed {
-                    error: &error,
-                    status: "error",
-                })
-                .unwrap_or_else(|e| error_json(&format!("serialize: {e}")));
-            }
+    /// `search_skills` payload. The caller's `limit` is capped at
+    /// [`search::MAX_LIMIT`] before it can size an allocation, then the index
+    /// open and the search run on a blocking worker: both are synchronous
+    /// SQLite, and the search also waits on the embedding socket.
+    async fn search_skills(&self, args: &JsonObject) -> String {
+        let Some(query) = args.get("query").and_then(Value::as_str) else {
+            return error_json("query is required");
         };
-        if outcome == ReportOutcome::UnknownTask {
+        let query = query.to_string();
+        let limit = args
+            .get("limit")
+            .and_then(Value::as_u64)
+            .unwrap_or(20)
+            .min(search::MAX_LIMIT as u64) as usize;
+        let cfg = Arc::clone(&self.cfg);
+        let db_path = Arc::clone(&self.db_path);
+        let run = move || match index::open(&db_path) {
+            Ok(conn) => match search::search(&cfg, &conn, &query, limit) {
+                Ok(hits) => serde_json::to_string(&SearchResponse::new(hits))
+                    .unwrap_or_else(|e| error_json(&format!("serialize: {e}"))),
+                Err(e) => error_json(&format!("search failed: {e:#}")),
+            },
+            Err(e) => error_json(&format!("index unavailable: {e:#}")),
+        };
+        match tokio::task::spawn_blocking(run).await {
+            Ok(text) => text,
+            Err(error) => error_json(&format!("search_skills join: {error}")),
+        }
+    }
+}
+
+/// `report_task_result` body, run on a blocking worker.
+fn record_report(
+    cfg: &Config,
+    task_id: &str,
+    completed: bool,
+    summary: &str,
+    details: Option<&str>,
+) -> String {
+    let store = Store::new(cfg.legacy_store.clone());
+
+    #[derive(serde::Serialize)]
+    struct Recorded<'a> {
+        status: &'static str,
+        task_id: &'a str,
+        analyzed: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reason: Option<&'a str>,
+    }
+    #[derive(serde::Serialize)]
+    struct Failed<'a> {
+        error: &'a str,
+        status: &'static str,
+    }
+
+    let outcome = match analysis::report_result(&store, task_id, completed, summary, details) {
+        Ok(outcome) => outcome,
+        Err(error) => {
             return serde_json::to_string(&Failed {
-                error: &format!("unknown task_id: {task_id}"),
+                error: &error,
                 status: "error",
             })
             .unwrap_or_else(|e| error_json(&format!("serialize: {e}")));
         }
-
-        // The analyzer runs here, synchronously: the caller's report is the
-        // signal, and its answer says whether the row was upgraded. A report
-        // that already carries a final row only skips the model.
-        let chat: Arc<dyn Chat> = Arc::new(HttpChat::new(&self.cfg));
-        let analyzed = analysis::analyze(&store, &chat, task_id);
-        crate::recording::finish(&self.cfg, task_id, completed, summary, analyzed.analyzed);
-        // The row upgrade is the intake signal: a row that now carries
-        // suggestions immediately becomes a trigger job, a packet and a
-        // candidate. Best effort — a failure here never fails the report.
-        if analyzed.analyzed && analyzed.suggestions > 0 {
-            let evidence = Store::new(Some(self.cfg.evidence_db.clone()));
-            let report = evolution::drain_task(&store, &evidence, task_id);
-            tracing::info!(
-                "evolution intake {task_id}: candidates={} merged={} rejected={} skipped={}",
-                report.candidates,
-                report.merged,
-                report.rejected,
-                report.skipped
-            );
-        }
-        serde_json::to_string(&Recorded {
-            status: "recorded",
-            task_id,
-            analyzed: analyzed.analyzed,
-            reason: analyzed.reason.as_deref(),
+    };
+    if outcome == ReportOutcome::UnknownTask {
+        return serde_json::to_string(&Failed {
+            error: &format!("unknown task_id: {task_id}"),
+            status: "error",
         })
-        .unwrap_or_else(|e| error_json(&format!("serialize: {e}")))
+        .unwrap_or_else(|e| error_json(&format!("serialize: {e}")));
     }
 
-    fn search_skills(&self, args: &JsonObject) -> String {
-        let Some(query) = args.get("query").and_then(Value::as_str) else {
-            return error_json("query is required");
-        };
-        let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(20) as usize;
-        let conn = match index::open(&self.db_path) {
-            Ok(conn) => conn,
-            Err(e) => return error_json(&format!("index unavailable: {e:#}")),
-        };
-        match search::search(&self.cfg, &conn, query, limit) {
-            Ok(hits) => serde_json::to_string(&SearchResponse::new(hits))
-                .unwrap_or_else(|e| error_json(&format!("serialize: {e}"))),
-            Err(e) => error_json(&format!("search failed: {e:#}")),
-        }
+    // The analyzer runs here, synchronously: the caller's report is the
+    // signal, and its answer says whether the row was upgraded. A report
+    // that already carries a final row only skips the model.
+    let chat: Arc<dyn Chat> = Arc::new(HttpChat::new(cfg));
+    let analyzed = analysis::analyze(&store, &chat, task_id);
+    crate::recording::finish(cfg, task_id, completed, summary, analyzed.analyzed);
+    // The row upgrade is the intake signal: a row that now carries
+    // suggestions immediately becomes a trigger job, a packet and a
+    // candidate. Best effort — a failure here never fails the report.
+    if analyzed.analyzed && analyzed.suggestions > 0 {
+        let evidence = Store::new(Some(cfg.evidence_db.clone()));
+        let report = evolution::drain_task(&store, &evidence, task_id);
+        tracing::info!(
+            "evolution intake {task_id}: candidates={} merged={} rejected={} skipped={}",
+            report.candidates,
+            report.merged,
+            report.rejected,
+            report.skipped
+        );
     }
+    serde_json::to_string(&Recorded {
+        status: "recorded",
+        task_id,
+        analyzed: analyzed.analyzed,
+        reason: analyzed.reason.as_deref(),
+    })
+    .unwrap_or_else(|e| error_json(&format!("serialize: {e}")))
 }
 
 /// `get_skill` payload. Field order here is the wire order.

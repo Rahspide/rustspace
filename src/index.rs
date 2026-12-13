@@ -53,6 +53,10 @@ pub struct IndexStats {
     pub removed: usize,
     pub embedded: usize,
     pub embedded_cached: usize,
+    /// Directory entries that were symlinks and therefore not indexed. Links
+    /// are never followed (the tree has self-referential ones), so this is the
+    /// count of what the sweep deliberately left out.
+    pub skipped_symlinks: usize,
 }
 
 /// Open (creating if needed) the index database and its schema.
@@ -116,12 +120,14 @@ pub fn rebuild(cfg: &Config, conn: &mut rusqlite::Connection) -> Result<IndexSta
     let mut stats = IndexStats::default();
 
     let mut files = Vec::new();
+    let mut skipped_symlinks = 0usize;
     for dir in &cfg.skill_dirs {
-        walk(dir, 0, &mut files);
+        walk(dir, 0, &mut files, &mut skipped_symlinks);
     }
     files.sort();
     files.dedup();
     stats.scanned = files.len();
+    stats.skipped_symlinks = skipped_symlinks;
 
     // path -> content_hash of everything already indexed
     let existing: HashMap<String, String> = {
@@ -389,6 +395,7 @@ pub fn rebuild(cfg: &Config, conn: &mut rusqlite::Connection) -> Result<IndexSta
         removed = stats.removed,
         embedded = stats.embedded,
         cached = stats.embedded_cached,
+        skipped_symlinks = stats.skipped_symlinks,
         "index rebuilt"
     );
     Ok(stats)
@@ -396,7 +403,7 @@ pub fn rebuild(cfg: &Config, conn: &mut rusqlite::Connection) -> Result<IndexSta
 
 // ---------------------------------------------------------------- scanning
 
-fn walk(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+fn walk(dir: &Path, depth: usize, out: &mut Vec<PathBuf>, skipped: &mut usize) {
     if depth > MAX_DEPTH {
         return;
     }
@@ -410,13 +417,19 @@ fn walk(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
         };
         // The skill tree contains self-referential directory symlinks
         // (`super-code/c/c/c/...`); following them multiplies a skill into
-        // thousands of paths and would corrupt the index.
+        // thousands of paths and would corrupt the index. They are skipped, not
+        // followed, and counted so the operator can see what the sweep left out.
         if file_type.is_symlink() {
+            *skipped += 1;
+            tracing::warn!(
+                path = %entry.path().display(),
+                "symlink skipped, not indexed: links are never followed"
+            );
             continue;
         }
         let path = entry.path();
         if file_type.is_dir() {
-            walk(&path, depth + 1, out);
+            walk(&path, depth + 1, out, skipped);
         } else if path.file_name().is_some_and(|n| n == "SKILL.md") {
             out.push(path);
         }

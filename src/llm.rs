@@ -74,8 +74,10 @@ fn http_error(error: HttpError) -> EngineError {
 }
 
 /// One turn with the retry policy: a second attempt after a 429 or a 5xx,
-/// never after anything else and never a third time. Tests call this with a
-/// zero delay to stay fast.
+/// never after anything else and never a third time. The retry sleeps on the
+/// calling thread, so an async caller must run this inside
+/// `spawn_blocking` (as `fix_skill` and `report_task_result` do). Tests call
+/// this with a zero delay to stay fast.
 fn chat_with_delay(
     chat: &dyn Chat,
     system: &str,

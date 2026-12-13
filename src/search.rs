@@ -77,13 +77,20 @@ const RARE_TERM_DF: i64 = 25;
 /// doc, but must not outvote the cosine tail.
 const W_LEX_WEAK: f64 = 0.05;
 
-/// `limit` results for `query`, best first.
+/// Ceiling on `limit`, whatever the caller asks for. The scoring buffer below
+/// is sized from `limit` (`Vec::with_capacity`), so an MCP caller passing a
+/// huge number would allocate it before a single row is scored. 100 is the
+/// dashboard's own bound; the corpus is far smaller than that anyway.
+pub const MAX_LIMIT: usize = 100;
+
+/// `limit` results for `query`, best first; `limit` is capped at [`MAX_LIMIT`].
 pub fn search(
     cfg: &Config,
     conn: &rusqlite::Connection,
     query: &str,
     limit: usize,
 ) -> Result<Vec<SearchHit>> {
+    let limit = limit.min(MAX_LIMIT);
     if limit == 0 {
         return Ok(Vec::new());
     }
@@ -157,8 +164,10 @@ pub fn search(
     Ok(scored.into_iter().map(|(_, hit)| hit).collect())
 }
 
-/// `head + w*body`, capped at 1 so a doc matching in both tables keeps the same
-/// ceiling as one that matches only in the head.
+/// `head + w*body`, capped at 1. The cap applies to this lexical share only:
+/// a hit matching in both tables cannot lift the lexical part past that of one
+/// matching only in the head, but the final score adds `W_COS * cos` and
+/// `W_PREC * prec` on top and can therefore exceed 1.
 fn lexical(head: f64, body: f64) -> f64 {
     (head + W_BODY * body).min(1.0)
 }
