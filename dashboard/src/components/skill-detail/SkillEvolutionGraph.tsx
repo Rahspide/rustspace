@@ -18,7 +18,7 @@ interface SkillEvolutionGraphProps {
   onBackgroundClick?: () => void;
 }
 
-const GRAPH_BG = '#FAF9F5';
+
 
 export default function SkillEvolutionGraph({
   graphData,
@@ -30,6 +30,11 @@ export default function SkillEvolutionGraph({
   const graphContainerRef = useRef<HTMLDivElement>(null);
   const fgRef = useRef<any>(null);
   const [graphDim, setGraphDim] = useState({ width: 0, height: 0 });
+  const [colors, setColors] = useState({ background: '#121615', ink: '#E6EDE8', primary: '#D9EE74', muted: '#A3B0A6', border: '#4B5B4E' });
+  useEffect(() => {
+    const update = () => { const css = getComputedStyle(document.documentElement); setColors({ background: css.getPropertyValue('--color-bg-page').trim(), ink: css.getPropertyValue('--color-ink').trim(), primary: css.getPropertyValue('--color-primary').trim(), muted: css.getPropertyValue('--color-muted').trim(), border: css.getPropertyValue('--color-border-dark').trim() }); };
+    update(); const observer = new MutationObserver(update); observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] }); return () => observer.disconnect();
+  }, []);
   const forceConfigured = useRef(false);
 
   useEffect(() => {
@@ -66,45 +71,34 @@ export default function SkillEvolutionGraph({
 
   const paintNode = useCallback((node: object, ctx: CanvasRenderingContext2D, globalScale: number) => {
     const graphNode = node as SkillGraphNode;
-    const normalizedScore = Math.max(0, Math.min(1, graphNode.score / 100));
     const baseRadius = 7 + graphNode.usageRatio * 7;
     const fontSize = 12 / globalScale;
     const x = graphNode.x ?? 0;
     const y = graphNode.y ?? 0;
     const isSelected = graphNode.id === selectedNodeId;
 
-    const red = 184 + Math.round(71 * normalizedScore);
-    const green = 92 + Math.round(99 * normalizedScore);
-    const blue = 80 + Math.round(7 * normalizedScore);
-    const nodeColor = graphNode.isActive
-      ? `rgba(${red}, ${green}, ${blue}, 0.92)`
-      : `rgba(184, 180, 168, 0.82)`;
-    const glowColor = graphNode.isActive
-      ? `rgba(${red}, ${green}, ${blue}, 0.45)`
-      : 'rgba(184, 180, 168, 0.3)';
-
+    const nodeColor = graphNode.isActive ? colors.primary : colors.muted;
     ctx.beginPath();
     ctx.arc(x, y, baseRadius + 1.5, 0, 2 * Math.PI, false);
-    ctx.fillStyle = GRAPH_BG;
+    ctx.fillStyle = colors.background;
     ctx.fill();
 
     ctx.beginPath();
     ctx.arc(x, y, baseRadius, 0, 2 * Math.PI, false);
     ctx.fillStyle = nodeColor;
-    ctx.shadowColor = glowColor;
-    ctx.shadowBlur = isSelected ? 22 : 14;
+    ctx.shadowBlur = 0;
     ctx.fill();
     ctx.shadowBlur = 0;
 
     ctx.beginPath();
     ctx.arc(x, y, Math.max(2.6, baseRadius * 0.45), 0, 2 * Math.PI, false);
-    ctx.fillStyle = graphNode.isActive ? 'rgba(255, 255, 255, 0.96)' : 'rgba(255, 255, 255, 0.72)';
+    ctx.fillStyle = colors.background;
     ctx.fill();
 
     if (isSelected) {
       ctx.beginPath();
       ctx.arc(x, y, baseRadius + 4, 0, 2 * Math.PI, false);
-      ctx.strokeStyle = '#141413';
+      ctx.strokeStyle = colors.ink;
       ctx.lineWidth = 2 / globalScale;
       ctx.stroke();
     }
@@ -112,9 +106,9 @@ export default function SkillEvolutionGraph({
     ctx.font = `${fontSize}px ui-monospace`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'top';
-    ctx.fillStyle = '#4A3B2A';
+    ctx.fillStyle = colors.ink;
     ctx.fillText(graphNode.name, x, y + baseRadius + 5 / globalScale);
-  }, [selectedNodeId]);
+  }, [selectedNodeId, colors]);
 
   const paintLink = useCallback((link: object, ctx: CanvasRenderingContext2D) => {
     const source = (link as any).source as SkillGraphNode | undefined;
@@ -156,45 +150,29 @@ export default function SkillEvolutionGraph({
     ctx.beginPath();
     ctx.moveTo(sx, sy);
     ctx.bezierCurveTo(c1x, c1y, c2x, c2y, tx, ty);
-    ctx.strokeStyle = 'rgba(138, 90, 68, 0.07)';
-    ctx.lineWidth = 5;
-    ctx.shadowColor = 'rgba(202, 103, 2, 0.15)';
-    ctx.shadowBlur = 3;
-    ctx.shadowOffsetX = 1;
-    ctx.shadowOffsetY = 1;
+    ctx.strokeStyle = colors.border;
+    ctx.lineWidth = 1.5;
     ctx.stroke();
-
-    const gradient = ctx.createLinearGradient(sx, sy, tx, ty);
-    gradient.addColorStop(0, 'rgba(189, 140, 99, 0.55)');
-    gradient.addColorStop(1, 'rgba(148, 104, 70, 0.4)');
-
-    ctx.beginPath();
-    ctx.moveTo(sx, sy);
-    ctx.bezierCurveTo(c1x, c1y, c2x, c2y, tx, ty);
-    ctx.strokeStyle = gradient;
-    ctx.lineWidth = 2.4;
-    ctx.shadowBlur = 0;
-    ctx.shadowOffsetX = 0;
-    ctx.shadowOffsetY = 0;
-    ctx.stroke();
-
     ctx.restore();
-  }, []);
+  }, [colors]);
 
   if (graphData.nodes.length === 0) {
     return <div className="text-sm text-muted p-4">{t('graph.noGraphData')}</div>;
   }
 
   return (
-    <div className="h-[540px] bg-bg-page" ref={graphContainerRef}>
+    <div className="graph-canvas" ref={graphContainerRef}>
       {graphDim.width > 0 && graphDim.height > 0 ? (
         <ForceGraph2D
           ref={fgRef}
+          backgroundColor={colors.background}
+          onEngineStop={() => { if (graphData.nodes.length === 1) { fgRef.current?.centerAt(0, 0, 0); fgRef.current?.zoom(1.5, 0); } else { fgRef.current?.zoomToFit(300, 45); } }}
           width={graphDim.width}
           height={graphDim.height}
           graphData={graphData}
           cooldownTicks={120}
           nodeRelSize={6}
+          maxZoom={2.3}
           nodeLabel={(node) => {
             const graphNode = node as SkillGraphNode;
             return [

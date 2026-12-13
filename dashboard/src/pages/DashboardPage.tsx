@@ -9,134 +9,42 @@ import { formatDate, formatInstruction, formatPercent, truncate } from '../utils
 export default function DashboardPage() {
   const { t } = useTranslation();
   const [data, setData] = useState<OverviewResponse | null>(null);
-  const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-
   useEffect(() => {
     let cancelled = false;
-    const load = async () => {
-      setLoading(true);
-      setError(null);
-      try {
-        const overview = await overviewApi.getOverview();
-        if (!cancelled) {
-          setData(overview);
-        }
-      } catch (err) {
-        if (!cancelled) {
-          setError(err instanceof Error ? err.message : t('dashboard.failedToLoad'));
-        }
-      } finally {
-        if (!cancelled) {
-          setLoading(false);
-        }
-      }
-    };
-    void load();
-    return () => {
-      cancelled = true;
-    };
+    overviewApi.getOverview().then(value => { if (!cancelled) setData(value); }).catch(err => { if (!cancelled) setError(err instanceof Error ? err.message : t('dashboard.failedToLoad')); });
+    return () => { cancelled = true; };
   }, [t]);
-
-  if (loading) {
-    return <div className="p-6 text-sm text-muted">{t('dashboard.loadingDashboard')}</div>;
-  }
-
-  if (error || !data) {
-    return <div className="p-6 text-sm text-danger">{error ?? t('dashboard.dashboardUnavailable')}</div>;
-  }
-
+  if (error) return <div className="page text-danger" role="alert">{error}</div>;
+  if (!data) return <div className="page text-muted" role="status">{t('dashboard.loadingDashboard')}</div>;
   return (
-    <div className="p-6 space-y-6">
-      <h1 className="text-3xl font-bold font-serif">{t('dashboard.title')}</h1>
-      <section className="metrics-row">
+    <div className="page">
+      <div className="page-heading"><div><div className="eyebrow">RustSpace / {t('dashboard.workspace')}</div><h1>{t('dashboard.title')}</h1></div><span className="status text-primary">{t(`status.${data.health.status}`, { defaultValue: data.health.status })}</span></div>
+      <section className="pipeline" aria-label={t('dashboard.pipeline')}>
+        {data.pipeline.map((stage, index) => <div key={stage.id} className="pipeline-step" title={stage.description}><b>{String(index + 1).padStart(2, '0')}</b><span>{t(`pipeline.${stage.id}`, { defaultValue: stage.title })}</span></div>)}
+      </section>
+      <section className="metrics-row" aria-label={t('dashboard.metrics')}>
         <MetricCard label={t('dashboard.totalSkills')} value={data.skills.summary.total_skills_all} hint={t('dashboard.activeHint', { count: data.skills.summary.total_skills })} />
         <MetricCard label={t('dashboard.avgSkillScore')} value={data.skills.average_score.toFixed(1)} hint={t('dashboard.avgScoreHint')} />
-        <MetricCard label={t('dashboard.workflowSessions')} value={data.workflows.total} hint={t('dashboard.recordedUnder', { location: data.health.db_path.includes('.openspace') ? t('dashboard.localRepo') : t('dashboard.workspace') })} />
+        <MetricCard label={t('dashboard.workflowSessions')} value={data.workflows.total} hint={t('dashboard.recordedUnder', { location: t('dashboard.workspace') })} />
         <MetricCard label={t('dashboard.workflowSuccess')} value={`${data.workflows.average_success_rate.toFixed(1)}%`} hint={t('dashboard.avgSuccessHint')} />
       </section>
-
-      <section>
-        <div className="panel-surface p-5 space-y-4">
-          <div>
-            <div className="text-xs uppercase tracking-[0.16em] text-muted">{t('dashboard.health')}</div>
-            <h2 className="text-2xl font-bold font-serif mt-1">{t('dashboard.runtimeSnapshot')}</h2>
-          </div>
-          <div className="space-y-3 text-sm">
-            <div className="flex items-center justify-between"><span className="text-muted">{t('dashboard.status')}</span><span>{data.health.status}</span></div>
-            <div className="flex items-center justify-between"><span className="text-muted">{t('dashboard.dbPath')}</span><span className="text-right break-all">{data.health.db_path}</span></div>
-            <div className="flex items-center justify-between gap-4"><span className="text-muted">{t('dashboard.evidenceDbPath')}</span><span className="text-right break-all">{data.health.evidence_db_path}</span></div>
-            <div className="flex items-center justify-between"><span className="text-muted">{t('dashboard.workflowCount')}</span><span>{data.health.workflow_count}</span></div>
-            <div className="flex items-center justify-between"><span className="text-muted">{t('dashboard.builtFrontend')}</span><span>{data.health.frontend_dist_exists ? t('common.yes') : t('common.no')}</span></div>
-          </div>
-        </div>
+      <section className="panel-surface">
+        <div className="panel-heading"><div><div className="eyebrow">01 / {t('dashboard.skillsSection')}</div><h2>{t('dashboard.topScoredSkills')}</h2></div><Link to="/skills">{t('dashboard.viewSkills')} ↗</Link></div>
+        {!data.skills.top.length ? <EmptyState title={t('dashboard.noSkillsYet')} description={t('dashboard.noSkillsDesc')} /> : <div className="table-scroll"><table className="data-table"><thead><tr><th>{t('skills.skill')}</th><th className="secondary-column">{t('skills.selections')}</th><th className="secondary-column">{t('drawer.effectiveRate')}</th><th className="number">{t('common.score')}</th></tr></thead><tbody>
+          {data.skills.top.map(skill => <tr key={skill.skill_id}><td><Link className="skill-link" to={`/skills/${encodeURIComponent(skill.skill_id)}`}>{skill.name}</Link><div className="table-description">{truncate(skill.description || t('common.noDescription'), 110)}</div></td><td className="secondary-column font-mono">{skill.total_selections}</td><td className="secondary-column font-mono">{formatPercent(skill.effective_rate)}</td><td className="number text-primary">{skill.score.toFixed(1)}</td></tr>)}
+        </tbody></table></div>}
       </section>
-
-      <section className="grid grid-cols-2 gap-6">
-        <div className="panel-surface p-5 space-y-4">
-          <div>
-            <div className="text-xs uppercase tracking-[0.16em] text-muted">{t('dashboard.skillsSection')}</div>
-            <h2 className="text-2xl font-bold font-serif mt-1">{t('dashboard.topScoredSkills')}</h2>
-          </div>
-          {data.skills.top.length === 0 ? (
-            <EmptyState title={t('dashboard.noSkillsYet')} description={t('dashboard.noSkillsDesc')} />
-          ) : (
-            <div className="space-y-3">
-              {data.skills.top.map((skill) => (
-                <Link key={skill.skill_id} to={`/skills/${encodeURIComponent(skill.skill_id)}`} className="record-card block p-4">
-                  <div className="flex items-start justify-between gap-4">
-                    <div className="min-w-0 space-y-1">
-                      <div className="font-bold truncate">{skill.name}</div>
-                      <div className="text-sm text-muted">{truncate(skill.description || t('common.noDescription'), 110)}</div>
-                    </div>
-                    <div className="text-right shrink-0">
-                      <div className="text-2xl font-bold font-serif">{skill.score.toFixed(1)}</div>
-                      <div className="text-xs text-muted">{t('common.score')}</div>
-                    </div>
-                  </div>
-                  <div className="mt-3 flex gap-3 text-xs text-muted">
-                    <span>{t('dashboard.effective', { value: formatPercent(skill.effective_rate) })}</span>
-                    <span>{t('dashboard.applied', { value: formatPercent(skill.applied_rate) })}</span>
-                    <span>{t('dashboard.selections', { count: skill.total_selections })}</span>
-                  </div>
-                </Link>
-              ))}
-            </div>
-          )}
-        </div>
-
-        <div className="panel-surface p-5 space-y-4">
-          <div>
-            <div className="text-xs uppercase tracking-[0.16em] text-muted">{t('dashboard.workflowsSection')}</div>
-            <h2 className="text-2xl font-bold font-serif mt-1">{t('dashboard.recentSessions')}</h2>
-          </div>
-          {data.workflows.recent.length === 0 ? (
-            <EmptyState title={t('dashboard.noWorkflowSessions')} description={t('dashboard.noWorkflowDesc')} />
-          ) : (
-            <div className="space-y-3">
-              {data.workflows.recent.map((workflow) => (
-                <Link key={workflow.id} to={`/workflows/${encodeURIComponent(workflow.id)}`} className="record-card block p-4">
-                  <div className="flex items-start justify-between gap-4">
-                    <div className="min-w-0 space-y-1">
-                      <div className="font-bold truncate">{workflow.task_name}</div>
-                      <div className="text-sm text-muted line-clamp-2">{formatInstruction(workflow.instruction, 160, t('format.noInstruction'))}</div>
-                    </div>
-                    <div className="text-right shrink-0">
-                      <div className="text-lg font-bold font-serif">{(workflow.success_rate * 100).toFixed(1)}%</div>
-                      <div className="text-xs text-muted">{t('common.success')}</div>
-                    </div>
-                  </div>
-                  <div className="mt-3 flex gap-3 text-xs text-muted">
-                    <span>{t('common.steps', { count: workflow.total_steps })}</span>
-                    <span>{t('common.agentActions', { count: workflow.agent_action_count })}</span>
-                    <span>{formatDate(workflow.start_time)}</span>
-                  </div>
-                </Link>
-              ))}
-            </div>
-          )}
-        </div>
-      </section>
+      <div className="overview-secondary">
+        <section className="panel-surface"><div className="panel-heading"><div><div className="eyebrow">02 / {t('dashboard.workflowsSection')}</div><h2>{t('dashboard.recentSessions')}</h2></div><Link to="/workflows">{t('dashboard.viewRuns')} ↗</Link></div>
+          {!data.workflows.recent.length ? <EmptyState title={t('dashboard.noWorkflowSessions')} description={t('dashboard.noWorkflowDesc')} /> : <div className="table-scroll"><table className="data-table"><thead><tr><th>{t('dashboard.run')}</th><th className="number">{t('common.success')}</th></tr></thead><tbody>{data.workflows.recent.map(run => <tr key={run.id}><td><Link className="skill-link" to={`/workflows/${encodeURIComponent(run.id)}`}>{run.task_name}</Link><p className="table-description">{formatInstruction(run.instruction, 100, t('format.noInstruction'))}</p><p className="table-description">{formatDate(run.start_time)} · {t('common.steps', { count: run.total_steps })} · {t('common.agentActions', { count: run.agent_action_count })}</p></td><td className="number">{(run.success_rate * 100).toFixed(1)}%</td></tr>)}</tbody></table></div>}
+        </section>
+        <section className="panel-surface"><div className="panel-heading"><div><div className="eyebrow">03 / {t('dashboard.health')}</div><h2>{t('dashboard.runtimeSnapshot')}</h2></div></div><dl className="health-grid">
+          <div><dt>{t('dashboard.status')}</dt><dd className="status">{t(`status.${data.health.status}`, { defaultValue: data.health.status })}</dd></div>
+          <div><dt>{t('dashboard.dbPath')}</dt><dd>{data.health.db_path}</dd></div><div><dt>{t('dashboard.evidenceDbPath')}</dt><dd>{data.health.evidence_db_path}</dd></div><div><dt>{t('dashboard.workflowCount')}</dt><dd>{data.health.workflow_count}</dd></div><div><dt>{t('dashboard.builtFrontend')}</dt><dd>{t(data.health.frontend_dist_exists ? 'common.yes' : 'common.no')}</dd></div>
+        </dl></section>
+      </div>
+      <section className="panel-surface"><div className="panel-heading"><h2>{t('dashboard.recentSkills')}</h2><Link to="/skills">{t('dashboard.viewSkills')} ↗</Link></div>{data.skills.recent.length ? <div className="table-scroll"><table className="data-table"><thead><tr><th>{t('skills.skill')}</th><th>{t('drawer.lastUpdated')}</th></tr></thead><tbody>{data.skills.recent.map(skill => <tr key={skill.skill_id}><td><Link className="skill-link" to={`/skills/${encodeURIComponent(skill.skill_id)}`}>{skill.name}</Link></td><td className="font-mono text-muted">{formatDate(skill.last_updated)}</td></tr>)}</tbody></table></div> : <EmptyState title={t('dashboard.noSkillsYet')} description={t('dashboard.noSkillsDesc')} />}</section>
     </div>
   );
 }

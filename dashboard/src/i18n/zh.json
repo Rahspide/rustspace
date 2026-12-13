@@ -1,9 +1,9 @@
 {
   "nav": {
-    "dashboard": "仪表盘",
+    "dashboard": "概览",
     "evolution": "演化审计",
     "skills": "Skills",
-    "workflows": "工作流"
+    "workflows": "运行"
   },
   "common": {
     "loading": "加载中…",
@@ -34,19 +34,19 @@
     "details": "错误详情"
   },
   "dashboard": {
-    "title": "仪表盘",
+    "title": "工作区概览",
     "loadingDashboard": "正在加载仪表盘…",
     "failedToLoad": "加载概览失败",
     "dashboardUnavailable": "仪表盘不可用",
-    "totalSkills": "Skills 总数",
+    "totalSkills": "技能版本",
     "activeHint": "活跃：{{count}}",
     "avgSkillScore": "Skill 平均评分",
-    "avgScoreHint": "主要指标 = 有效率 × 100",
-    "workflowSessions": "工作流会话",
+    "avgScoreHint": "有效率 × 100",
+    "workflowSessions": "运行次数",
     "localRepo": "本地仓库",
     "workspace": "工作区",
     "recordedUnder": "记录于{{location}}",
-    "workflowSuccess": "工作流成功率",
+    "workflowSuccess": "运行成功率",
     "avgSuccessHint": "平均会话成功率",
     "health": "健康状态",
     "runtimeSnapshot": "运行时快照",
@@ -58,18 +58,24 @@
     "skillsSection": "Skills",
     "topScoredSkills": "评分最高的 Skills",
     "noSkillsYet": "暂无 Skills",
-    "noSkillsDesc": "先运行 OpenSpace 任务或将 Skills 同步到本地注册表中。",
+    "noSkillsDesc": "请先为 RustSpace 本地技能库建立索引。",
     "effective": "有效率 {{value}}",
     "applied": "应用率 {{value}}",
     "selections": "选择次数 {{count}}",
     "workflowsSection": "工作流",
     "recentSessions": "近期会话",
     "noWorkflowSessions": "暂无工作流会话",
-    "noWorkflowDesc": "启用录制后执行任务，录制数据将在此显示。"
+    "noWorkflowDesc": "启用录制后执行任务，录制数据将在此显示。",
+    "pipeline": "流水线阶段",
+    "metrics": "关键指标",
+    "viewSkills": "查看技能",
+    "viewRuns": "查看运行",
+    "run": "任务",
+    "recentSkills": "最近索引的技能"
   },
   "skills": {
     "title": "Skill 类别",
-    "searchPlaceholder": "按名称、ID、描述、标签或来源搜索",
+    "searchPlaceholder": "技能名称、ID 或描述",
     "sortByScore": "按最佳评分排序",
     "sortByUpdated": "按更新时间排序",
     "sortByName": "按名称排序",
@@ -78,7 +84,7 @@
     "activeVersions": "活跃版本",
     "withActivity": "有活动记录：{{count}}",
     "avgBestScore": "平均最佳评分",
-    "bestNodeScoreHint": "每个类别的最佳节点评分",
+    "bestNodeScoreHint": "每个已加载技能类的最高评分",
     "selections": "选择次数",
     "completionsHint": "完成次数：{{count}}",
     "loadingSkills": "正在加载 Skills…",
@@ -89,7 +95,14 @@
     "noClassDescription": "暂无类别描述",
     "versions": "{{count}} 个版本",
     "active": "{{count}} 个活跃",
-    "selectionsCount": "{{count}} 次选择"
+    "selectionsCount": "{{count}} 次选择",
+    "skill": "技能",
+    "searchLabel": "搜索技能",
+    "sortLabel": "排序",
+    "loadedScope": "已加载的版本按技能类分组。搜索仅覆盖技能；每次响应最多包含 200 个版本。",
+    "catalog": "技能目录",
+    "loadedClasses": "已加载技能类：{{count}}",
+    "loadedClassesLabel": "已加载的技能类"
   },
   "skillDetail": {
     "loadingDetail": "正在加载 Skill 详情…",
@@ -98,7 +111,7 @@
     "backToSkills": "← 返回 Skills",
     "anchoredOn": "Skill 类别锚定于 {{id}}",
     "skillClass": "Skill 类别",
-    "evolutionOverview": "演化概览",
+    "evolutionOverview": "来源与版本",
     "activeTip": "活跃端点",
     "inactiveAnchor": "未激活锚点",
     "bestVersionScore": "最佳版本评分",
@@ -130,7 +143,7 @@
     "loadingWorkflows": "正在加载工作流…",
     "failedToLoad": "加载工作流失败",
     "noSessions": "暂无工作流会话",
-    "noSessionsDesc": "启用录制运行 `openspace` 后刷新此页面。",
+    "noSessionsDesc": "启用录制运行 `rustspace` 后刷新此页面。",
     "more": "+{{count}} 更多"
   },
   "workflowDetail": {
@@ -283,7 +296,8 @@
     "noExecutionNote": "无执行备注",
     "analysisCompleted": "已完成：{{value}} · 工具问题：{{toolIssues}} · 建议：{{suggestions}}",
     "noAnalysesYet": "暂无分析",
-    "noAnalysesDesc": "执行分析将在已记录的任务运行持久化到 SQLite 后显示。"
+    "noAnalysesDesc": "执行分析将在已记录的任务运行持久化到 SQLite 后显示。",
+    "openVersion": "查看版本"
   },
   "evolution": {
     "title": "演化审计",
@@ -397,5 +411,32 @@
   },
   "format": {
     "noInstruction": "未捕获到指令"
+  },
+  "shell": {
+    "navigation": "主导航",
+    "switchTheme": "切换主题",
+    "dark": "深色",
+    "light": "浅色",
+    "about": "关于项目",
+    "aboutText": "RustSpace 是 OpenSpace 的 Rust 版本。它为本地 SKILL.md 技能建立索引，并通过 MCP 提供给智能体。",
+    "credit": "原作者：Data Intelligence Lab@HKU。MIT 许可证。作者信息保留在 NOTICE 中。"
+  },
+  "status": {
+    "ok": "服务正常",
+    "healthy": "服务正常",
+    "error": "错误",
+    "failed": "失败",
+    "running": "运行中",
+    "completed": "已完成",
+    "pending": "等待中",
+    "blocked": "已阻止"
+  },
+  "pipeline": {
+    "initialize": "初始化",
+    "select-skills": "选择技能",
+    "phase-1-skill": "技能执行",
+    "phase-2-fallback": "工具回退",
+    "analysis": "结果分析",
+    "evolution": "技能演化"
   }
 }

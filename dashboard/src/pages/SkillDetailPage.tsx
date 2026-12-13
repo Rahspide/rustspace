@@ -8,6 +8,8 @@ import SkillEvolutionGraph from '../components/skill-detail/SkillEvolutionGraph'
 import SkillVersionDrawer from '../components/skill-detail/SkillVersionDrawer';
 import SkillVersionFilterBar from '../components/skill-detail/SkillVersionFilterBar';
 import { useSkillEvolutionGraphData } from '../hooks/useSkillEvolutionGraphData';
+import DiffViewer from '../components/skill-detail/DiffViewer';
+import { parseDiff } from '../utils/diffParser';
 import { formatDate } from '../utils/format';
 
 const DRAWER_ANIMATION_DURATION_MS = 300;
@@ -216,16 +218,16 @@ export default function SkillDetailPage() {
   }
 
   return (
-    <div className="p-6 space-y-6 relative">
-      <div className="flex items-center gap-4">
+    <div className="page relative">
+      <div className="flex items-start gap-4 flex-wrap">
         <Link to="/skills" className="chip text-sm transition-colors hover:border-[color:var(--color-border-dark)] hover:text-ink">{t('skillDetail.backToSkills')}</Link>
         <div className="min-w-0">
-          <h1 className="text-3xl font-bold font-serif truncate">{skillClass.name}</h1>
+          <h1 className="text-3xl font-bold font-mono break-all">{skillClass.name}</h1>
           <div className="text-sm text-muted mt-1">{t('skillDetail.anchoredOn', { id: skillClass.skill_id })}</div>
         </div>
       </div>
 
-      <section className="panel-surface p-5 space-y-4">
+      <section className="panel-surface detail-summary p-5 space-y-4">
         <div className="flex items-start justify-between gap-6">
           <div className="space-y-3 min-w-0 flex-1">
             <div>
@@ -248,7 +250,7 @@ export default function SkillDetailPage() {
             </div>
           </div>
           <div className="shrink-0 text-right">
-            <div className="text-5xl font-bold font-serif leading-none">{classSummary.bestScore.toFixed(1)}</div>
+            <div className="text-5xl font-semibold font-mono leading-none">{classSummary.bestScore.toFixed(1)}</div>
             <div className="text-xs uppercase tracking-[0.16em] text-muted mt-2">{t('skillDetail.bestVersionScore')}</div>
           </div>
         </div>
@@ -280,7 +282,7 @@ export default function SkillDetailPage() {
         <MetricCard label={t('skillDetail.selections')} value={classSummary.totalSelections} hint={t('skillDetail.representativeScore', { score: skillClass.score.toFixed(1) })} />
       </section>
 
-      <section className="panel-surface overflow-hidden relative min-h-[620px]">
+      <section className="panel-surface overflow-hidden relative">
         <div className="px-5 py-4 border-b border-[color:var(--color-border)] bg-surface flex items-center justify-between gap-4 flex-wrap">
           <div>
             <div className="text-xs uppercase tracking-[0.16em] text-muted">{t('skillDetail.evolutionGraph')}</div>
@@ -313,6 +315,12 @@ export default function SkillDetailPage() {
         <EmptyState title={t('skillDetail.noLineageGraph')} description={t('skillDetail.noLineageGraphDesc')} />
       ) : null}
 
+      <div className="version-workspace">
+        <section className="panel-surface min-w-0"><div className="panel-heading"><div><div className="eyebrow">02 / {t('drawer.diff')}</div><h2>{t('drawer.contentDiff')}</h2></div><button type="button" className="btn-outline" onClick={() => openVersion(skillClass.skill_id)}>{t('drawer.openVersion')}</button></div><div className="p-4">
+          {(selectedVersion ?? skillClass).lineage.content_diff ? ((selectedVersion ?? skillClass).lineage.content_diff!.length > 250000 ? <EmptyState title={t('drawer.diffTooLarge')} description={t('drawer.diffTooLargeDesc')} /> : <DiffViewer files={parseDiff((selectedVersion ?? skillClass).lineage.content_diff!)} />) : <EmptyState title={t('drawer.noContentDiff')} description={t('drawer.noContentDiffDesc')} />}
+        </div></section>
+        <aside className="panel-surface version-sidebar"><div className="panel-heading"><h2>{t('skillDetail.versions')}</h2></div><div className="version-list">{(lineageGraph?.nodes ?? []).map(node => <button key={node.skill_id} type="button" aria-pressed={selectedVersionId === node.skill_id} onClick={() => openVersion(node.skill_id)}><span className="font-mono break-all block">{node.name}</span><span className="block text-muted mt-1">{t('drawer.gen', { generation: node.generation })} · {node.score.toFixed(1)} · {t(node.is_active ? 'common.active' : 'common.inactive')}</span></button>)}</div></aside>
+      </div>
       <SkillVersionDrawer skill={drawerVersion} isOpen={Boolean(selectedVersion)} onClose={closeDrawer} />
     </div>
   );

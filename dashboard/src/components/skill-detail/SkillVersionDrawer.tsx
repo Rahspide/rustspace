@@ -1,5 +1,4 @@
-import { useLayoutEffect, useMemo, useRef } from 'react';
-import { createPortal } from 'react-dom';
+import { useMemo } from 'react';
 import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import type { SkillDetail } from '../../api';
@@ -15,16 +14,14 @@ interface SkillVersionDrawerProps {
   onClose: () => void;
 }
 
-const DRAWER_ANIMATION_DURATION_MS = 300;
 const MAX_RENDERABLE_DIFF_LENGTH = 250_000;
-const APP_ROOT_SELECTOR = '#root';
 const SKILL_MD_FILENAME = 'SKILL.md';
 
 function resolveSourcePreview(skill: SkillDetail) {
   const snapshot = skill.lineage.content_snapshot;
   if (snapshot && Object.prototype.hasOwnProperty.call(snapshot, SKILL_MD_FILENAME)) {
     return {
-      path: `Version snapshot - ${SKILL_MD_FILENAME}`,
+      path: SKILL_MD_FILENAME,
       content: snapshot[SKILL_MD_FILENAME] ?? '',
     };
   }
@@ -39,119 +36,38 @@ function resolveSourcePreview(skill: SkillDetail) {
   return null;
 }
 
-function lockScroll() {
-  const html = document.documentElement;
-  const body = document.body;
-  const appRoot = document.querySelector<HTMLElement>(APP_ROOT_SELECTOR);
-  const previouslyFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-  const supportsStableScrollbarGutter = typeof CSS !== 'undefined' && CSS.supports?.('scrollbar-gutter: stable');
-
-  const bodyScrollbarWidth = supportsStableScrollbarGutter ? 0 : Math.max(0, window.innerWidth - html.clientWidth);
-
-  html.classList.add('drawer-open');
-  body.classList.add('drawer-open');
-  if (appRoot) {
-    appRoot.inert = true;
-    appRoot.setAttribute('aria-hidden', 'true');
-  }
-  if (bodyScrollbarWidth > 0) {
-    body.style.paddingRight = `${bodyScrollbarWidth}px`;
-  }
-
-  return () => {
-    html.classList.remove('drawer-open');
-    body.classList.remove('drawer-open');
-    body.style.removeProperty('padding-right');
-    if (appRoot) {
-      appRoot.inert = false;
-      appRoot.removeAttribute('aria-hidden');
-    }
-    if (previouslyFocused && previouslyFocused !== body && previouslyFocused.isConnected) {
-      previouslyFocused.focus({ preventScroll: true });
-    }
-  };
-}
-
 export default function SkillVersionDrawer({ skill, isOpen, onClose }: SkillVersionDrawerProps) {
   const { t } = useTranslation();
-  const closeButtonRef = useRef<HTMLButtonElement>(null);
 
   const rawDiff = skill?.lineage.content_diff ?? '';
   const isOversizedDiff = rawDiff.length > MAX_RENDERABLE_DIFF_LENGTH;
   const diffFiles = useMemo(() => (isOversizedDiff ? [] : parseDiff(rawDiff)), [isOversizedDiff, rawDiff]);
   const canShowDiff = rawDiff.trim().length > 0;
 
-  useLayoutEffect(() => {
-    if (!skill) {
-      return;
-    }
-    return lockScroll();
-  }, [skill]);
-
-  useLayoutEffect(() => {
-    if (!isOpen) {
-      return;
-    }
-    closeButtonRef.current?.focus();
-  }, [isOpen]);
-
-  useLayoutEffect(() => {
-    if (!skill) {
-      return;
-    }
-
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        onClose();
-      }
-    };
-
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [onClose, skill]);
-
-  if (!skill) {
-    return null;
-  }
+  if (!skill || !isOpen) return null;
 
   const sourcePreview = resolveSourcePreview(skill);
 
-  const drawerContent = (
-    <>
-      <button
-        type="button"
-        aria-label="Close version detail"
-        className={`fixed inset-0 z-30 bg-[rgba(20,20,19,0.22)] transition-opacity duration-300 ${isOpen ? 'pointer-events-auto opacity-100' : 'pointer-events-none opacity-0'}`}
-        onClick={onClose}
-      />
-      <aside
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="skill-version-drawer-title"
-        className={`fixed top-0 right-0 z-40 flex h-full min-w-[28rem] max-w-[65vw] border-l-2 border-[color:var(--color-ink)] bg-[color:var(--color-surface)] shadow-lg will-change-transform ${isOpen ? 'pointer-events-auto' : 'pointer-events-none'}`}
-        style={{
-          width: '65vw',
-          animation: `${isOpen ? 'drawer-slide-in' : 'drawer-slide-out'} ${DRAWER_ANIMATION_DURATION_MS}ms ease-in-out forwards`,
-        }}
-      >
+  return (
+      <section role="region" aria-labelledby="skill-version-drawer-title" className="version-inspector panel-surface">
         <div className="drawer-scroll flex h-full w-full flex-col overflow-hidden overscroll-contain">
           <header className="p-4 border-b-2 border-[color:var(--color-border)] flex items-start justify-between gap-3 shrink-0">
             <div className="min-w-0">
               <p className="text-xs uppercase tracking-wide text-muted">{t('drawer.skillVersion')}</p>
-              <h2 id="skill-version-drawer-title" className="font-bold text-lg truncate">{skill.name}</h2>
+              <h2 id="skill-version-drawer-title" className="font-semibold text-lg break-all">{skill.name}</h2>
               <p className="text-xs text-muted font-mono break-all">{skill.skill_id}</p>
             </div>
             <div className="flex items-center gap-2">
               <Link to={`/skills/${encodeURIComponent(skill.skill_id)}`} className="btn-outline-ink text-sm">
                 {t('drawer.openAsMain')}
               </Link>
-              <button type="button" onClick={onClose} ref={closeButtonRef} className="btn-outline-ink text-sm">
+              <button type="button" onClick={onClose} className="btn-outline-ink text-sm">
                 {t('common.close')}
               </button>
             </div>
           </header>
 
-          <main className="drawer-scroll drawer-scroll-region flex-1 overflow-y-auto overscroll-contain space-y-4 bg-bg-page p-4">
+          <div className="drawer-scroll drawer-scroll-region flex-1 overflow-y-auto overscroll-contain space-y-4 bg-bg-page p-4">
             <section className="rounded-[var(--radius)] border-2 border-[color:var(--color-border-dark)] bg-surface p-4 space-y-3">
               <div className="flex items-start justify-between gap-4">
                 <div className="space-y-2 min-w-0">
@@ -168,7 +84,7 @@ export default function SkillVersionDrawer({ skill, isOpen, onClose }: SkillVers
                   </div>
                 </div>
                 <div className="text-right shrink-0">
-                  <div className="text-4xl font-bold font-serif leading-none">{skill.score.toFixed(1)}</div>
+                  <div className="text-4xl font-semibold font-mono leading-none">{skill.score.toFixed(1)}</div>
                   <div className="text-xs uppercase tracking-[0.16em] text-muted mt-2">{t('drawer.versionScore')}</div>
                 </div>
               </div>
@@ -271,15 +187,8 @@ export default function SkillVersionDrawer({ skill, isOpen, onClose }: SkillVers
                 <EmptyState title={t('drawer.noAnalysesYet')} description={t('drawer.noAnalysesDesc')} />
               )}
             </section>
-          </main>
+          </div>
         </div>
-      </aside>
-    </>
+      </section>
   );
-
-  if (typeof document === 'undefined') {
-    return drawerContent;
-  }
-
-  return createPortal(drawerContent, document.body);
 }

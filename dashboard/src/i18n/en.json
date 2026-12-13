@@ -1,9 +1,9 @@
 {
   "nav": {
-    "dashboard": "Dashboard",
+    "dashboard": "Overview",
     "evolution": "Evolution",
     "skills": "Skills",
-    "workflows": "Workflows"
+    "workflows": "Runs"
   },
   "common": {
     "loading": "Loading…",
@@ -34,20 +34,20 @@
     "details": "Error details"
   },
   "dashboard": {
-    "title": "Dashboard",
+    "title": "Workspace overview",
     "loadingDashboard": "Loading dashboard…",
     "failedToLoad": "Failed to load overview",
     "dashboardUnavailable": "Dashboard unavailable",
-    "totalSkills": "Total Skills",
+    "totalSkills": "Skill versions",
     "activeHint": "Active: {{count}}",
     "avgSkillScore": "Average Skill Score",
-    "avgScoreHint": "Primary metric = effective rate × 100",
-    "workflowSessions": "Workflow Sessions",
+    "avgScoreHint": "Effective rate × 100",
+    "workflowSessions": "Runs",
     "localRepo": "local repo",
     "workspace": "workspace",
     "recordedUnder": "Recorded under {{location}}",
-    "workflowSuccess": "Workflow Success",
-    "avgSuccessHint": "Average session success rate",
+    "workflowSuccess": "Run success",
+    "avgSuccessHint": "Average recorded session success rate",
     "health": "Health",
     "runtimeSnapshot": "Runtime snapshot",
     "status": "Status",
@@ -58,18 +58,24 @@
     "skillsSection": "Skills",
     "topScoredSkills": "Top scored skills",
     "noSkillsYet": "No skills yet",
-    "noSkillsDesc": "Run OpenSpace tasks or sync skills into the local registry first.",
+    "noSkillsDesc": "Index skills into the local RustSpace library.",
     "effective": "effective {{value}}",
     "applied": "applied {{value}}",
     "selections": "selections {{count}}",
-    "workflowsSection": "Workflows",
+    "workflowsSection": "Runs",
     "recentSessions": "Recent sessions",
     "noWorkflowSessions": "No workflow sessions",
-    "noWorkflowDesc": "Recordings will appear after a task is executed with recording enabled."
+    "noWorkflowDesc": "Recordings will appear after a task is executed with recording enabled.",
+    "pipeline": "Pipeline stages",
+    "metrics": "Key metrics",
+    "viewSkills": "View skills",
+    "viewRuns": "View runs",
+    "run": "Task",
+    "recentSkills": "Recently indexed skills"
   },
   "skills": {
     "title": "Skill classes",
-    "searchPlaceholder": "Search by name, id, description, tag, or origin",
+    "searchPlaceholder": "Skill name, ID, or description",
     "sortByScore": "Sort by best score",
     "sortByUpdated": "Sort by updated time",
     "sortByName": "Sort by name",
@@ -78,7 +84,7 @@
     "activeVersions": "Active Versions",
     "withActivity": "With activity: {{count}}",
     "avgBestScore": "Average Best Score",
-    "bestNodeScoreHint": "Best node score per class",
+    "bestNodeScoreHint": "Best score per loaded class",
     "selections": "Selections",
     "completionsHint": "Completions: {{count}}",
     "loadingSkills": "Loading skills…",
@@ -89,7 +95,14 @@
     "noClassDescription": "No class description",
     "versions": "{{count}} versions",
     "active": "{{count}} active",
-    "selectionsCount": "{{count}} selections"
+    "selectionsCount": "{{count}} selections",
+    "skill": "Skill",
+    "searchLabel": "Search skills",
+    "sortLabel": "Sort",
+    "loadedScope": "Loaded versions are grouped into classes. Search covers skills only; each response is limited to 200 versions.",
+    "catalog": "Skill catalog",
+    "loadedClasses": "Loaded classes: {{count}}",
+    "loadedClassesLabel": "Loaded classes"
   },
   "skillDetail": {
     "loadingDetail": "Loading skill detail…",
@@ -98,7 +111,7 @@
     "backToSkills": "← Back to Skills",
     "anchoredOn": "Skill class anchored on {{id}}",
     "skillClass": "Skill Class",
-    "evolutionOverview": "Evolution overview",
+    "evolutionOverview": "Provenance and versions",
     "activeTip": "active tip",
     "inactiveAnchor": "inactive anchor",
     "bestVersionScore": "best version score",
@@ -130,7 +143,7 @@
     "loadingWorkflows": "Loading workflows…",
     "failedToLoad": "Failed to load workflows",
     "noSessions": "No workflow sessions",
-    "noSessionsDesc": "Run `openspace` with recording enabled, then refresh this page.",
+    "noSessionsDesc": "Run `rustspace` with recording enabled, then refresh this page.",
     "more": "+{{count}} more"
   },
   "workflowDetail": {
@@ -283,7 +296,8 @@
     "noExecutionNote": "No execution note",
     "analysisCompleted": "completed: {{value}} · tool issues: {{toolIssues}} · suggestions: {{suggestions}}",
     "noAnalysesYet": "No analyses yet",
-    "noAnalysesDesc": "Execution analyses will appear after recorded task runs are persisted into SQLite."
+    "noAnalysesDesc": "Execution analyses will appear after recorded task runs are persisted into SQLite.",
+    "openVersion": "Inspect version"
   },
   "evolution": {
     "title": "Evolution audit",
@@ -397,5 +411,32 @@
   },
   "format": {
     "noInstruction": "No instruction captured"
+  },
+  "shell": {
+    "navigation": "Main navigation",
+    "switchTheme": "Switch theme",
+    "dark": "Dark",
+    "light": "Light",
+    "about": "About",
+    "aboutText": "RustSpace is a Rust version of OpenSpace. It indexes local SKILL.md skills and serves them to agents through MCP.",
+    "credit": "Original: Data Intelligence Lab@HKU. MIT license. Attribution is preserved in NOTICE."
+  },
+  "status": {
+    "ok": "Service healthy",
+    "healthy": "Service healthy",
+    "error": "Error",
+    "failed": "Failed",
+    "running": "Running",
+    "completed": "Completed",
+    "pending": "Pending",
+    "blocked": "Blocked"
+  },
+  "pipeline": {
+    "initialize": "Initialize",
+    "select-skills": "Select skills",
+    "phase-1-skill": "Skill execution",
+    "phase-2-fallback": "Tool fallback",
+    "analysis": "Analyze results",
+    "evolution": "Evolve skills"
   }
 }
