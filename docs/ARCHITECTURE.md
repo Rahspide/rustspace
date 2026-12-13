@@ -1,40 +1,46 @@
+English | [简体中文](../zh/ARCHITECTURE.md) | [Русский](../ru/ARCHITECTURE.md)
+
 # Architecture
 
-## Modules
+RustSpace is a Rust service with three independent SQLite stores, an indexer, MCP and dashboard HTTP surfaces, and an optional model endpoint.
+
+## Module map
 
 | Module | Responsibility |
 |---|---|
-| `index` | Scan skills, maintain FTS5 and embeddings, HTTP transport. |
-| `search` | Combine lexical and vector search, filter and rank. |
-| `store` | SQLite connections, IDs, timestamps and hashes. |
-| `trajectory` | Task and skill lifecycle events. |
-| `llm` | Chat completions and retry. |
-| `analysis` | Analyze task outcomes and persist suggestions. |
-| `evolution` | Intake, evidence packets and trigger checkpoints. |
-| `evolution_triage` | Evidence policy, candidates and admission. |
-| `evolution_authoring` | Model authoring, validation, staging and explicit apply. |
+| `main` | CLI modes, store initialization, listener startup. |
+| `config` | Environment configuration and legacy-name fallback. |
+| `index` | Scan skill roots; maintain FTS5 rows, vectors, and seed missing legacy records. |
+| `search` | Hybrid lexical, vector, and name-precision ranking. |
+| `store`, `schema` | SQLite access and registry/evidence schema provisioning. |
+| `model` | Shared response models. |
+| `skills` | Task execution, skill lookup, and validated fix operations. |
+| `trajectory`, `recording` | Task lifecycle and workflow recording. |
+| `llm`, `analysis` | Model requests and task-outcome analysis. |
+| `evolution`, `evolution_triage`, `evolution_authoring` | Intake, evidence policy, candidate authoring, validation, staging, and explicit apply. |
 | `mcp` | Streamable HTTP MCP endpoints and tool dispatch. |
-| `dashboard` | Dashboard routes, search UI, static frontend and evidence previews. |
-| `metrics` | Prometheus text output and optional StatsD. |
-| `schema` | Idempotent provisioning of store and evidence schemas. |
-| `skills` | Skill execution guidance, direct validated `fix_skill` writes and filesystem operations. |
+| `dashboard` | Dashboard API, static files, search page, workflow/evidence views. |
+| `metrics` | Prometheus text and optional StatsD output. |
+| `dashboard_search.html` | Lightweight dashboard search page source. |
 
-## Storage
+## Storage and indexing
 
-Three SQLite files are independent: `index.db` is owned by the indexer and read by search; `skillrouter.db` is the skill registry, trajectories and analysis store; `evidence.db` holds evolution jobs, packets, candidates, decisions, validation and actions. `schema/*.sql` provisions the latter two; `index` owns its own DDL. `init` is idempotent provisioning, not a schema migration.
+`index.db` contains `docs`, `docs_fts`, `docs_body_fts`, `embeddings`, and index metadata. Indexing reads real skill files, updates these tables, then seeds missing `skill_records` in the legacy store so a new dashboard can display indexed skills. It does not replace existing registry rows.
 
-## Indexing
-
-`index` walks the configured skill roots to a fixed depth and records only files literally named `SKILL.md`. Symlinks are never followed: the tree contains self-referential directory links (`super-code/c/c/c/...`) and following them would multiply one skill into thousands of paths. Every skipped link is logged at `warn` and counted in `skipped_symlinks` in the `index` output, so a skill that exists only behind a link is visible as a count, not silently missing. To index such a skill, point `SKILLROUTER_SKILL_DIRS` at the link's target or replace the link with a real directory.
-
-`search_skills` caps the caller's `limit` at `search::MAX_LIMIT` (100, the same bound the dashboard search applies) before sizing any buffer, and runs the index read and the search on a blocking worker. `execute_task` and `report_task_result` do their SQLite, search and model work there too.
+The legacy `skillrouter.db` contains the OpenSpace-compatible registry and related task/analysis data. `evidence.db` stores evolution jobs, evidence packets, candidates, decisions, validation, and actions. `schema/store.sql` and `schema/evidence.sql` define these stores; `index` provisions its own tables. `init` is idempotent provisioning, not a migration framework. Back up all three stores consistently with skill roots and evolution staging.
 
 ## Data flow
 
-`execute_task` selects skills and records trajectory/task context, returning a task ID. A client calls `report_task_result` with that ID and success or failure. The raw report is recorded before model analysis; a failed or timed-out analysis leaves it intact. Intake converts analyzed suggestions to idempotent jobs and frozen evidence packets; triage may reject, park or admit a candidate. Authoring produces validated staging artifacts; only an explicit apply command can alter active skills. See [evolution](EVOLUTION.md).
+A search request enters through the dashboard search route or MCP tool. Both call the shared search implementation against `index.db`; that implementation reads active/enabled docs and optional vectors. Search returns name, description, ID, and score without mutating skill files. `execute_task` selects an eligible result, records context in the legacy store, and returns it to the caller. A later `report_task_result` persists the outcome before analysis runs.
 
-MCP serves `/mcp` and `/healthz`. Dashboard serves `/search`, `/api/v1/search`, and `/api/v1` health, skills, evolution, evidence, quality and workflow routes; it may serve a configured static distribution. Its only mutation route is candidate rejection. Dashboard authentication is optional and unset by default; do not expose an unauthenticated listener to untrusted networks.
+Analysis suggestions enter evolution intake and produce evidence-linked jobs/candidates in `evidence.db`. Triage and authoring act on that evidence; validated output stays staged until explicit apply. Applying changes files under configured roots and records the action. It does not update the search index; run indexing afterward.
 
-## Failure and concurrency
+## Failures and concurrency
 
-SQLite uses a 5-second busy timeout and short-lived store connections. Embedding/chat HTTP uses 120-second socket read/write timeouts. Chat retries once after 2 seconds on 429 or 5xx. The analyzer waits at most 60 seconds for its model call. Server startup provisions store and evidence best-effort, warning and continuing if provisioning fails; `init` and evolution commands fail instead. Search falls back to lexical-only if embeddings are unavailable. Behavior evaluation is disabled by default; the built-in worker cannot approve. Cloud compatibility tools do not connect to a cloud service; an external implementation is needed for cloud functionality.
+Synchronous SQLite and model work from MCP request handlers uses blocking workers where needed, leaving async request workers available. SQLite connections use a bounded busy timeout; index uses WAL. HTTP model calls have bounded timeouts. Query embedding failure falls back to lexical ranking. A missing vector still permits a lexical candidate, while nonmatching vectorless documents are excluded.
+
+Task reports persist before analysis so failed analysis can be retried. Stale analysis retry is explicit or part of the evolve drain. Index store provisioning at startup is best-effort; initialization and evolution commands report operation failures. Index writes, legacy seeding, and evidence writes target separate databases; they are not one cross-database atomic transaction. Inspect each store if a partial failure occurs.
+
+## HTTP surfaces
+
+The MCP listener serves `/mcp` and `/healthz`. The dashboard serves `/search`, `/api/v1/*`, and an optional frontend distribution configured by `RUSTSPACE_DASHBOARD_DIST`. Dashboard and MCP listeners have separate addresses and authentication settings. Dashboard health and MCP health are open; protect other exposed routes according to configuration. Cloud compatibility tools do not connect to a cloud backend. Evolution authoring never applies automatically; explicit apply checks staged content and base hashes. See [Troubleshooting](TROUBLESHOOTING.md).

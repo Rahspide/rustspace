@@ -1,88 +1,74 @@
+English | [简体中文](../zh/OPERATIONS.md) | [Русский](../ru/OPERATIONS.md)
+
 # Operations
 
-## Installation and units
+## Build and deployment
 
-`deploy/cutover.sh` only prints a reminder; it does not install or enable anything. Build with `cargo build --release`, place the binary at `~/.local/bin/skillrouter`, review the unit files and their paths, copy chosen units to `~/.config/systemd/user/`, run `systemctl --user daemon-reload`, then explicitly enable the intended services and timers. Set environment in user unit overrides. Do not enable both dashboard listeners on the same address.
+Build the binary with `cargo build --release`; Compose builds the container from the source checkout (`docker compose build`). Compose uses a named data volume and mounts skill roots read-only. Verify ownership and read access for the container user before importing databases or skills. Use the checked-in unit files as templates; `deploy/cutover.sh` prints a reminder and does not install or enable units.
 
-- `skillrouter.service`: `serve` (MCP and dashboard).
-- `skillrouter-dashboard-local.service`: dashboard only at `127.0.0.1:7789`.
-- `skillrouter-index.timer`: index every 5 minutes, first 2 minutes after boot.
-- `skillrouter-evolve.timer`: `evolve --drain` every 30 minutes, first 5 minutes after boot; never applies.
-- `skillrouter-metrics.timer`: metrics and UDP StatsD at `127.0.0.1:8125` every 60 seconds, first after 60 seconds; add `--out` to the unit to keep history (see [Metrics and parity](#metrics-and-parity)).
-- `skillrouter-parity.timer`: intended six-hourly baseline comparison plus boot run and randomized delay. Its checked-in `OnCalendar` is a single line; validate with `systemd-analyze verify` before enabling. The parity service expects the harness and baseline at its configured paths.
+## Scheduled units
+
+The deployment directory contains these services and timers:
+
+| Unit | Function |
+|---|---|
+| `rustspace-index.service` / `.timer` | Run `rustspace index` periodically. |
+| `rustspace-evolve.service` / `.timer` | Run `evolve --drain`; it does not apply actions. |
+| `rustspace-metrics.service` / `.timer` | Emit metrics and optional StatsD output. |
+| `rustspace-parity.service` / `.timer` | Run the parity harness against a configured baseline. |
+| `rustspace-dashboard-local.service` | Dashboard-only listener on its configured local address. |
+
+Inspect actual timer schedules with the unit files before enabling them. Do not start competing listeners on the same address. Index and evolution actions are separate; an apply always requires an explicit CLI command.
 
 ## Metrics and parity
 
-`skillrouter metrics` prints one Prometheus text block. `skillrouter metrics --statsd HOST:PORT` also sends UDP metrics. `--out PATH` appends the block to `PATH` with a UTC timestamp header, and is the supported way to keep metric history on this host. No monitoring agent, sidecar or log scrape is involved: skillrouter writes the file itself, so the numbers survive without a collector and without growing the container or unit journal.
+`rustspace metrics` emits Prometheus text. `--statsd HOST:PORT` sends UDP metrics; `--out PATH` appends a timestamped block and rotates by size. `RUSTSPACE_METRICS_LOG_MAX_BYTES` defaults to 1048576 bytes and `RUSTSPACE_METRICS_LOG_KEEP` defaults to 10 rotated files. Rotation writes numbered siblings, with `.1` newest. The metrics timer unit can be configured with `--out` to retain local history.
 
-```bash
-skillrouter metrics --out ~/.local/share/skillrouter/metrics.log
-```
-
-Rotation is built in. When the next block would push the file past `SKILLROUTER_METRICS_LOG_MAX_BYTES` (default 1048576) the file is renamed to `PATH.1`, older `<PATH>.2`… slots shift up, and only `SKILLROUTER_METRICS_LOG_KEEP` (default 10) rotated files are kept. A missing parent directory is created. Each run appends its block with a single write, so parallel `--out` runs on the same file do not interleave. Read history with `tail`, e.g. `tail -n 40 PATH`.
-
-To enable collection, add `--out` to the metrics service unit (`deploy/skillrouter-metrics.service`) and point it at a path the service user owns:
-
-```ini
-ExecStart=%h/.local/bin/skillrouter metrics --statsd 127.0.0.1:8125 --out %h/.local/share/skillrouter/metrics.log
-```
-
-The harness requires an explicitly captured baseline:
-
-```bash
-python3 tools/parity.py capture --endpoint http://127.0.0.1:8081/mcp --out baseline.json
-python3 tools/parity.py compare --baseline baseline.json --endpoint http://127.0.0.1:8081/mcp --report report.md
-```
-
-Compare writes Markdown and JSON; exit 0 means within thresholds, 1 regression, 2 inconclusive. Optional `--history-dir` retains timestamped reports with `--keep`.
-
-## Judged parity timer
-
-Configure the six-hour parity service to run `judged --golden ~/.local/share/skillrouter/golden-v2-pool.json` with its endpoint, report and history paths. This change does not update the installed unit. Extend the judged pool when a report lists unjudged candidates; that verdict is inconclusive.
+The parity scripts capture and compare a baseline. A compare result distinguishes pass, regression, and inconclusive outcomes; retain reports as operational evidence. The parity timer depends on a valid baseline and harness paths configured in its service.
 
 ## Backup and rollback
 
-Back up the three SQLite databases consistently (SQLite backup API or stopped writers), skill roots and evolution staging. Before an apply inspect its action and validation. FIX creates a timestamped file backup; restoring it does not roll back database lineage. For a full rollback stop writers, restore a mutually consistent snapshot of databases and files, and reindex. Apply is always an explicit operator action, never a timer action.
+Back up the index, legacy registry, and evidence databases consistently, along with skill roots and evolution staging. Use SQLite's backup API or stop writers for filesystem copies. Before applying an evolution action, inspect its staged artifact and validation. FIX creates a timestamped pre-apply backup. Restoring only the skill file does not reverse database lineage; restore a consistent database/files snapshot for a full rollback, then reindex.
 
-## Container deployment
+## Workflow records
 
-Docker Compose builds the image from the checked-out project directory (`docker compose build`). Supply a host-local `.env` containing `SKILLROUTER_LLM_KEY` and `SKILLROUTER_MCP_TOKEN`; it is not tracked or built into the image. Compose reads it from the project directory; it is optional, and the MCP token must be non-empty when it is set. The named `/data` volume is writable by UID 65534; existing volumes and imported SQLite snapshots must be owned by that UID. The mounted skill roots are read-only and must be traversable by UID 65534. Symlinks inside them are not followed and not indexed (see [Indexing](#indexing)); a skill reachable only through a link must be mounted at its real path. The skill root mount defaults to the bundled sample skills in `./fixtures/demo-skills`; set `SKILLS_DIR` to a host directory of skills. Run `docker compose run --rm skillrouter skillrouter index` initially and schedule reindexing separately; `serve` does not index. Import consistent SQLite backups into the volume if retaining history. The standalone `/search` page is available; the full dashboard requires a separately supplied `SKILLROUTER_DASHBOARD_DIST` mount. Host services referenced through `host.docker.internal` must listen on a Docker-reachable address, not only host loopback. Ports 8081 and 7788 conflict with existing listeners; coordinate cutover without running both on the same ports. Evolution apply cannot write to read-only skill roots. The compose service does not replace systemd index, evolution, metrics or parity timers.
+`execute_task` records task data under the configured recording directory. Set `RUSTSPACE_WORKFLOW_ROOTS` to directories the dashboard should discover. Recordings may contain task instructions and summaries; avoid placing secrets in those inputs. See [Configuration](CONFIGURATION.md) for all settings.
 
-`SKILLROUTER_W_LEX` sets the lexical ranking weight (range 0–1, default 0.1); production uses 0.5. Other weights remain constants for now.
+## Unit inventory and schedule
 
-## Indexing
+The checked-in units are templates; they do not install themselves. Review each service's `ExecStart`, environment, user, and paths before copying it into a service manager. The paired timers are defined in `deploy/`:
 
-`index` scans each configured skill root to a fixed depth and only records files named `SKILL.md`. Symlinks are never followed: the tree carries self-referential directory links (`super-code/c/c/c/...`) and following them would multiply one skill into thousands of paths and corrupt the index. A skipped link is logged at `warn` as `symlink skipped, not indexed: links are never followed` together with its path, and the sweep counts them in `skipped_symlinks`, printed by `skillrouter index` and in the `index rebuilt` journal line.
+| Timer | Schedule in the unit | Service action |
+|---|---|---|
+| `rustspace-index.timer` | 2 minutes after boot, then 5 minutes after each activation | `rustspace index` |
+| `rustspace-evolve.timer` | 5 minutes after boot, then 30 minutes after each activation | `evolve --drain`; no apply |
+| `rustspace-metrics.timer` | 60 seconds after boot and every 60 seconds; 1-second accuracy | Emit metrics |
+| `rustspace-parity.timer` | Calendar hours 00, 06, 12, 18; also 10 minutes after boot; up to 5 minutes randomized delay | Compare parity baseline |
 
-Diagnosing a skill that search cannot find: run `skillrouter index` and read the JSON (or the `--quiet` summary plus the journal). A non-zero `skipped_symlinks` with a matching path in the warnings means the skill lives behind a link; index its real directory by adding the target to `SKILLROUTER_SKILL_DIRS` or by replacing the link with a real directory. A missing entry with no symlink warning means the path is outside the configured roots, deeper than the scan depth, or its `SKILL.md` is unreadable (logged as `unreadable SKILL.md, skipped`).
+Index and evolve timers set `Persistent=false`; parity sets `Persistent=true`. Inspect the service and timer together before enabling: timer activation does not imply the correct endpoint, baseline, or data path is configured. `rustspace-dashboard-local.service` is dashboard-only. Avoid enabling a second process on an already-bound address.
 
-`evolve --apply` writes files and registry rows only; it does not refresh the index. A newly created or rewritten skill stays invisible to `search_skills` until the next `skillrouter index` (or the index timer) runs. Run `skillrouter index` after a manual apply if the change must be searchable immediately.
+`deploy/cutover.sh` prints a deployment reminder; it does not install or enable units. A local deployment must define its own service-manager ownership, file permissions, environment loading, and rollback point.
 
-## Network exposure
+## Metrics retention
 
-- The dashboard listens on loopback (`127.0.0.1:7788`). Publishing the port on a
-  LAN address makes it reachable from the local network.
-- The main MCP listener (`SKILLROUTER_MCP_ADDR`, container port 8081) requires
-  `Authorization: Bearer <token>` on `/mcp` when `SKILLROUTER_MCP_TOKEN` is set;
-  `/healthz` stays open. When unset, authentication is disabled with a warning.
-  Compose requires the token in the host-local `.env`; it is supplied via
-  environment only. Rotate it by editing `.env` and recreating the container.
-- The optional internal listener (`SKILLROUTER_MCP_INTERNAL_ADDR`, container
-  port 8083) is unauthenticated and is off by default. The example Compose file
-  does not enable it; when you do, publish it on host loopback only. Do not
-  expose it on the LAN.
-- Publishing the MCP port on a LAN address transmits the bearer token in
-  cleartext; put a TLS-terminating reverse proxy in front of it for remote access.
-- rmcp rejects unknown `Host` headers; `SKILLROUTER_MCP_ALLOWED_HOSTS` lists the
-  host names it should accept.
+`rustspace metrics` emits Prometheus text. `--statsd HOST:PORT` sends UDP metrics; `--out PATH` appends timestamped blocks. Rotation defaults to 1,048,576 bytes per file and 10 retained rotated files, controlled by `RUSTSPACE_METRICS_LOG_MAX_BYTES` and `RUSTSPACE_METRICS_LOG_KEEP`. The newest rotated file uses `.1`. Check free space and permissions on the output directory; a metrics timer without `--out` does not create local history. StatsD is optional and should target a reachable collector.
 
-### Workflow recordings
+The parity service uses a baseline file, endpoint, harness, and report path from its unit configuration. Keep each report with the baseline revision and deployed RustSpace revision. A pass means the comparison ran successfully for that fixture; regression and inconclusive results need investigation. Do not treat skipped or missing baseline data as a pass.
 
-`execute_task` writes bounded, best-effort recordings next to the legacy store
-under `recordings/<task_id>/`. Set `SKILLROUTER_RECORDINGS_DIR` to override the
-write location. Set `SKILLROUTER_WORKFLOW_ROOTS` to that same directory (or a
-comma-separated list of roots) for the dashboard to discover recordings. The
-Compose configuration uses `/data/recordings`; an unset or missing
-workflow root remains valid and shows no sessions. Recordings contain the task
-query and report summary: avoid putting secrets in either. Existing secret
-redaction is applied but cannot guarantee detection of every credential.
+## Backup and recovery sequence
+
+Back up `index.db`, the legacy registry, `evidence.db`, configured skill roots, recordings if required, and evolution staging. Use SQLite's backup API or stop all writers before filesystem copies; copying a live database file alone can miss WAL state. Record timestamps and revisions so each database snapshot corresponds to the same skill files.
+
+Before an apply, retain the staged artifact, validation record, and current base hash. FIX writes a timestamped backup before replacing the target. For a file-only recovery, stop index/evolution writers, restore the matching file, and run `rustspace index`. For lineage recovery, restore the matching legacy and evidence database snapshots as well as file state. Do not restore only one database if related action records must remain consistent.
+
+## Containers and network exposure
+
+Review `compose.yml` bindings and mount modes before startup. The native MCP default is loopback; a configured token protects `/mcp`, while `/healthz` is open. Without a token MCP is anonymous. A separately configured internal MCP listener has no authentication. Dashboard authentication is optional and its health endpoint is open. Keep unauthenticated listeners on trusted interfaces and use TLS or a protected transport for remote bearer traffic. Host validation uses `RUSTSPACE_MCP_ALLOWED_HOSTS`.
+
+The Compose skill mount is read-only, so evolution apply cannot write skill files from that container. If applying from a native process, grant write access only to intended skill roots and preserve the configured root boundary. The service's exposed ports should match the host firewall and reverse-proxy policy; the documentation makes no assumption that a published container port is private.
+
+## Updating a release
+
+Build the new binary from the intended source revision with `cargo build --release`, and build the frontend if the deployment serves its distribution. Keep the prior binary/image and a consistent database/files backup. Review schema changes and configuration changes before swapping versions; `init` provisions schemas but is not a general migration runner. Stop scheduled writers during a coordinated cutover, deploy one version, initialize if required, run indexing, check health and a representative search, then inspect logs and parity evidence. Re-enable timers only after checks pass. On failure, stop the new writer and restore the prior executable plus matching data snapshot; rebuild the index from restored skills.
+
+Do not infer a version from a successful `cargo build` alone. Record the source revision, build result, active binary/container identifier, and parity report for each operational update.
