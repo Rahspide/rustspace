@@ -1,121 +1,95 @@
-# SkillRouter
+<p align="center"><img src="docs/assets/banner.svg" alt="RustSpace" width="900"></p>
 
-SkillRouter is a Rust rewrite of an earlier Python skill engine. It exposes agent skills through MCP, combining local search with task evidence and a reviewable evolution pipeline so clients can discover and improve skills without depending on the original engine.
+# RustSpace
+
+[![CI](https://github.com/Rahspide/RustSpace/actions/workflows/ci.yml/badge.svg)](https://github.com/Rahspide/RustSpace/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
+RustSpace is a Rust service for developers who want to index, search, and review the evolution of agent skills through MCP and a web dashboard.
+
+<p align="center"><img src="docs/assets/overview-dark.png" alt="RustSpace dashboard overview" width="900"></p>
+
+[English](README.md) | [简体中文](README.zh-CN.md) | [Русский](README.ru.md)
 
 ## Features
 
-- SQLite FTS5 and F2LLM-compatible embedding search, with lexical fallback.
-- Skill lookup, registry metadata, task execution guidance and task-result analysis.
-- Evidence-backed candidate triage, model authoring, validation and staging.
-- Dashboard API, standalone search page, Prometheus text metrics and parity harness.
-- Streamable HTTP MCP; cloud tools return disabled responses, not a cloud implementation.
-
-```mermaid
-flowchart LR
-    C[MCP client] --> M[MCP server]
-    M --> I[Search index SQLite]
-    M --> S[Skill store SQLite]
-    M --> L[LLM endpoint]
-    I --> E[Embedding endpoint]
-    S --> A[Analyzer and evolution]
-    A --> V[Evidence SQLite and staging]
-    A --> L
-    D[Dashboard] --> I
-    D --> S
-    D --> V
-```
+- Indexes local `SKILL.md` files in SQLite and searches them with FTS5 and optional embeddings; falls back to lexical search when embeddings are not configured.
+- Exposes skill search and task guidance over Streamable HTTP MCP.
+- Serves a dashboard for skills, runs, evidence, and evolution candidates.
+- Records task evidence and stages proposed skill changes for explicit review; applying staged changes requires an explicit `evolve --apply` command.
+- Provides CLI commands for indexing, searching, metrics, and evolution workflows.
 
 ## Quick start
 
-Requires Docker Compose, curl, and Python 3. Replace `<repository-url>` with the real URL, which will be set at publication. Start the demo with five bundled skills:
+Requires Docker Compose. The repository tracks `dashboard/dist` and includes demo skills in `fixtures/demo-skills`. The first image build compiles the Rust release binary and can take several minutes; build time depends on hardware and cache state.
 
-```bash
-git clone <repository-url>
-cd skillrouter
-docker compose -f compose.demo.yml build
-docker compose -f compose.demo.yml run --rm skillrouter skillrouter index
-docker compose -f compose.demo.yml up -d
-curl -fsS http://127.0.0.1:7788/search >/dev/null
-# Open http://127.0.0.1:7788/search in a browser.
-curl -sS -D headers.txt -o /dev/null \
-  -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
-  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"curl","version":"1"}}}' http://127.0.0.1:8081/mcp
-SESSION=$(python3 -c 'import sys; print(next(x.split(":",1)[1].strip() for x in open(sys.argv[1]) if x.lower().startswith("mcp-session-id:")))' headers.txt)
-curl -sS -o /dev/null -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
-  -H "Mcp-Session-Id: $SESSION" -d '{"jsonrpc":"2.0","method":"notifications/initialized","params":{}}' http://127.0.0.1:8081/mcp
-curl -sS -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
-  -H "Mcp-Session-Id: $SESSION" -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"search_skills","arguments":{"query":"python test"}}}' http://127.0.0.1:8081/mcp
-docker compose -f compose.demo.yml down
+```sh
+git clone https://github.com/Rahspide/RustSpace.git
+cd RustSpace
+cp .env.example .env
+# Set a non-empty RUSTSPACE_MCP_TOKEN in .env before startup.
+docker compose build
+docker compose run --rm rustspace rustspace index
+docker compose up -d
 ```
 
-The named volume persists the index. `/search` needs no dashboard assets; the full dashboard requires a separate assets mount and `SKILLROUTER_DASHBOARD_DIST` pointing to it. The demo leaves the LLM and embedding settings empty: `search_skills` uses lexical search without an LLM. `execute_task` also needs no LLM: it returns skill guidance for the caller to execute; model-backed operations such as `fix_skill` need an LLM.
+The Compose file publishes MCP on `127.0.0.1:8081` and the dashboard on `127.0.0.1:7788`. Open `http://127.0.0.1:7788/overview` to view the dashboard. Set `SKILLS_DIR` in `.env` to scan another skill directory; the default is `./fixtures/demo-skills`.
 
-To configure an LLM, copy `.env.example` to `.env`, set `SKILLROUTER_LLM_URL` to a reachable OpenAI-compatible base URL, `SKILLROUTER_LLM_MODEL` to its model, and `SKILLROUTER_LLM_KEY` if required. For a service on the Docker host, use `http://host.docker.internal:<port>/v1` on Docker Desktop. On Linux, add this mapping in a local Compose override under `services.skillrouter`:
+The MCP listener rejects requests without a valid bearer token when `RUSTSPACE_MCP_TOKEN` is configured. An unset token disables authentication, so configure a non-empty token before exposing MCP beyond a trusted local environment. `RUSTSPACE_MCP_ALLOWED_HOSTS` adds accepted Host values; Compose allows `localhost:8081` and `127.0.0.1:8081`. The optional `RUSTSPACE_MCP_INTERNAL_ADDR` starts a separate listener without token authentication; bind it only to a trusted interface.
 
-```yaml
-extra_hosts:
-  - "host.docker.internal:host-gateway"
+## Connect an agent
+
+Use the MCP endpoint `http://127.0.0.1:8081/mcp` and send the configured bearer token.
+
+OpenCode (`opencode.json`):
+
+```json
+{
+  "mcp": {
+    "rustspace": {
+      "type": "remote",
+      "url": "http://127.0.0.1:8081/mcp",
+      "headers": { "Authorization": "Bearer ${RUSTSPACE_MCP_TOKEN}" }
+    }
+  }
+}
 ```
 
-Run Compose with `-f compose.demo.yml -f <override-file>` on each command. The service must listen on an interface reachable from the container; host loopback is not container loopback. The HTTP client does not support HTTPS: use a local proxy or a plain-HTTP endpoint. Optional embedding settings are in `.env.example`.
+Claude Code:
 
-Without an embedding URL, indexing and search use lexical-only mode. `fix_skill` and `report_task_result` analysis require an LLM; a report is still recorded if analysis cannot run.
+```sh
+claude mcp add --transport http rustspace http://127.0.0.1:8081/mcp \
+  --header "Authorization: Bearer $RUSTSPACE_MCP_TOKEN"
+```
 
-## Configuration
+For another MCP client, configure a Streamable HTTP server at `/mcp` and send `Authorization: Bearer <token>` on requests.
 
-| Variable | Default | Purpose |
+## Screenshots
+
+| Skills | Skill detail |
+|---|---|
+| ![Skills](docs/assets/skills.png) | ![Skill detail](docs/assets/skill-detail.png) |
+
+| Evolution | Runs |
+|---|---|
+| ![Evolution](docs/assets/evolution.png) | ![Runs](docs/assets/runs.png) |
+
+| Trace | Light overview | Mobile |
 |---|---|---|
-| `SKILLROUTER_DIRS` | `$HOME/.agents/skills,$HOME/.claude/skills,$HOME/.local/optional-skills` | Skill roots |
-| `SKILLROUTER_DB` | `$XDG_DATA_HOME/skillrouter/index.db` | Search index |
-| `SKILLROUTER_W_LEX` | `0.1` | Lexical ranking weight, range 0–1; production uses 0.5. Other weights remain constants. |
-| `SKILLROUTER_MCP_ADDR` | `127.0.0.1:8081` | MCP listener |
-| `SKILLROUTER_LLM_URL` | unset | Chat endpoint; model-backed tools are disabled without it |
-| `SKILLROUTER_LLM_MODEL` | unset | Chat model |
-| `EMBEDDING_BASE_URL` | unset | Embedding endpoint; unset uses lexical search |
-| `EMBEDDING_MODEL` | unset | Embedding model |
+| ![Trace](docs/assets/trace.png) | ![Light overview](docs/assets/overview-light.png) | ![Mobile](docs/assets/mobile.png) |
 
-See [configuration](docs/CONFIGURATION.md) for all settings and fallback paths.
+## Architecture
 
-## MCP exposure
+RustSpace separates skill indexing, the MCP service, the dashboard, and evidence-backed evolution storage. See [Architecture](docs/ARCHITECTURE.md).
 
-MCP binds to `127.0.0.1:8081` by default. If `SKILLROUTER_MCP_TOKEN` is unset, the server only warns at startup and allows anonymous access, including the write tool `fix_skill`. Set a non-empty token before binding to a non-loopback address; use a protected transport for remote access. `SKILLROUTER_MCP_INTERNAL_ADDR` enables a separate **tokenless** listener: keep it on a trusted interface, preferably loopback. An explicitly empty token fails startup.
+## Documentation
 
-## MCP tools
+See the [documentation index](docs/README.md) for Getting Started, Configuration, MCP Tools, CLI, Dashboard, HTTP API, Search, Evolution, Operations, Architecture, Migration, Troubleshooting, and Development.
 
-Each tool returns a text block containing a JSON payload; failures are payloads rather than MCP protocol errors. Required arguments are from `tools/list`.
+## Contributing
 
-| Tool | Purpose | Required arguments |
-|---|---|---|
-| `search_skills` | Search the skill index. `limit` defaults to 20 and is capped at 100. | `query` |
-| `execute_task` | Select skills and return task execution guidance. | `task` |
-| `fix_skill` | Rewrite a skill with the chat model after validation and backup. | `skill_dir`, `direction` |
-| `report_task_result` | Record completion and run analysis. | `task_id`, `status` |
-| `get_skill` | Read indexed skill metadata and body. | `name` |
-| `list_skills` | List indexed skills. | None |
-| `cloud_auth_flow` | Cloud compatibility response; cloud is disabled. | `action` |
-| `cloud_browse_skills` | Cloud compatibility response; cloud is disabled. | `action` |
-| `upload_skill` | Cloud compatibility response; cloud is disabled. | `skill_dir` |
+See [CONTRIBUTING.md](CONTRIBUTING.md) for development checks and contribution guidance. Report vulnerabilities as described in [SECURITY.md](SECURITY.md).
 
-## Evolution
+## License and attribution
 
-1. Task reports produce analysis and suggested actions.
-2. Intake freezes evidence and triages FIX, CAPTURED, and DERIVED candidates.
-3. Candidates requiring review must be admitted explicitly.
-4. Authoring validates and stages changes; CAPTURED requires semantic approval.
-5. **Evolution never auto-applies.** An operator must run `evolve --apply`.
-
-Details: [evolution](docs/EVOLUTION.md), [architecture](docs/ARCHITECTURE.md), and [operations](docs/OPERATIONS.md).
-
-## Development
-
-```bash
-cargo fmt --check
-cargo clippy --all-targets -- -D warnings
-cargo test --quiet
-```
-
-## License & attribution
-
-MIT; see [LICENSE](LICENSE) and [NOTICE](NOTICE).
-
-Container deployment: see [operations](docs/OPERATIONS.md#container-deployment).
+RustSpace is the Rust version of OpenSpace. The original OpenSpace project is by Data Intelligence Lab@HKU and is licensed under MIT. The Rust version is by Rahspide. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
