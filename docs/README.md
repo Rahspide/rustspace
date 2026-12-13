@@ -1,6 +1,6 @@
 # Documentation
 
-RustSpace documentation index. Translations: [简体中文](README.zh-CN.md) | [Русский](README.ru.md).
+RustSpace documentation index. Translations: [简体中文](zh/README.md) | [Русский](ru/README.md).
 
 - [Getting Started](GETTING_STARTED.md)
 - [Configuration](CONFIGURATION.md)
