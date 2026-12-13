@@ -20,6 +20,22 @@ JSON=0
 DRY=0
 CONFIGURE=0
 CONFIGURED=()
+LLM_PROVIDER=""
+LLM_KEY_ARG=""
+LLM_MODEL_ARG=""
+LLM_URL_ARG=""
+LLM_PROTOCOL_ARG=""
+LLM_PROTOCOL=""
+LLM_URL=""
+LLM_MODEL=""
+
+# Provider presets in menu order: name, label, protocol, address, default model.
+# The local addresses are loopback as the container sees it.
+LLM_PRESETS=(openai anthropic gemini mistral deepseek openrouter groq xai
+  together fireworks ollama lmstudio vllm llamacpp custom none)
+LLM_LABELS=(OpenAI Anthropic "Google Gemini" Mistral DeepSeek OpenRouter Groq
+  xAI Together Fireworks "Ollama (local)" "LM Studio (local)" "vLLM (local)"
+  "llama.cpp server (local)" "Custom URL" "Do not use")
 
 say() { printf '%s\n' "$*" >&2; }
 
@@ -42,6 +58,16 @@ Usage: scripts/install.sh [options]
                       it; answers go to the token file, Enter keeps the current
                       value, '-' clears a secret. Needs a TTY: without one it
                       exits 2 and changes nothing.
+  --llm-provider NAME pick the chat endpoint without a terminal: openai,
+                      anthropic, gemini, mistral, deepseek, openrouter, groq,
+                      xai, together, fireworks, ollama, lmstudio, vllm,
+                      llamacpp, custom or none; the address, protocol and
+                      default model come from the preset, none removes the
+                      LLM settings. Works with --llm-key and --llm-model.
+  --llm-key KEY       key for --llm-provider (local servers need none)
+  --llm-model NAME    model for --llm-provider (default: the preset's)
+  --llm-url URL       address, required with --llm-provider custom
+  --llm-protocol P    openai or anthropic, only with --llm-provider custom
   --rotate-token      generate a new token even if the file already has one
   --no-start          prepare and index, but do not start the service
   --json              print exactly one JSON object on stdout
@@ -90,6 +116,11 @@ parse_args() {
       --token-file) [[ $# -ge 2 ]] || die 1 "--token-file needs a value"; TOKEN_FILE=$2; shift 2 ;;
       --rotate-token) ROTATE=1; shift ;;
       --configure) CONFIGURE=1; shift ;;
+      --llm-provider) [[ $# -ge 2 ]] || die 1 "--llm-provider needs a value"; LLM_PROVIDER=$2; shift 2 ;;
+      --llm-key) [[ $# -ge 2 ]] || die 1 "--llm-key needs a value"; LLM_KEY_ARG=$2; shift 2 ;;
+      --llm-model) [[ $# -ge 2 ]] || die 1 "--llm-model needs a value"; LLM_MODEL_ARG=$2; shift 2 ;;
+      --llm-url) [[ $# -ge 2 ]] || die 1 "--llm-url needs a value"; LLM_URL_ARG=$2; shift 2 ;;
+      --llm-protocol) [[ $# -ge 2 ]] || die 1 "--llm-protocol needs a value"; LLM_PROTOCOL_ARG=$2; shift 2 ;;
       --no-start) START=0; shift ;;
       --json) JSON=1; shift ;;
       --dry-run) DRY=1; shift ;;
@@ -244,6 +275,161 @@ keep() {
 
 # Interactive setup: every question keeps the current value on Enter, and an
 # empty first answer means "leave it unset" where there is nothing to keep.
+# protocol|url|default model for a provider preset; local servers have no model.
+llm_preset() {
+  case $1 in
+    openai)     printf 'openai|https://api.openai.com/v1|gpt-6.3-astra' ;;
+    anthropic)  printf 'anthropic|https://api.anthropic.com/v1|claude-sonnet-4.6' ;;
+    gemini)     printf 'openai|https://generativelanguage.googleapis.com/v1beta/openai|gemini-3.8-flash' ;;
+    mistral)    printf 'openai|https://api.mistral.ai/openai/v1|mistral-small-latest' ;;
+    deepseek)   printf 'openai|https://api.deepseek.com|deepseek-flash' ;;
+    openrouter) printf 'openai|https://openrouter.ai/api/v1|anthropic/claude-sonnet-4.5' ;;
+    groq)       printf 'openai|https://api.groq.com/openai/v1|openai/gpt-oss-120b' ;;
+    xai)        printf 'openai|https://api.x.ai/v1|grok-4.7' ;;
+    together)   printf 'openai|https://api.together.ai/v1|MiniMaxAI/MiniMax-M3.1-Flash' ;;
+    fireworks)  printf 'openai|https://api.fireworks.ai/inference/v1|accounts/fireworks/models/glm-5p3-flash' ;;
+    ollama)     printf 'openai|http://127.0.0.1:11434/v1|' ;;
+    lmstudio)   printf 'openai|http://127.0.0.1:1234/v1|' ;;
+    vllm)       printf 'openai|http://127.0.0.1:8000/v1|' ;;
+    llamacpp)   printf 'openai|http://127.0.0.1:8080/v1|' ;;
+    *) return 1 ;;
+  esac
+}
+
+valid_llm_name() {
+  local name=$1 p
+  for p in "${LLM_PRESETS[@]}"; do [[ $p == "$name" ]] && return 0; done
+  return 1
+}
+
+llm_menu() {
+  local i n name proto url model
+  for i in "${!LLM_PRESETS[@]}"; do
+    n=$((i + 1))
+    name=${LLM_PRESETS[$i]}
+    case $name in
+      custom) say "  $n) ${LLM_LABELS[$i]} — asks for the address, protocol and model" ;;
+      none) say "  $n) ${LLM_LABELS[$i]} — removes the four LLM lines" ;;
+      *)
+        IFS='|' read -r proto url model <<<"$(llm_preset "$name")"
+        say "  $n) ${LLM_LABELS[$i]} — $url ($proto, model ${model:-ask})"
+        ;;
+    esac
+  done
+}
+
+# remove_var NAME drops every NAME= line from the file, atomically.
+remove_var() {
+  local name=$1 tmp
+  [[ -f $TOKEN_FILE ]] || return 0
+  tmp=$(mktemp "$(dirname -- "$TOKEN_FILE")/.rustspace-env.XXXXXX")
+  grep -vE "^$name=" "$TOKEN_FILE" >"$tmp" || true
+  chmod 600 "$tmp"
+  mv -f -- "$tmp" "$TOKEN_FILE"
+}
+
+llm_store() {  # protocol url model key
+  write_var RUSTSPACE_LLM_PROTOCOL "$1"
+  write_var RUSTSPACE_LLM_URL "$2"
+  write_var RUSTSPACE_LLM_MODEL "$3"
+  write_var RUSTSPACE_LLM_KEY "$4"
+  CONFIGURED+=(RUSTSPACE_LLM_PROTOCOL RUSTSPACE_LLM_URL RUSTSPACE_LLM_MODEL RUSTSPACE_LLM_KEY)
+  say "wrote the LLM endpoint: $1 $2, model ${3:-unset}, key ${4:+set}"
+}
+
+llm_clear() {
+  local name had=0
+  for name in RUSTSPACE_LLM_PROTOCOL RUSTSPACE_LLM_URL RUSTSPACE_LLM_MODEL RUSTSPACE_LLM_KEY; do
+    if [[ -n $(read_var "$name") ]]; then had=1; fi
+    remove_var "$name"
+  done
+  if ((had)); then
+    CONFIGURED+=(RUSTSPACE_LLM_CLEARED)
+    say "cleared the LLM settings"
+  else
+    say "no LLM settings to clear"
+  fi
+}
+
+choose_llm() {
+  local choice name proto url model key cur cur_key
+  say "LLM provider for the chat endpoint (Enter keeps the current settings):"
+  llm_menu
+  while :; do
+    ask "LLM provider (number or name)" ""
+    if [[ -z $ANSWER ]]; then return 0; fi
+    choice=$ANSWER
+    if [[ $choice =~ ^[0-9]+$ ]] && ((choice >= 1 && choice <= ${#LLM_PRESETS[@]})); then
+      name=${LLM_PRESETS[choice - 1]}
+      break
+    fi
+    if valid_llm_name "$choice"; then name=$choice; break; fi
+    say "expected a number from 1 to ${#LLM_PRESETS[@]} or a provider name"
+  done
+  if [[ $name == none ]]; then llm_clear; return 0; fi
+  if [[ $name == custom ]]; then
+    while :; do
+      ask "LLM URL" "$(read_var RUSTSPACE_LLM_URL)"
+      if [[ -n $ANSWER ]]; then url=$ANSWER; break; fi
+      say "an address is required"
+    done
+    while :; do
+      ask "LLM protocol (openai or anthropic)" "$(read_var RUSTSPACE_LLM_PROTOCOL)"
+      proto=${ANSWER:-openai}
+      if [[ $proto == openai || $proto == anthropic ]]; then break; fi
+      say "expected openai or anthropic"
+    done
+    while :; do
+      ask "LLM model" "$(read_var RUSTSPACE_LLM_MODEL)"
+      if [[ -n $ANSWER ]]; then model=$ANSWER; break; fi
+      say "a model name is required"
+    done
+  else
+    IFS='|' read -r proto url model <<<"$(llm_preset "$name")"
+    if [[ -z $model ]]; then cur=$(read_var RUSTSPACE_LLM_MODEL); else cur=$model; fi
+    ask "LLM model" "$cur"
+    model=${ANSWER:-$cur}
+  fi
+  cur_key=$(read_var RUSTSPACE_LLM_KEY)
+  case $name in
+    ollama | lmstudio | vllm | llamacpp) ask "LLM key (empty for a local server)" "${cur_key:+Enter keeps current}" secret ;;
+    *) ask "LLM key" "${cur_key:+Enter keeps current}" secret ;;
+  esac
+  key=$cur_key
+  if [[ -n $ANSWER ]]; then key=$ANSWER; fi
+  llm_store "$proto" "$url" "$model" "$key"
+}
+
+# llm_resolve turns --llm-* flags into LLM_PROTOCOL/LLM_URL/LLM_MODEL, writing nothing.
+llm_resolve() {
+  [[ -n $LLM_PROVIDER ]] || return 0
+  local model
+  if [[ $LLM_PROVIDER == none ]]; then
+    LLM_PROTOCOL=none
+    return 0
+  fi
+  if [[ $LLM_PROVIDER == custom ]]; then
+    [[ -n $LLM_URL_ARG ]] || die 1 "--llm-provider custom needs --llm-url"
+    [[ -n $LLM_MODEL_ARG ]] || die 1 "--llm-provider custom needs --llm-model"
+    LLM_PROTOCOL=${LLM_PROTOCOL_ARG:-openai}
+    LLM_URL=$LLM_URL_ARG
+    LLM_MODEL=$LLM_MODEL_ARG
+  else
+    IFS='|' read -r LLM_PROTOCOL LLM_URL model <<<"$(llm_preset "$LLM_PROVIDER")"
+    LLM_MODEL=${LLM_MODEL_ARG:-$model}
+  fi
+  case $LLM_PROTOCOL in
+    openai | anthropic) ;;
+    *) die 1 "--llm-protocol must be openai or anthropic, got '$LLM_PROTOCOL'" ;;
+  esac
+}
+
+llm_apply() {
+  [[ -n $LLM_PROVIDER ]] || return 0
+  if [[ $LLM_PROVIDER == none ]]; then llm_clear; return 0; fi
+  llm_store "$LLM_PROTOCOL" "$LLM_URL" "$LLM_MODEL" "$LLM_KEY_ARG"
+}
+
 configure() {
   local cur
   say "interactive configuration: Enter keeps the current value"
@@ -302,15 +488,7 @@ configure() {
     keep RUSTSPACE_DASHBOARD_AUTH "$cur" "$ANSWER"
   fi
 
-  cur=$(read_var RUSTSPACE_LLM_URL)
-  ask "LLM URL (OpenAI-compatible, empty means unused)" "$cur"
-  keep RUSTSPACE_LLM_URL "$cur" "$ANSWER"
-  cur=$(read_var RUSTSPACE_LLM_KEY)
-  ask "LLM key" "${cur:+Enter keeps current}" secret
-  keep RUSTSPACE_LLM_KEY "$cur" "$ANSWER"
-  cur=$(read_var RUSTSPACE_LLM_MODEL)
-  ask "LLM model" "$cur"
-  keep RUSTSPACE_LLM_MODEL "$cur" "$ANSWER"
+  if [[ -z $LLM_PROVIDER ]]; then choose_llm; fi
 
   cur=$(read_var EMBEDDING_BASE_URL)
   ask "Embeddings URL (empty means unused)" "$cur"
@@ -403,6 +581,14 @@ plan() {
     echo "  dashboard:       127.0.0.1:$DASH_PORT -> container 7788"
     echo "  token file:      $TOKEN_FILE ($token_state, mode 600)"
     echo "  override file:   $OVERRIDE"
+    if [[ $LLM_PROVIDER == none ]]; then
+      echo "  llm:             none, the four RUSTSPACE_LLM_* lines are removed"
+    elif [[ -n $LLM_PROVIDER ]]; then
+      local key_state="no key"
+      if [[ -n $LLM_KEY_ARG ]]; then key_state="key set, not printed"; fi
+      echo "  llm:             protocol $LLM_PROTOCOL, url $LLM_URL,"
+      echo "                   model ${LLM_MODEL:-unset} ($key_state)"
+    fi
     echo "  steps:           write token file, write override, compose build,"
     echo "                   rustspace index, compose up -d, health wait <=120s,"
     echo "                   health/search/MCP checks"
@@ -430,12 +616,22 @@ plan() {
     while IFS= read -r line; do
       out=${out:+$out,}$(json_str "$line")
     done <<<"$steps"
-    printf '{"ok":true,"dry_run":true,"mcp_url":%s,"dashboard_url":%s,"token_file":%s,"token_env":"RUSTSPACE_MCP_TOKEN","skills_dirs":%s,"compose_project":%s,"plan":[%s]}\n' \
+    local llm_json=null
+    if [[ $LLM_PROVIDER == none ]]; then
+      llm_json='{"provider":"none","cleared":true}'
+    elif [[ -n $LLM_PROVIDER ]]; then
+      local key_set=false
+      if [[ -n $LLM_KEY_ARG ]]; then key_set=true; fi
+      llm_json=$(printf '{"provider":%s,"protocol":%s,"url":%s,"model":%s,"key_set":%s}' \
+        "$(json_str "$LLM_PROVIDER")" "$(json_str "$LLM_PROTOCOL")" \
+        "$(json_str "$LLM_URL")" "$(json_str "$LLM_MODEL")" "$key_set")
+    fi
+    printf '{"ok":true,"dry_run":true,"mcp_url":%s,"dashboard_url":%s,"token_file":%s,"token_env":"RUSTSPACE_MCP_TOKEN","skills_dirs":%s,"compose_project":%s,"llm":%s,"plan":[%s]}\n' \
       "$(json_str "http://127.0.0.1:$MCP_PORT/mcp")" \
       "$(json_str "http://127.0.0.1:$DASH_PORT/")" \
       "$(json_str "$TOKEN_FILE")" \
       "$(json_list "${SKILLS_DIRS[@]}")" \
-      "$(json_str "$PROJECT")" "$out"
+      "$(json_str "$PROJECT")" "$llm_json" "$out"
   fi
   exit 0
 }
@@ -586,10 +782,16 @@ main() {
   if ((CONFIGURE)) && [[ ! -t 0 ]]; then
     die 2 "--configure needs an interactive terminal: stdin is not a TTY. Set the values in $TOKEN_FILE or pass flags instead; nothing was changed."
   fi
+  if [[ -n $LLM_PROVIDER ]]; then
+    valid_llm_name "$LLM_PROVIDER" || die 1 "unknown --llm-provider '$LLM_PROVIDER'; expected one of: ${LLM_PRESETS[*]}"
+  elif [[ -n $LLM_URL_ARG$LLM_PROTOCOL_ARG$LLM_KEY_ARG$LLM_MODEL_ARG ]]; then
+    die 1 "--llm-key, --llm-model, --llm-url and --llm-protocol need --llm-provider"
+  fi
   check_port --mcp-port "$MCP_PORT"
   check_port --dashboard-port "$DASH_PORT"
   check_token_path
   resolve_skills
+  llm_resolve
   if ((CONFIGURE)) && ((!DRY)); then
     configure
   fi
@@ -603,6 +805,8 @@ main() {
   if ((DRY)); then
     plan
   fi
+
+  llm_apply
 
   local old_token
   old_token=$(existing_token)
