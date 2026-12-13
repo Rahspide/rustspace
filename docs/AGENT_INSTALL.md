@@ -25,6 +25,12 @@ Replace `<directory>` with the path to one or more skill directories (comma-sepa
 
 Run `./scripts/install.sh --configure` to configure skill directories, ports, token, dashboard authentication, LLM, embeddings, cloud settings, and lexical weight interactively. It writes the settings to `.env` and `.rustspace-install.yml` in the repository root. Without a terminal, it exits with code `2`.
 
+## LLM provider presets
+
+The wizard offers presets for the chat endpoint. The four local ones (Ollama, LM Studio, vLLM, llama.cpp server) ask for the server address; press Enter to accept the proposed `http://host.docker.internal:<port>/v1` or type your own. Use `host.docker.internal` when the server runs on the same machine as Docker, and the server's own address (for example `http://192.168.1.50:11434/v1`) when it is reachable over the network. An address must start with `http://` or `https://` and name a host; a trailing `/` is dropped. Any other endpoint goes under `Custom URL`, which also asks for the protocol and model.
+
+Without a terminal, pass `--llm-provider` together with `--llm-url`, which works with every preset and replaces the preset's address. A local provider also needs `--llm-model`, the name of the loaded model.
+
 ## Options and exit codes
 
 | Option | Default / effect |

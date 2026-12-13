@@ -30,7 +30,9 @@ LLM_URL=""
 LLM_MODEL=""
 
 # Provider presets in menu order: name, label, protocol, address, default model.
-# The local addresses are loopback as the container sees it.
+# A local address is only the proposed default: the server may run on this host
+# (host.docker.internal, compose maps host-gateway) or on the network, so the
+# wizard asks. The container's own 127.0.0.1 is not the host.
 LLM_PRESETS=(openai anthropic gemini mistral deepseek openrouter groq xai
   together fireworks ollama lmstudio vllm llamacpp custom none)
 LLM_LABELS=(OpenAI Anthropic "Google Gemini" Mistral DeepSeek OpenRouter Groq
@@ -63,11 +65,14 @@ Usage: scripts/install.sh [options]
                       xai, together, fireworks, ollama, lmstudio, vllm,
                       llamacpp, custom or none; the address, protocol and
                       default model come from the preset, none removes the
-                      LLM settings. Works with --llm-key and --llm-model.
+                      LLM settings. Works with --llm-key, --llm-model and
+                      --llm-url; the local presets default to a server on
+                      this host (host.docker.internal).
   --llm-key KEY       key for --llm-provider (local servers need none)
   --llm-model NAME    model for --llm-provider (default: the preset's;
                       required for a local server, name a loaded model)
-  --llm-url URL       address, required with --llm-provider custom
+  --llm-url URL       address of the server, with any --llm-provider: it
+                      replaces the preset's address (required with custom)
   --llm-protocol P    openai or anthropic, only with --llm-provider custom
   --rotate-token      generate a new token even if the file already has one
   --no-start          prepare and index, but do not start the service
@@ -276,9 +281,10 @@ keep() {
 
 # Interactive setup: every question keeps the current value on Enter, and an
 # empty first answer means "leave it unset" where there is nothing to keep.
-# protocol|url|default model for a provider preset; local servers have no model.
-# A local server is reached at host.docker.internal (compose maps host-gateway),
-# the container's own 127.0.0.1 is not the machine running the server.
+# llm_preset: protocol|url|default model for a provider preset; local servers
+# have no model. The local address is only a proposal — the server may sit on
+# this host (host.docker.internal, compose maps host-gateway) or on the network,
+# so the wizard asks for it. The container's own 127.0.0.1 is not the host.
 llm_preset() {
   case $1 in
     openai)     printf 'openai|https://api.openai.com/v1|gpt-6.3-astra' ;;
@@ -304,6 +310,25 @@ llm_local() {
     ollama | lmstudio | vllm | llamacpp) return 0 ;;
   esac
   return 1
+}
+
+# llm_url_norm drops trailing slashes; llm_url_valid wants http(s) and a host.
+llm_url_norm() {
+  local url=${1%/}
+  while [[ $url == */ ]]; do url=${url%/}; done
+  printf '%s' "$url"
+}
+
+llm_url_valid() { [[ $1 =~ ^https?://[^/[:space:]]+ ]]; }
+
+llm_url_label() {
+  case $1 in
+    ollama) printf 'Ollama URL' ;;
+    lmstudio) printf 'LM Studio URL' ;;
+    vllm) printf 'vLLM URL' ;;
+    llamacpp) printf 'llama.cpp URL' ;;
+    *) printf 'LLM URL' ;;
+  esac
 }
 
 valid_llm_name() {
@@ -362,10 +387,11 @@ llm_clear() {
 }
 
 choose_llm() {
-  local choice name proto url model key cur cur_key
+  local choice name proto url model key cur cur_key label candidate
   say "LLM provider for the chat endpoint (Enter keeps the current settings):"
-  say "  A local server on this host is reached at host.docker.internal;"
-  say "  one reachable over the network, by its own address (15)."
+  say "  The four local presets ask for the server address: host.docker.internal"
+  say "  when the server runs on this host, its own address when the server sits"
+  say "  on the network — or pick 15 for any other endpoint."
   llm_menu
   while :; do
     ask "LLM provider (number or name)" ""
@@ -398,6 +424,18 @@ choose_llm() {
     done
   else
     IFS='|' read -r proto url model <<<"$(llm_preset "$name")"
+    if llm_local "$name"; then
+      label=$(llm_url_label "$name")
+      while :; do
+        ask "$label" "$url"
+        candidate=$(llm_url_norm "${ANSWER:-$url}")
+        if llm_url_valid "$candidate"; then
+          url=$candidate
+          break
+        fi
+        say "an address starts with http:// or https:// and names a host, for example http://192.168.1.50:11434/v1"
+      done
+    fi
     if [[ -z $model ]]; then cur=$(read_var RUSTSPACE_LLM_MODEL); else cur=$model; fi
     while :; do
       ask "LLM model" "$cur"
@@ -428,10 +466,11 @@ llm_resolve() {
     [[ -n $LLM_URL_ARG ]] || die 1 "--llm-provider custom needs --llm-url"
     [[ -n $LLM_MODEL_ARG ]] || die 1 "--llm-provider custom needs --llm-model"
     LLM_PROTOCOL=${LLM_PROTOCOL_ARG:-openai}
-    LLM_URL=$LLM_URL_ARG
+    LLM_URL=$(llm_url_norm "$LLM_URL_ARG")
     LLM_MODEL=$LLM_MODEL_ARG
   else
     IFS='|' read -r LLM_PROTOCOL LLM_URL model <<<"$(llm_preset "$LLM_PROVIDER")"
+    LLM_URL=$(llm_url_norm "${LLM_URL_ARG:-$LLM_URL}")
     LLM_MODEL=${LLM_MODEL_ARG:-$model}
   fi
   case $LLM_PROTOCOL in
