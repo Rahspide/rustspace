@@ -126,7 +126,7 @@ CLI 会为每个命中项输出评分和技能名称。默认数量限制为 10�
 请智能体调用 `execute_task` 并提供具体任务，例如：
 
 ```json
-{"task":"Add validation to the CSV import","search_scope":"all"}
+{"task":"Add validation to the CSV import"}
 ```
 
 该工具会向调用方返回指导信息，成功时还会返回 `task_id`。实际工作由调用方执行；RustSpace 不会接管智能体所在工作区的执行。工作完成后，报告结果：

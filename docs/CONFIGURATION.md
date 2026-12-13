@@ -52,10 +52,10 @@ Keep model credentials outside source control. The chat client places its key in
 | `RUSTSPACE_DB` | `SKILLROUTER_DB` | `$XDG_DATA_HOME/rustspace/index.db` | RustSpace search-index database. | `src/config.rs:145`; opened by `src/index.rs:61-65` |
 | `RUSTSPACE_LEGACY_STORE` | `SKILLROUTER_LEGACY_STORE` | `$XDG_DATA_HOME/rustspace/skillrouter.db` | OpenSpace-compatible registry and trajectory store. | `src/config.rs:121-122` |
 | `RUSTSPACE_EVOLUTION_EVIDENCE_DB_PATH` | `SKILLROUTER_EVOLUTION_EVIDENCE_DB_PATH` | `evidence.db` beside the legacy store | Evidence and evolution database path. | `src/config.rs:125-132`; `src/dashboard.rs:280-287` |
-| `RUSTSPACE_EVOLUTION_STORAGE_ROOT` | `SKILLROUTER_EVOLUTION_STORAGE_ROOT` | `evolution` beside the legacy store | Base directory; RustSpace appends `.openspace/evolution` to an explicit root. | `src/config.rs:133-144` |
+| `RUSTSPACE_EVOLUTION_STORAGE_ROOT` | `SKILLROUTER_EVOLUTION_STORAGE_ROOT` | `evolution` beside the legacy store | Base directory; RustSpace appends `.openspace/evolution` to an explicit root. | `src/config.rs:133-141` |
 | `RUSTSPACE_WORKFLOW_ROOTS` | `SKILLROUTER_WORKFLOW_ROOTS` | Same root the recorder writes to: `RUSTSPACE_RECORDINGS_DIR`, else `recordings` beside the legacy store | Comma-separated roots used to discover workflow recordings in dashboard views. An explicit value replaces the default root entirely. | `src/dashboard.rs:306-317` |
 | `RUSTSPACE_RECORDINGS_DIR` | `SKILLROUTER_RECORDINGS_DIR` | `recordings` beside the legacy store | Task recording output directory. | `src/recording.rs:11-24` |
-| `RUSTSPACE_EVOLUTION_ALLOWED_READ_ROOTS` | `SKILLROUTER_EVOLUTION_ALLOWED_READ_ROOTS` | Unset | Colon-separated extra roots permitted for evidence previews. | `src/dashboard.rs:3161-3179` |
+| `RUSTSPACE_EVOLUTION_ALLOWED_READ_ROOTS` | `SKILLROUTER_EVOLUTION_ALLOWED_READ_ROOTS` | Unset | Colon-separated extra roots permitted for evidence previews. | `src/dashboard.rs:3163` |
 | `HOME` | None | `.` when unset | Fallback for default skill roots and data path. | `src/config.rs:102-106,112-116` |
 | `XDG_DATA_HOME` | None | `$HOME/.local/share` | Base for default database paths. | `src/config.rs:112-118` |
 

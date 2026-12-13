@@ -102,9 +102,9 @@ rustspace evolve --apply ACTION_ID
 | `RUSTSPACE_LEGACY_STORE` | Путь к legacy-хранилищу; по умолчанию `$XDG_DATA_HOME/rustspace/skillrouter.db`. |
 | `RUSTSPACE_EVOLUTION_EVIDENCE_DB_PATH` | Путь к базе доказательств; по умолчанию `evidence.db` рядом с legacy-хранилищем. |
 | `RUSTSPACE_EVOLUTION_STORAGE_ROOT` | Корень артефактов эволюции; к заданному значению добавляется `.openspace/evolution`. |
-| `RUSTSPACE_EMBEDDING_BASE_URL` | Базовый URL API эмбеддингов; по умолчанию пусто. |
-| `RUSTSPACE_EMBEDDING_MODEL` | Модель эмбеддингов; по умолчанию пусто. |
-| `RUSTSPACE_EMBEDDING_API_KEY` | Ключ API эмбеддингов; по умолчанию пусто. |
+| `EMBEDDING_BASE_URL` | Базовый URL API эмбеддингов; по умолчанию пусто. |
+| `EMBEDDING_MODEL` | Модель эмбеддингов; по умолчанию пусто. |
+| `EMBEDDING_API_KEY` | Ключ API эмбеддингов; по умолчанию пусто. |
 | `RUSTSPACE_MCP_ADDR` | Обработчик MCP; по умолчанию `127.0.0.1:8081`. |
 | `RUSTSPACE_DASHBOARD_ADDR` | Обработчик панели; по умолчанию `127.0.0.1:7788`. |
 | `RUSTSPACE_DASHBOARD_DIST` | Необязательный каталог интерфейса `dist`; если не задан, собранный интерфейс не раздаётся. |

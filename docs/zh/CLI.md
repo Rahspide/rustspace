@@ -102,9 +102,9 @@ rustspace evolve --apply ACTION_ID
 | `RUSTSPACE_LEGACY_STORE` | 旧版存储路径；默认 `$XDG_DATA_HOME/rustspace/skillrouter.db`。 |
 | `RUSTSPACE_EVOLUTION_EVIDENCE_DB_PATH` | 证据数据库路径；默认是旧版存储旁的 `evidence.db`。 |
 | `RUSTSPACE_EVOLUTION_STORAGE_ROOT` | 演进产物根目录；会在配置值后追加 `.openspace/evolution`。 |
-| `RUSTSPACE_EMBEDDING_BASE_URL` | 向量嵌入 API 基础 URL；默认为空。 |
-| `RUSTSPACE_EMBEDDING_MODEL` | 向量嵌入模型；默认为空。 |
-| `RUSTSPACE_EMBEDDING_API_KEY` | 向量嵌入 API 密钥；默认为空。 |
+| `EMBEDDING_BASE_URL` | 向量嵌入 API 基础 URL；默认为空。 |
+| `EMBEDDING_MODEL` | 向量嵌入模型；默认为空。 |
+| `EMBEDDING_API_KEY` | 向量嵌入 API 密钥；默认为空。 |
 | `RUSTSPACE_MCP_ADDR` | MCP 监听器；默认 `127.0.0.1:8081`。 |
 | `RUSTSPACE_DASHBOARD_ADDR` | 仪表板监听器；默认 `127.0.0.1:7788`。 |
 | `RUSTSPACE_DASHBOARD_DIST` | 可选的前端 `dist` 目录；未设置时不提供已构建前端。 |

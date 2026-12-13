@@ -102,9 +102,9 @@ rustspace evolve --apply ACTION_ID
 | `RUSTSPACE_LEGACY_STORE` | Legacy store path; defaults to `$XDG_DATA_HOME/rustspace/skillrouter.db`. |
 | `RUSTSPACE_EVOLUTION_EVIDENCE_DB_PATH` | Evidence DB path; defaults beside the legacy store as `evidence.db`. |
 | `RUSTSPACE_EVOLUTION_STORAGE_ROOT` | Evolution artifacts root; appends `.openspace/evolution` to the configured value. |
-| `RUSTSPACE_EMBEDDING_BASE_URL` | Embedding API base URL; defaults to empty. |
-| `RUSTSPACE_EMBEDDING_MODEL` | Embedding model; defaults to empty. |
-| `RUSTSPACE_EMBEDDING_API_KEY` | Embedding API key; defaults to empty. |
+| `EMBEDDING_BASE_URL` | Embedding API base URL; defaults to empty. |
+| `EMBEDDING_MODEL` | Embedding model; defaults to empty. |
+| `EMBEDDING_API_KEY` | Embedding API key; defaults to empty. |
 | `RUSTSPACE_MCP_ADDR` | MCP listener; defaults to `127.0.0.1:8081`. |
 | `RUSTSPACE_DASHBOARD_ADDR` | Dashboard listener; defaults to `127.0.0.1:7788`. |
 | `RUSTSPACE_DASHBOARD_DIST` | Optional frontend `dist` directory; unset disables built frontend serving. |

@@ -48,16 +48,16 @@ MCP 令牌保护主 `/mcp` 路由。内部监听器不会接收令牌，因此�
 
 | `RUSTSPACE_*` 变量 | 备用名称 | 默认值 | 用途和行为 | 读取位置 |
 |---|---|---|---|---|
-| `RUSTSPACE_DIRS` | `SKILLROUTER_DIRS` | `$HOME/.agents/skills,$HOME/.claude/skills,$HOME/.local/optional-skills` | 以逗号分隔的技能根目录，扫描其中的 `SKILL.md`。显式设置为空时不使用任何根目录。 | `src/config.rs:74-88` |
-| `RUSTSPACE_DB` | `SKILLROUTER_DB` | `$XDG_DATA_HOME/rustspace/index.db` | RustSpace 搜索索引数据库。 | `src/config.rs:122`；由 `src/index.rs:61-65` 打开 |
-| `RUSTSPACE_LEGACY_STORE` | `SKILLROUTER_LEGACY_STORE` | `$XDG_DATA_HOME/rustspace/skillrouter.db` | 与 OpenSpace 兼容的注册表和轨迹存储。 | `src/config.rs:97-99` |
-| `RUSTSPACE_EVOLUTION_EVIDENCE_DB_PATH` | `SKILLROUTER_EVOLUTION_EVIDENCE_DB_PATH` | 旧版存储旁的 `evidence.db` | 证据和演进数据库路径。 | `src/config.rs:100-109`；`src/dashboard.rs:280-287` |
-| `RUSTSPACE_EVOLUTION_STORAGE_ROOT` | `SKILLROUTER_EVOLUTION_STORAGE_ROOT` | 旧版存储旁的 `evolution` | 基础目录；显式指定根目录时，RustSpace 会追加 `.openspace/evolution`。 | `src/config.rs:110-118` |
+| `RUSTSPACE_DIRS` | `SKILLROUTER_DIRS` | `$HOME/.agents/skills,$HOME/.claude/skills,$HOME/.local/optional-skills` | 以逗号分隔的技能根目录，扫描其中的 `SKILL.md`。显式设置为空时不使用任何根目录。 | `src/config.rs:96-110` |
+| `RUSTSPACE_DB` | `SKILLROUTER_DB` | `$XDG_DATA_HOME/rustspace/index.db` | RustSpace 搜索索引数据库。 | `src/config.rs:145`；由 `src/index.rs:61-65` 打开 |
+| `RUSTSPACE_LEGACY_STORE` | `SKILLROUTER_LEGACY_STORE` | `$XDG_DATA_HOME/rustspace/skillrouter.db` | 与 OpenSpace 兼容的注册表和轨迹存储。 | `src/config.rs:121-122` |
+| `RUSTSPACE_EVOLUTION_EVIDENCE_DB_PATH` | `SKILLROUTER_EVOLUTION_EVIDENCE_DB_PATH` | 旧版存储旁的 `evidence.db` | 证据和演进数据库路径。 | `src/config.rs:125-132`；`src/dashboard.rs:280-287` |
+| `RUSTSPACE_EVOLUTION_STORAGE_ROOT` | `SKILLROUTER_EVOLUTION_STORAGE_ROOT` | 旧版存储旁的 `evolution` | 基础目录；显式指定根目录时，RustSpace 会追加 `.openspace/evolution`。 | `src/config.rs:133-141` |
 | `RUSTSPACE_WORKFLOW_ROOTS` | `SKILLROUTER_WORKFLOW_ROOTS` | 与记录器写入的根目录相同：`RUSTSPACE_RECORDINGS_DIR`，否则为旧版存储旁的 `recordings` | 以逗号分隔的根目录，用于在仪表板视图中发现工作流记录。显式设置的值会完全替换默认根目录。 | `src/dashboard.rs:306-317` |
-| `RUSTSPACE_RECORDINGS_DIR` | `SKILLROUTER_RECORDINGS_DIR` | 旧版存储旁的 `recordings` | 任务记录输出目录。 | `src/recording.rs:11-21` |
-| `RUSTSPACE_EVOLUTION_ALLOWED_READ_ROOTS` | `SKILLROUTER_EVOLUTION_ALLOWED_READ_ROOTS` | 未设置 | 以冒号分隔的额外根目录，允许用于预览证据。 | `src/dashboard.rs:3161-3179` |
-| `HOME` | 无 | 未设置时为 `.` | 默认技能根目录和数据路径的备用值。 | `src/config.rs:83-87,93-95` |
-| `XDG_DATA_HOME` | 无 | `$HOME/.local/share` | 默认数据库路径的基础目录。 | `src/config.rs:90-95` |
+| `RUSTSPACE_RECORDINGS_DIR` | `SKILLROUTER_RECORDINGS_DIR` | 旧版存储旁的 `recordings` | 任务记录输出目录。 | `src/recording.rs:11-24` |
+| `RUSTSPACE_EVOLUTION_ALLOWED_READ_ROOTS` | `SKILLROUTER_EVOLUTION_ALLOWED_READ_ROOTS` | 未设置 | 以冒号分隔的额外根目录，允许用于预览证据。 | `src/dashboard.rs:3163` |
+| `HOME` | 无 | 未设置时为 `.` | 默认技能根目录和数据路径的备用值。 | `src/config.rs:102-106,112-116` |
+| `XDG_DATA_HOME` | 无 | `$HOME/.local/share` | 默认数据库路径的基础目录。 | `src/config.rs:112-118` |
 
 `RUSTSPACE_DB` 与旧版存储分开，因为两个数据库的架构和写入方不同。配置解析不会创建数据目录；运行 `index` 时会创建索引数据库的父目录。Compose 服务会在 `/data` 挂载持久化存储，并在此处覆盖数据库路径。
 

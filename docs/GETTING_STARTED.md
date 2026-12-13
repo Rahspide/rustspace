@@ -126,7 +126,7 @@ The CLI prints each hit as a score followed by its skill name. Its default limit
 Ask the agent to call `execute_task` with a concrete task, for example:
 
 ```json
-{"task":"Add validation to the CSV import","search_scope":"all"}
+{"task":"Add validation to the CSV import"}
 ```
 
 The tool returns guidance for the caller and, on success, a `task_id`. The caller performs the work; RustSpace does not take over the agent's workspace execution. After the work completes, report the outcome:
