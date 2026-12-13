@@ -74,8 +74,8 @@ export default function SkillVersionDrawer({ skill, isOpen, onClose }: SkillVers
                   <div className="text-xs uppercase tracking-[0.16em] text-muted">{t('drawer.versionSummary')}</div>
                   <div className="text-sm text-muted">{skill.description || t('drawer.noDescriptionAvailable')}</div>
                   <div className="flex flex-wrap gap-2 text-xs">
-                    <span className="tag px-2 py-1">{skill.category}</span>
-                    <span className="tag px-2 py-1">{skill.origin}</span>
+                    {skill.category?.trim() && <span className="tag px-2 py-1">{skill.category}</span>}
+                    {skill.origin?.trim() && <span className="tag px-2 py-1">{skill.origin}</span>}
                     <span className="tag px-2 py-1">{t('drawer.gen', { generation: skill.generation })}</span>
                     <span className="tag px-2 py-1">{skill.is_active ? t('common.active') : t('common.inactive')}</span>
                     {skill.tags.map((tag) => (

@@ -1130,3 +1130,8 @@
 .trace-event-row > .flex { position: relative; }
 .trace-event-row > .flex > .min-w-0 { flex-basis: calc(100% - 3rem); }
 .trace-event-row > .flex > .shrink-0 { margin-left: 2.75rem; margin-top: .5rem; }
+
+/* Visual QA: legible hints and compact mobile empty queues. */
+input::placeholder, textarea::placeholder { color: var(--color-muted); opacity: 1; }
+.trace-run-control .trace-select { padding-right: 2.25rem; text-overflow: ellipsis; overflow: hidden; white-space: nowrap; }
+@media (max-width: 640px) { .evolution-page .empty-state { padding: 1rem .5rem; } }
