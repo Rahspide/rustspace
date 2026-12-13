@@ -43,6 +43,26 @@ fn main() -> Result<()> {
 
     let args: Vec<String> = std::env::args().skip(1).collect();
     let cmd = args.first().map(String::as_str).unwrap_or("serve");
+
+    if matches!(cmd, "--help" | "-h") {
+        print_help();
+        return Ok(());
+    }
+    if matches!(cmd, "--version" | "-V") {
+        println!("rustspace {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
+    // `rustspace index --help` describes the command instead of running it.
+    if let Some(position) = COMMANDS.iter().position(|command| command.name == cmd)
+        && args
+            .iter()
+            .skip(1)
+            .any(|arg| arg == "--help" || arg == "-h")
+    {
+        print_command_help(position);
+        return Ok(());
+    }
+
     let cfg = Config::from_env();
 
     match cmd {
@@ -344,9 +364,117 @@ fn main() -> Result<()> {
         }
         other => {
             bail!(
-                "unknown command {other}; expected init|index|search|serve|serve-mcp|serve-dashboard|metrics|evolution|evolve"
+                "unknown command {other}; expected init|index|search|serve|serve-mcp|serve-dashboard|metrics|evolution|evolve; see rustspace --help"
             )
         }
+    }
+}
+
+struct CommandHelp {
+    name: &'static str,
+    summary: &'static str,
+    flags: &'static [(&'static str, &'static str)],
+}
+
+/// One row per command: `--help` prints this; keep it in step with the
+/// argument parsing below.
+const COMMANDS: &[CommandHelp] = &[
+    CommandHelp {
+        name: "init",
+        summary: "create the store and evidence schemas (idempotent)",
+        flags: &[
+            ("--store PATH", "store database path"),
+            ("--evidence PATH", "evidence database path"),
+        ],
+    },
+    CommandHelp {
+        name: "index",
+        summary: "scan skill directories, refresh the FTS5 index and embeddings",
+        flags: &[("--quiet", "print nothing unless something changed")],
+    },
+    CommandHelp {
+        name: "search",
+        summary: "one-off search of the local index",
+        flags: &[
+            ("--limit N", "result limit (default 10)"),
+            ("--json", "print one SearchResponse JSON value"),
+        ],
+    },
+    CommandHelp {
+        name: "serve",
+        summary: "MCP server and dashboard together (the default command)",
+        flags: &[],
+    },
+    CommandHelp {
+        name: "serve-mcp",
+        summary: "MCP server only",
+        flags: &[],
+    },
+    CommandHelp {
+        name: "serve-dashboard",
+        summary: "HTTP dashboard only",
+        flags: &[],
+    },
+    CommandHelp {
+        name: "metrics",
+        summary: "print one Prometheus text block",
+        flags: &[
+            ("--statsd HOST:PORT", "also send gauges over UDP"),
+            ("--out PATH", "also append the block to a rotating log"),
+        ],
+    },
+    CommandHelp {
+        name: "evolution",
+        summary: "drain analyzer suggestions into jobs, packets and candidates",
+        flags: &[
+            ("--limit N", "work limit (default 100)"),
+            ("--dry-run", "count pending tasks and write nothing"),
+        ],
+    },
+    CommandHelp {
+        name: "evolve",
+        summary: "intake, author and apply staged evolution actions",
+        flags: &[
+            ("--drain", "retry stale analyses and author candidates"),
+            ("--admit ID|all", "admit candidates"),
+            (
+                "--source-validated",
+                "with --admit: operator asserts source validity",
+            ),
+            ("--apply ID|all", "apply staged actions"),
+            ("--limit N", "work limit (default 100)"),
+        ],
+    },
+];
+
+fn print_help() {
+    println!("rustspace {}", env!("CARGO_PKG_VERSION"));
+    println!("\nUsage: rustspace <command> [options]  (no command runs `serve`)\n");
+    println!("Commands:");
+    for command in COMMANDS {
+        println!("  {:<16} {}", command.name, command.summary);
+    }
+    println!("\nRun `rustspace <command> --help` for a command's flags.");
+    println!("\nConfiguration:");
+    println!("  read from the environment before dispatch; RUSTSPACE_<NAME> wins");
+    println!("  over the legacy SKILLROUTER_<NAME>, and a legacy read warns.");
+    println!("  RUSTSPACE_DIRS  comma-separated skill directories");
+    println!("  XDG_DATA_HOME   data root; defaults to $HOME/.local/share");
+    println!("  Defaults below it: rustspace/index.db, rustspace/skillrouter.db,");
+    println!("  rustspace/evidence.db, rustspace/evolution. See docs/CLI.md.");
+}
+
+fn print_command_help(position: usize) {
+    let command = &COMMANDS[position];
+    println!("rustspace {}\n\n{}\n", command.name, command.summary);
+    if command.flags.is_empty() {
+        println!("Takes no flags. Configure it with RUSTSPACE_MCP_ADDR /");
+        println!("RUSTSPACE_DASHBOARD_ADDR and the other RUSTSPACE_* variables.");
+        return;
+    }
+    println!("Flags:");
+    for (flag, meaning) in command.flags {
+        println!("  {flag:<24} {meaning}");
     }
 }
 

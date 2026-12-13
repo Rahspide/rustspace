@@ -4,6 +4,16 @@ English | [简体中文](../zh/CLI.md) | [Русский](../ru/CLI.md)
 
 Run the executable as `rustspace`; Cargo invokes it with `cargo run -- <command>`. With no command, `serve` runs. The process reads its RustSpace configuration from the environment before dispatching the command. For each `RUSTSPACE_<NAME>`, it prefers the new name over the legacy `SKILLROUTER_<NAME>`; a legacy read logs a deprecation warning. The data root uses `XDG_DATA_HOME`, or `$HOME/.local/share` when unset. Defaults include `rustspace/index.db`, `rustspace/skillrouter.db`, `rustspace/evidence.db`, and `rustspace/evolution` beneath that root. `RUSTSPACE_DIRS` is a comma-separated skill directory list; unset uses `.agents/skills`, `.claude/skills`, and `.local/optional-skills` under `HOME`. See [Configuration lookup order](#configuration-lookup-order) for variable precedence and defaults.
 
+## Help and version
+
+```sh
+rustspace --help       # or -h
+rustspace index --help # flags of one command
+rustspace --version    # or -V
+```
+
+`--help` as the first argument prints the command list with a one-line summary of each and the configuration lookup rules, then exits 0. After a known command, `--help` prints that command's summary and flags instead of running it. `--version` prints `rustspace <version>` from `Cargo.toml` and exits 0. The configuration is still read only for real commands, so the help and version output never depends on the environment. An unknown command keeps exiting nonzero with the accepted names in the error.
+
 ## Commands
 
 ### `init`

@@ -4,6 +4,16 @@
 
 将可执行文件作为 `rustspace` 运行；Cargo 可通过 `cargo run -- <command>` 调用它。未指定命令时运行 `serve`。进程会在分派命令前从环境中读取 RustSpace 配置。对于每个 `RUSTSPACE_<NAME>`，优先使用新名称而非旧名称 `SKILLROUTER_<NAME>`；读取旧名称时会记录弃用警告。数据根目录使用 `XDG_DATA_HOME`；未设置时使用 `$HOME/.local/share`。默认路径包括该根目录下的 `rustspace/index.db`、`rustspace/skillrouter.db`、`rustspace/evidence.db` 和 `rustspace/evolution`。`RUSTSPACE_DIRS` 是以逗号分隔的技能目录列表；未设置时，使用 `HOME` 下的 `.agents/skills`、`.claude/skills` 和 `.local/optional-skills`。变量优先级和默认值见[配置查找顺序](#配置查找顺序)。
 
+## 帮助与版本
+
+```sh
+rustspace --help       # 或 -h
+rustspace index --help # 单个命令的标志
+rustspace --version    # 或 -V
+```
+
+`--help` 作为第一个参数时打印命令列表（每条命令一行简要说明）以及配置读取规则，然后以退出码 0 结束。放在已知命令之后时，`--help` 打印该命令的说明和标志，而不执行命令。`--version` 打印 `Cargo.toml` 中的 `rustspace <版本>` 并以退出码 0 结束。配置只在执行真实命令时读取，因此帮助和版本输出不依赖环境。未知命令仍会以非零退出码失败，并在错误中列出可用的命令名。
+
 ## 命令
 
 ### `init`
