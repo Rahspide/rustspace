@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { workflowsApi, type WorkflowSummary } from '../api';
+import MetricCard from '../components/MetricCard';
 import EmptyState from '../components/EmptyState';
 import { formatDate, formatInstruction } from '../utils/format';
 
@@ -55,32 +56,13 @@ export default function WorkflowsPage() {
     : '0.0';
 
   return (
-    <div className="p-6 space-y-6">
-      <div className="flex items-end justify-between gap-4">
-        <div>
-          <h1 className="text-3xl font-bold font-serif">{t('workflows.title')}</h1>
-        </div>
-        <input
-          value={query}
-          onChange={(event) => setQuery(event.target.value)}
-          placeholder={t('workflows.searchPlaceholder')}
-          className="px-3 py-2 min-w-[320px]"
-        />
-      </div>
-
-      <section className="grid grid-cols-2 gap-4">
-        <div className="p-4 space-y-2">
-          <div className="text-xs uppercase tracking-[0.16em] text-muted">{t('workflows.workflowSessions')}</div>
-          <div className="text-3xl font-bold font-serif leading-none">{workflows.length}</div>
-          <div className="text-xs text-muted">{t('workflows.scannedFrom')}</div>
-        </div>
-        <div className="p-4 space-y-2">
-          <div className="text-xs uppercase tracking-[0.16em] text-muted">{t('workflows.averageSuccess')}</div>
-          <div className="text-3xl font-bold font-serif leading-none">{averageSuccess}%</div>
-          <div className="text-xs text-muted">{t('workflows.meanSuccessRate')}</div>
-        </div>
+    <div className="page">
+      <div className="page-heading"><div><div className="eyebrow">RustSpace / {t('nav.workflows')}</div><h1>{t('workflows.title')}</h1></div></div>
+      <section className="metrics-row run-metrics">
+        <MetricCard label={t('workflows.workflowSessions')} value={workflows.length} hint={t('workflows.scannedFrom')} />
+        <MetricCard label={t('workflows.averageSuccess')} value={`${averageSuccess}%`} hint={t('workflows.meanSuccessRate')} />
       </section>
-
+      <label className="control search">{t('workflows.searchLabel')}<input type="search" value={query} onChange={event => setQuery(event.target.value)} placeholder={t('workflows.searchPlaceholder')} /></label>
       {loading ? <div className="text-sm text-muted">{t('workflows.loadingWorkflows')}</div> : null}
       {error ? <div className="text-sm text-danger">{error}</div> : null}
 
@@ -89,41 +71,9 @@ export default function WorkflowsPage() {
       ) : null}
 
       {!loading && !error && filtered.length > 0 ? (
-        <div className="grid grid-cols-2 gap-4">
-          {filtered.map((workflow) => (
-            <Link key={workflow.id} to={`/workflows/${encodeURIComponent(workflow.id)}`} className="record-card bg-surface block p-4 space-y-3 hover:border-primary transition-colors">
-              <div className="flex items-start justify-between gap-4">
-                <div className="min-w-0">
-                  <div className="font-bold truncate">{workflow.task_name}</div>
-                </div>
-                <div className="text-right shrink-0">
-                  <div className="text-lg font-bold font-serif">{(workflow.success_rate * 100).toFixed(1)}%</div>
-                  <div className="text-xs text-muted">{t('common.success')}</div>
-                </div>
-              </div>
-              <div className="text-sm text-muted line-clamp-2">{formatInstruction(workflow.instruction, 220, t('format.noInstruction'))}</div>
-              <div className="grid grid-cols-3 gap-3 text-xs text-muted">
-                <div>{t('common.steps', { count: workflow.total_steps })}</div>
-                <div>{t('common.agentActions', { count: workflow.agent_action_count })}</div>
-                <div>{formatDate(workflow.start_time)}</div>
-              </div>
-              {workflow.selected_skills.length > 0 ? (
-                <div className="flex flex-wrap gap-2 text-xs">
-                  {workflow.selected_skills.slice(0, 3).map((skillId, index) => (
-                    <span key={`${skillId}-${index}`} title={skillId} className="tag inline-flex max-w-full items-center px-2 py-1">
-                      <span className="block max-w-[220px] truncate">{skillId}</span>
-                    </span>
-                  ))}
-                  {workflow.selected_skills.length > 3 ? (
-                    <span className="tag px-2 py-1 text-muted">
-                      {t('workflows.more', { count: workflow.selected_skills.length - 3 })}
-                    </span>
-                  ) : null}
-                </div>
-              ) : null}
-            </Link>
-          ))}
-        </div>
+        <section className="panel-surface"><div className="panel-heading"><h2>{t('workflows.recordedRuns')}</h2><span className="text-xs text-muted">{t('workflows.filteredCount', { count: filtered.length })}</span></div><div className="table-scroll"><table className="data-table"><thead><tr><th>{t('dashboard.run')}</th><th>{t('agentTrace.status')}</th><th className="secondary-column">{t('workflowDetail.started')}</th><th className="secondary-column">{t('workflowDetail.stepsLabel')}</th><th className="number">{t('common.success')}</th></tr></thead><tbody>
+          {filtered.map(workflow => <tr key={workflow.id}><td><Link className="skill-link" to={`/workflows/${encodeURIComponent(workflow.id)}`}>{workflow.task_name}</Link><p className="table-description">{formatInstruction(workflow.instruction, 220, t('format.noInstruction'))}</p><div className="flex flex-wrap gap-1 mt-2">{workflow.selected_skills.slice(0,3).map((id,index) => <Link key={`${id}-${index}`} to={`/skills/${encodeURIComponent(id)}`} className="tag font-mono break-all">{id}</Link>)}{workflow.selected_skills.length > 3 && <span className="tag">{t('workflows.more', { count: workflow.selected_skills.length - 3 })}</span>}</div></td><td><span className="status">{t(`status.${workflow.status}`, { defaultValue: workflow.status })}</span></td><td className="secondary-column font-mono text-xs">{formatDate(workflow.start_time)}</td><td className="secondary-column font-mono">{workflow.total_steps}</td><td className="number text-primary">{(workflow.success_rate * 100).toFixed(1)}%</td></tr>)}
+        </tbody></table></div></section>
       ) : null}
     </div>
   );

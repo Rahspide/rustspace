@@ -1064,3 +1064,69 @@
  .version-inspector .grid-cols-2 { grid-template-columns: 1fr; }
 }
 @media(prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; } }
+
+/* Phase 2: queues, recorded runs and evidence. */
+.run-metrics { grid-template-columns: repeat(2,minmax(0,1fr)); }
+.evolution-layout { display: grid; grid-template-columns: minmax(0,1.3fr) minmax(0,1fr); gap: 1.5rem; align-items: start; }
+.evolution-layout > * { min-width: 0; }
+.evolution-inspector { position: sticky; top: 1rem; max-height: calc(100dvh - 2rem); overflow: auto; }
+.evolution-page .record-card { padding: .9rem; }
+.evolution-page .record-card .flex.items-start, .evolution-page .panel-surface > .flex.items-start { flex-wrap: wrap; }
+.evolution-page .record-card .status { font-size: .7rem; }
+.evolution-page pre, .evolution-page .tag { overflow-wrap: anywhere; }
+.btn-danger { background: var(--color-danger); color: var(--color-bg-page); border: 1px solid var(--color-danger); padding: .5rem .85rem; font-size: .8rem; font-weight: 600; }
+.workflow-detail-page .workflow-panel, .workflow-detail-page .workflow-soft-card { border: 1px solid var(--color-border); border-radius: var(--radius); }
+.workflow-detail-page .workflow-kicker, .trace-kicker { font-family: var(--font-mono); font-size: .65rem; letter-spacing: .06em; line-height: 1.5; }
+.workflow-detail-page .workflow-metrics-row { grid-template-columns: repeat(5,minmax(0,1fr)); border: 1px solid var(--color-border); background: var(--color-border); gap: 1px; border-radius: var(--radius); overflow: hidden; }
+.workflow-detail-page .workflow-metric-card { padding: 1rem; background: var(--color-surface); }
+.workflow-detail-page .workflow-metric-card::before { display: none; }
+.workflow-detail-page .workflow-metric-header { margin-bottom: .65rem; }
+.workflow-detail-page .workflow-metric-card .workflow-kicker { font-family: var(--font-sans); font-size: .75rem; letter-spacing: 0; }
+.workflow-detail-page .workflow-metric-value { font-family: var(--font-mono); font-weight: 500; font-size: 1.8rem; color: var(--color-primary); }
+.workflow-detail-page .workflow-metric-divider { display: none; }
+.workflow-detail-page .workflow-metric-hint { font-size: .75rem; line-height: 1.5; margin-top: .5rem; }
+.workflow-detail-page .workflow-chip, .trace-chip { border-radius: 3px; padding: .3rem .5rem; line-height: 1.5; overflow-wrap: anywhere; }
+.workflow-detail-page .workflow-expand-summary, .trace-sequence { border-radius: 3px; font-family: var(--font-mono); }
+.workflow-accordion-content[hidden] { display: none; }
+.workflow-detail-page .workflow-expand-body { overflow-wrap: anywhere; }
+.artifact-link { display: block; color: var(--color-primary); font-family: var(--font-mono); font-size: .8rem; overflow-wrap: anywhere; }
+.artifact-link:hover { text-decoration: underline; }
+.trace-panel { border-radius: var(--radius); }
+.trace-chip, .trace-filter, .trace-select { border-radius: 3px; }
+.trace-filter { font-size: .75rem; }
+.trace-metric-value { font-family: var(--font-mono); color: var(--color-primary); font-size: 1.1rem; font-weight: 500; }
+.trace-event-row { border-radius: 3px; }
+.trace-meta-line { font-family: var(--font-mono); font-size: .75rem; }
+.trace-debug-layout { grid-template-columns: minmax(0,.8fr) minmax(0,1.5fr); }
+.trace-reason-grid { grid-template-columns: 1fr; gap: .75rem; }
+.trace-event-row > .flex { flex-wrap: wrap; }
+.trace-event-row > .flex > .shrink-0 { margin-left: 2.75rem; }
+.trace-explain-block, .trace-io-card, .trace-details-block { padding: .85rem; }
+.trace-event-list { max-height: min(720px,calc(100dvh - 8rem)); }
+.trace-page pre { overflow-wrap: anywhere; }
+@media (max-width: 1100px) {
+ .workflow-detail-page .workflow-metrics-row { grid-template-columns: repeat(3,minmax(0,1fr)); }
+ .trace-debug-layout { grid-template-columns: 1fr; }
+}
+@media (max-width: 999px) {
+ .evolution-layout { grid-template-columns: 1fr; }
+ .evolution-inspector { position: static; max-height: none; }
+}
+@media (max-width: 640px) {
+ .workflow-detail-page .workflow-metrics-row { grid-template-columns: repeat(2,minmax(0,1fr)); }
+ .workflow-detail-page .workflow-metric-card { padding: .8rem; }
+ .workflow-detail-page h1, .trace-page h1 { font-size: 1.5rem; overflow-wrap: anywhere; }
+ .workflow-detail-page .workflow-panel, .evolution-page .panel-surface { padding: 1rem; }
+ .evolution-page .record-card .grid-cols-3 { grid-template-columns: 1fr; gap: .4rem; }
+ .evolution-page .panel-surface > .flex { flex-wrap: wrap; }
+ .evolution-page select { width: 100%; }
+ .trace-debug-summary { grid-template-columns: 1fr; }
+ .trace-log-grid { grid-template-columns: minmax(0,1fr); }
+ .trace-panel { min-width: 0; }
+ .trace-page .p-5 { padding: 1rem; }
+ .trace-event-list { max-height: 340px; }
+}
+
+.trace-event-row > .flex { position: relative; }
+.trace-event-row > .flex > .min-w-0 { flex-basis: calc(100% - 3rem); }
+.trace-event-row > .flex > .shrink-0 { margin-left: 2.75rem; margin-top: .5rem; }

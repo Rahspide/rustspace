@@ -1,3 +1,4 @@
+import i18n from '../i18n';
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
@@ -28,10 +29,10 @@ function formatDurationSeconds(value?: number | null): string {
     return '—';
   }
   if (value === 0) {
-    return '0s';
+    return `0 ${i18n.t('units.second')}`;
   }
   if (value < 60) {
-    return `${value.toFixed(value >= 10 ? 0 : 1)}s`;
+    return `${value.toFixed(value >= 10 ? 0 : 1)} ${i18n.t('units.second')}`;
   }
 
   const totalSeconds = Math.round(value);
@@ -40,9 +41,9 @@ function formatDurationSeconds(value?: number | null): string {
   const seconds = totalSeconds % 60;
 
   if (hours > 0) {
-    return `${hours}h ${minutes}m`;
+    return `${hours} ${i18n.t('units.hour')} ${minutes} ${i18n.t('units.minute')}`;
   }
-  return `${minutes}m ${seconds}s`;
+  return `${minutes} ${i18n.t('units.minute')} ${seconds} ${i18n.t('units.second')}`;
 }
 
 function formatPercent(value: number): string {
@@ -77,7 +78,7 @@ function firstMeaningfulLine(value: string): string | null {
 function humanizeToken(value: string): string {
   const normalized = value.replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim();
   if (!normalized) {
-    return 'Unknown';
+    return i18n.t('common.unknown');
   }
 
   return normalized.replace(/\b\w/g, (char) => char.toUpperCase());
@@ -101,17 +102,11 @@ function formatTimeLabel(value?: string | null): string {
     return '—';
   }
 
-  const match = value.match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?/);
-  if (match) {
-    const [, , month, day, hour, minute, second = '00'] = match;
-    return `${month}/${day} ${hour}:${minute}:${second}`;
-  }
-
   const date = parseTimestamp(value);
   if (!date) {
     return value;
   }
-  return new Intl.DateTimeFormat('zh-CN', {
+  return new Intl.DateTimeFormat(i18n.language, {
     month: '2-digit',
     day: '2-digit',
     hour: '2-digit',
@@ -299,16 +294,16 @@ function describeTimelineEvent(event: WorkflowTimelineEvent): TimelinePresentati
     const thoughtPreview = thought ? firstMeaningfulLine(thought) ?? thought : null;
 
     const facts: TimelineFact[] = [];
-    const primaryFact = event.agent_name ? { label: 'Agent', value: event.agent_name } : undefined;
-    const secondaryFact = event.agent_type ? { label: 'Type', value: humanizeToken(event.agent_type) } : undefined;
+    const primaryFact = event.agent_name ? { label: i18n.t('workflowDetail.agent'), value: event.agent_name } : undefined;
+    const secondaryFact = event.agent_type ? { label: i18n.t('workflowDetail.type'), value: humanizeToken(event.agent_type) } : undefined;
 
     return {
       title: humanizeToken(event.label || 'agent_action'),
       summary: instruction ? truncateText(instruction, 220) : undefined,
       secondary: responsePreview
-        ? `Response · ${truncateText(responsePreview, 180)}`
+        ? `${i18n.t('workflowDetail.response')} · ${truncateText(responsePreview, 180)}`
         : thoughtPreview
-          ? `Thought · ${truncateText(thoughtPreview, 180)}`
+          ? `${i18n.t('workflowDetail.thought')} · ${truncateText(thoughtPreview, 180)}`
           : undefined,
       primaryFact,
       secondaryFact,
@@ -331,24 +326,24 @@ function describeTimelineEvent(event: WorkflowTimelineEvent): TimelinePresentati
     : null;
   const resolvedTitle = commandTitle ?? toolName ?? humanizeToken(event.backend ? `${event.backend}_execution` : 'tool_execution');
   const primaryFact = toolName && toolName !== commandTitle
-    ? { label: 'Tool', value: toolName }
+    ? { label: i18n.t('workflowDetail.tool'), value: toolName }
     : event.backend
-      ? { label: 'Backend', value: humanizeToken(event.backend) }
+      ? { label: i18n.t('workflowDetail.backend'), value: humanizeToken(event.backend) }
       : undefined;
   const secondaryFact = commandPreview && commandPreview !== resolvedTitle
-    ? { label: 'Command', value: truncateText(commandPreview, 72) }
+    ? { label: i18n.t('workflowDetail.command'), value: truncateText(commandPreview, 72) }
     : undefined;
   const shouldHideSummary = outputPreview ? isLowSignalPreview(outputPreview) : false;
 
   const facts: TimelineFact[] = [];
   if (event.backend) {
-    facts.push({ label: 'Backend', value: humanizeToken(event.backend) });
+    facts.push({ label: i18n.t('workflowDetail.backend'), value: humanizeToken(event.backend) });
   }
   if (toolName && toolName !== commandTitle && primaryFact?.value !== toolName) {
-    facts.push({ label: 'Tool', value: toolName });
+    facts.push({ label: i18n.t('workflowDetail.tool'), value: toolName });
   }
   if (typeof result?.exit_code === 'number') {
-    facts.push({ label: 'Exit', value: String(result.exit_code) });
+    facts.push({ label: i18n.t('workflowDetail.exit'), value: String(result.exit_code) });
   }
 
   return {
@@ -460,7 +455,7 @@ export default function WorkflowDetailPage() {
 
   if (loading) {
     return (
-      <div className="workflow-detail-page p-6">
+      <div className="workflow-detail-page page">
         <div className="mx-auto max-w-[1480px]">
           <div className="workflow-panel p-6 text-sm text-muted">{t('workflowDetail.loadingDetail')}</div>
         </div>
@@ -470,7 +465,7 @@ export default function WorkflowDetailPage() {
 
   if (error || !workflow) {
     return (
-      <div className="workflow-detail-page p-6">
+      <div className="workflow-detail-page page">
         <div className="mx-auto max-w-[1480px]">
           <div className="workflow-panel p-6 text-sm text-danger">{error ?? t('workflowDetail.workflowNotFound')}</div>
         </div>
@@ -493,15 +488,15 @@ export default function WorkflowDetailPage() {
   const toolExecutionCount = timelineSummary.byType.tool_execution ?? 0;
   const latestEventLabel = timelineSummary.lastTimestamp ? formatTimeLabel(timelineSummary.lastTimestamp) : '—';
   const timelineEventLabel = t('workflowDetail.mergedEvent', { count: timelineSummary.total });
-  const statusLabel = humanizeToken(workflow.status || 'unknown');
+  const statusLabel = t(`status.${workflow.status || 'unknown'}`, { defaultValue: workflow.status });
   const selectionMethodLabel = selectionMethod ? humanizeToken(selectionMethod) : t('workflowDetail.notRecorded');
   const successRateLabel = formatPercent(workflow.success_rate);
   const traceEventCount = workflow.trace?.summary.total_events ?? 0;
 
   return (
-    <div className="workflow-detail-page p-6">
+    <div className="workflow-detail-page page">
       <div className="mx-auto max-w-[1480px] space-y-6">
-        <section className="workflow-hero p-6 lg:p-8 space-y-8">
+        <section className="workflow-hero space-y-5">
           <div className="flex flex-col gap-6 xl:flex-row xl:items-start xl:justify-between">
             <div className="min-w-0 flex-1 space-y-5">
               <div className="flex flex-wrap items-center gap-3">
@@ -524,16 +519,16 @@ export default function WorkflowDetailPage() {
 
               <div className="space-y-3">
                 <div className="workflow-kicker">{t('workflowDetail.workflowDetail')}</div>
-                <h1 className="max-w-5xl text-4xl font-semibold leading-[1.05] tracking-[-0.05em] text-ink lg:text-5xl xl:text-[3.6rem]">
+                <h1 className="max-w-5xl text-3xl font-semibold font-mono leading-tight text-ink">
                   {workflow.task_name}
                 </h1>
-                <p className="workflow-copy max-w-4xl text-lg leading-8 text-muted line-clamp-4">
-                  {formatInstruction(workflow.instruction, 480, t('format.noInstruction'))}
+                <p className="workflow-copy max-w-4xl text-sm leading-6 text-muted">
+                  {formatInstruction(workflow.instruction, undefined, t('format.noInstruction'))}
                 </p>
               </div>
             </div>
 
-            <div className="workflow-soft-card w-full max-w-sm shrink-0 p-5 space-y-5">
+            <div className="workflow-soft-card w-full xl:max-w-sm shrink-0 p-4 space-y-4">
               <p className="workflow-copy text-base leading-7 text-muted">
                 {t('workflowDetail.runDescription', { status: statusLabel, iterations: iterationsLabel, actions: actionCountLabel })}
               </p>
@@ -596,7 +591,7 @@ export default function WorkflowDetailPage() {
                 description={t('workflowDetail.noTimelineDesc')}
               />
             ) : (
-              <div role="list" aria-label="Workflow timeline events">
+              <div role="list" aria-label={t('workflowDetail.timelineEvents')}>
                 {timeline.map((event, index) => {
                   const isOpen = openIndex === index;
                   const presentation = describeTimelineEvent(event);
@@ -613,20 +608,21 @@ export default function WorkflowDetailPage() {
                         {index < timeline.length - 1 ? <div className="mt-2.5 w-px flex-1 bg-[color:var(--color-border)]" /> : null}
                       </div>
 
-                      <div className={`workflow-expand flex-1${isOpen ? ' is-opened' : ''}`}>
+                      <div className={`workflow-expand min-w-0 flex-1${isOpen ? ' is-opened' : ''}`}>
                         <button
                           type="button"
                           className="w-full cursor-pointer border-0 bg-transparent p-0 text-left font-inherit"
                           onClick={() => setOpenIndex(isOpen ? null : index)}
                           aria-expanded={isOpen}
+                          aria-controls={`timeline-event-${index}`}
                         >
                           <div className="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
                             <div className="min-w-0 space-y-2">
                               <div className="flex flex-wrap items-center gap-2">
-                                <div className="workflow-kicker">{humanizeToken(event.type)}</div>
+                                <div className="workflow-kicker">{t(`harness.${event.type}`, { defaultValue: event.type })}</div>
                                 {event.status ? (
                                   <WorkflowChip className={getStatusChipClasses(event.status)}>
-                                    {humanizeToken(event.status)}
+                                    {t(`status.${event.status}`, { defaultValue: event.status })}
                                   </WorkflowChip>
                                 ) : null}
                               </div>
@@ -665,7 +661,7 @@ export default function WorkflowDetailPage() {
                           </div>
                         </button>
 
-                        <div className="workflow-accordion-content">
+                        <div id={`timeline-event-${index}`} className="workflow-accordion-content" hidden={!isOpen}>
                           <div className="overflow-hidden">
                             <div className="workflow-expand-body mt-3 space-y-3 border-t border-[color:var(--color-border)] pt-3">
                               {presentation.summary ? (
@@ -703,7 +699,13 @@ export default function WorkflowDetailPage() {
             )}
           </div>
 
-          <aside className="space-y-4 xl:sticky xl:top-6">
+          <aside className="space-y-4 xl:sticky xl:top-6 min-w-0">
+            <section className="workflow-panel p-5 space-y-4"><div><div className="eyebrow">03 / {t('workflowDetail.artifacts')}</div><h2>{t('workflowDetail.artifacts')}</h2></div>
+              {workflow.artifacts.init_screenshot_url && <a className="artifact-link" href={workflow.artifacts.init_screenshot_url} target="_blank" rel="noreferrer">{t('workflowDetail.initialScreenshot')} ↗</a>}
+              {workflow.artifacts.screenshots.map((artifact, index) => <a key={`${artifact.path}-${index}`} className="artifact-link" href={artifact.url} target="_blank" rel="noreferrer">{artifact.name} ↗</a>)}
+              {workflow.artifacts.video_url && <a className="artifact-link" href={workflow.artifacts.video_url} target="_blank" rel="noreferrer">{t('workflowDetail.video')} ↗</a>}
+              {!workflow.artifacts.init_screenshot_url && !workflow.artifacts.screenshots.length && !workflow.artifacts.video_url && <p className="text-sm text-muted">{t('workflowDetail.noArtifacts')}</p>}
+            </section>
             <section className="workflow-panel p-5 space-y-4">
               <div className="flex items-start justify-between gap-3">
                 <div>
@@ -722,7 +724,7 @@ export default function WorkflowDetailPage() {
                       title={skillId}
                       className="workflow-chip inline-flex max-w-full items-center transition-colors hover:border-[color:var(--color-border-dark)] hover:text-ink"
                     >
-                      <span className="block max-w-[240px] truncate">{skillId}</span>
+                      <span className="break-all font-mono">{skillId}</span>
                     </Link>
                   ))}
                 </div>

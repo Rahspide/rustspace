@@ -22,7 +22,8 @@
     "steps_other": "{{count}} steps",
     "agentActions_one": "{{count}} agent action",
     "agentActions_other": "{{count}} agent actions",
-    "tags": "+{{count}} tags"
+    "tags": "+{{count}} tags",
+    "cancel": "Cancel"
   },
   "langSwitch": {
     "label": "Language"
@@ -144,7 +145,10 @@
     "failedToLoad": "Failed to load workflows",
     "noSessions": "No workflow sessions",
     "noSessionsDesc": "Run `rustspace` with recording enabled, then refresh this page.",
-    "more": "+{{count}} more"
+    "more": "+{{count}} more",
+    "searchLabel": "Filter recorded runs",
+    "recordedRuns": "Recorded runs",
+    "filteredCount": "Matching runs: {{count}}"
   },
   "workflowDetail": {
     "loadingDetail": "Loading workflow detail…",
@@ -198,7 +202,19 @@
     "agentAction_one": "{{count}} agent action",
     "agentAction_other": "{{count}} agent actions",
     "successfulIteration_one": "{{count}} successful iteration",
-    "successfulIteration_other": "{{count}} successful iterations"
+    "successfulIteration_other": "{{count}} successful iterations",
+    "artifacts": "Artifacts",
+    "initialScreenshot": "Initial screenshot",
+    "video": "Recording",
+    "noArtifacts": "No artifacts were recorded for this run.",
+    "agent": "Agent",
+    "type": "Type",
+    "tool": "Tool",
+    "backend": "Backend",
+    "command": "Command",
+    "exit": "Exit code",
+    "response": "Response",
+    "thought": "Reasoning"
   },
   "agentTrace": {
     "title": "Agent Trace",
@@ -246,7 +262,11 @@
     "raw": "Raw JSON",
     "noDecision": "No explicit decision was recorded.",
     "noImpact": "No explicit impact was recorded.",
-    "noEventSelected": "Select an event to inspect it."
+    "noEventSelected": "Select an event to inspect it.",
+    "searchLabel": "Filter trace events",
+    "noBasis": "No explicit basis was recorded for this event.",
+    "unknownLogFolder": "Unknown log folder",
+    "agentCount": "Agents: {{count}}"
   },
   "drawer": {
     "skillVersion": "Skill Version",
@@ -390,7 +410,9 @@
     "stagingDir": "Staging dir:",
     "changedFiles": "Changed files:",
     "failure": "Failure:",
-    "refPreview": "Evidence ref preview"
+    "refPreview": "Evidence ref preview",
+    "confirmReject": "Reject this candidate?",
+    "rejectExplanation": "This changes the candidate status to rejected. Review its evidence before confirming."
   },
   "filter": {
     "origin": "Origin:",
@@ -429,7 +451,18 @@
     "running": "Running",
     "completed": "Completed",
     "pending": "Pending",
-    "blocked": "Blocked"
+    "blocked": "Blocked",
+    "all": "All",
+    "success": "Success",
+    "unknown": "Unknown",
+    "failed_retryable": "Retry pending",
+    "promoted": "Promoted",
+    "rejected": "Rejected",
+    "superseded": "Superseded",
+    "committed": "Committed",
+    "committed_reconciled": "Committed and reconciled",
+    "failed_needs_review": "Failed · review needed",
+    "committing": "Committing"
   },
   "pipeline": {
     "initialize": "Initialize",
@@ -438,5 +471,25 @@
     "phase-2-fallback": "Tool fallback",
     "analysis": "Analyze results",
     "evolution": "Evolve skills"
+  },
+  "units": {
+    "second": "s",
+    "minute": "min",
+    "hour": "h"
+  },
+  "harness": {
+    "agent_action": "Agent action",
+    "tool_execution": "Tool execution",
+    "input": "Input",
+    "system": "System",
+    "state": "State",
+    "capability": "Capability",
+    "memory": "Memory",
+    "skill": "Skill",
+    "model": "Model",
+    "tool_call": "Tool call",
+    "tool_result": "Tool result",
+    "artifact": "Artifact",
+    "outcome": "Outcome"
   }
 }

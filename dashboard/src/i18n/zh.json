@@ -22,7 +22,8 @@
     "steps_other": "{{count}} 步",
     "agentActions_one": "{{count}} 个 Agent 操作",
     "agentActions_other": "{{count}} 个 Agent 操作",
-    "tags": "+{{count}} 个标签"
+    "tags": "+{{count}} 个标签",
+    "cancel": "取消"
   },
   "langSwitch": {
     "label": "语言"
@@ -144,7 +145,10 @@
     "failedToLoad": "加载工作流失败",
     "noSessions": "暂无工作流会话",
     "noSessionsDesc": "启用录制运行 `rustspace` 后刷新此页面。",
-    "more": "+{{count}} 更多"
+    "more": "+{{count}} 更多",
+    "searchLabel": "筛选已记录的运行",
+    "recordedRuns": "已记录的运行",
+    "filteredCount": "匹配运行：{{count}}"
   },
   "workflowDetail": {
     "loadingDetail": "正在加载工作流详情…",
@@ -198,7 +202,19 @@
     "agentAction_one": "{{count}} 个 Agent 操作",
     "agentAction_other": "{{count}} 个 Agent 操作",
     "successfulIteration_one": "{{count}} 次成功迭代",
-    "successfulIteration_other": "{{count}} 次成功迭代"
+    "successfulIteration_other": "{{count}} 次成功迭代",
+    "artifacts": "产物",
+    "initialScreenshot": "初始截图",
+    "video": "录像",
+    "noArtifacts": "此次运行没有记录产物。",
+    "agent": "智能体",
+    "type": "类型",
+    "tool": "工具",
+    "backend": "后端",
+    "command": "命令",
+    "exit": "退出码",
+    "response": "回复",
+    "thought": "推理"
   },
   "agentTrace": {
     "title": "Agent Trace",
@@ -246,7 +262,11 @@
     "raw": "原始 JSON",
     "noDecision": "此事件未记录明确决定。",
     "noImpact": "此事件未记录明确影响。",
-    "noEventSelected": "选择一个事件查看详情。"
+    "noEventSelected": "选择一个事件查看详情。",
+    "searchLabel": "筛选跟踪事件",
+    "noBasis": "未记录此事件的明确依据。",
+    "unknownLogFolder": "未知日志目录",
+    "agentCount": "智能体：{{count}}"
   },
   "drawer": {
     "skillVersion": "Skill 版本",
@@ -390,7 +410,9 @@
     "stagingDir": "Staging 目录：",
     "changedFiles": "变更文件：",
     "failure": "失败原因：",
-    "refPreview": "证据引用预览"
+    "refPreview": "证据引用预览",
+    "confirmReject": "拒绝此候选项？",
+    "rejectExplanation": "此操作会将候选项状态更改为已拒绝。确认前请检查证据。"
   },
   "filter": {
     "origin": "来源：",
@@ -429,7 +451,18 @@
     "running": "运行中",
     "completed": "已完成",
     "pending": "等待中",
-    "blocked": "已阻止"
+    "blocked": "已阻止",
+    "all": "全部",
+    "success": "成功",
+    "unknown": "未知",
+    "failed_retryable": "等待重试",
+    "promoted": "已晋升",
+    "rejected": "已拒绝",
+    "superseded": "已替代",
+    "committed": "已提交",
+    "committed_reconciled": "已提交并核对",
+    "failed_needs_review": "失败 · 需要审核",
+    "committing": "提交中"
   },
   "pipeline": {
     "initialize": "初始化",
@@ -438,5 +471,25 @@
     "phase-2-fallback": "工具回退",
     "analysis": "结果分析",
     "evolution": "技能演化"
+  },
+  "units": {
+    "second": "秒",
+    "minute": "分",
+    "hour": "时"
+  },
+  "harness": {
+    "agent_action": "智能体操作",
+    "tool_execution": "工具执行",
+    "input": "输入",
+    "system": "系统",
+    "state": "状态",
+    "capability": "能力",
+    "memory": "记忆",
+    "skill": "技能",
+    "model": "模型",
+    "tool_call": "工具调用",
+    "tool_result": "工具结果",
+    "artifact": "产物",
+    "outcome": "结果"
   }
 }
