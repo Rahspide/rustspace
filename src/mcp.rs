@@ -3,13 +3,15 @@
 //! Tools that must stay identical on the wire:
 //!   search_skills(query, limit) -> {"results":[{skill_id,name,description,source,score}],"count","source"}
 //!   cloud_auth_flow, cloud_browse_skills, upload_skill -> OpenSpace cloud v2
-//!   for six actions: `verify_agent_key` (`GET /smoke`), `search_skills`
-//!   (`POST /skills/search`), `fetch_skill_detail` (`GET /skills/{id}`),
-//!   `import_skill` / `import_package_bundle` (zip bundles, unpacked under
-//!   `target_dir`) and `upload_skill` (`POST /skills/upload`), see `cloud.rs`.
-//!   The rest of the cloud client — package navigation, pull projections, the
-//!   other auth flows — is not ported, and those actions report the
-//!   configuration instead of calling out (see `cloud_unavailable`).
+//!   for eight actions: `verify_agent_key` (`GET /smoke`), `recall` (`POST
+//!   /recall/search`), `pull_projection` (`POST /packages/pull`),
+//!   `search_skills` (`POST /skills/search`), `fetch_skill_detail` (`GET
+//!   /skills/{id}`), `import_skill` / `import_package_bundle` (zip bundles,
+//!   unpacked under `target_dir`) and `upload_skill` (`POST /skills/upload`),
+//!   see `cloud.rs`.
+//!   The rest of the cloud client — package navigation and the other auth
+//!   flows — is not ported, and those actions report the configuration instead
+//!   of calling out (see `cloud_unavailable`).
 //!   execute_task, fix_skill -> native, see `skills.rs`. The published input
 //!   schema and the `{"result": string}` output schema stay as the fixture has
 //!   them; both tools answer with a JSON payload in that text block.
@@ -675,8 +677,8 @@ fn cloud_unavailable(cfg: &Config) -> String {
     }
     if missing.is_empty() {
         return "cloud is configured, but this action is not ported into this build: it supports \
-                verify_agent_key, search_skills, fetch_skill_detail, import_skill, \
-                import_package_bundle and upload_skill over HTTP or HTTPS"
+                verify_agent_key, recall, pull_projection, search_skills, fetch_skill_detail, \
+                import_skill, import_package_bundle and upload_skill over HTTP or HTTPS"
             .into();
     }
     format!(
@@ -722,16 +724,19 @@ fn cloud_status(cfg: &Config) -> String {
         cloud_client: "http/api-v2",
         cloud_actions: vec![
             "verify_agent_key",
+            "recall",
+            "pull_projection",
             "search_skills",
             "fetch_skill_detail",
             "import_skill",
             "import_package_bundle",
             "upload_skill",
         ],
-        reason: "six cloud actions are ported against the address you set: key check \
-                 (GET /smoke), skill search, skill detail, skill and package bundle import, and \
-                 skill upload. Packages navigation, pull projections and the other auth flows \
-                 are not. The address may be http:// or https://; certificates are checked                   against the compiled-in Mozilla roots",
+        reason: "eight cloud actions are ported against the address you set: key check \
+                 (GET /smoke), package recall (POST /recall/search), pull projection (POST \
+                 /packages/pull), skill search, skill detail, skill and package bundle import, \
+                 and skill upload. Packages navigation and the other auth flows are not. The \
+                 address may be http:// or https://; certificates are checked                   against the compiled-in Mozilla roots",
     })
     .unwrap_or_else(|e| error_json(&format!("serialize: {e}")))
 }
@@ -835,11 +840,12 @@ fn cloud_browse_skills(cfg: &Config, args: &JsonObject) -> String {
         return status_error(&cloud_unavailable(cfg));
     }
     match action {
+        "recall" => cloud::recall(cfg, args),
+        "pull_projection" => cloud::pull_projection(cfg, args),
         "search_skills" => cloud::search_skills(cfg, args),
         "fetch_skill_detail" => cloud::fetch_skill_detail(cfg, args),
         "import_skill" => cloud::import_skill(cfg, args),
         "import_package_bundle" => cloud::import_package_bundle(cfg, args),
-        // recall and pull_projection are pipeline actions, not reads.
         _ => status_error(&cloud_unavailable(cfg)),
     }
 }
@@ -1168,7 +1174,7 @@ mod tests {
             status["reason"]
                 .as_str()
                 .unwrap()
-                .contains("six cloud actions")
+                .contains("eight cloud actions")
         );
 
         // A key is optional: `live` with an address needs nothing else.
@@ -1236,8 +1242,8 @@ mod tests {
         let import_dir =
             std::env::temp_dir().join(format!("rustspace-mcp-import-{}", std::process::id()));
         let unreachable = "cloud is configured, but this action is not ported into this build: it supports \
-             verify_agent_key, search_skills, fetch_skill_detail, import_skill, \
-             import_package_bundle and upload_skill over HTTP or HTTPS";
+             verify_agent_key, recall, pull_projection, search_skills, fetch_skill_detail, \
+             import_skill, import_package_bundle and upload_skill over HTTP or HTTPS";
         assert_eq!(
             cloud_auth_flow(
                 &cfg,
@@ -1245,15 +1251,23 @@ mod tests {
             ),
             status_error(unreachable)
         );
-        assert_eq!(
-            cloud_browse_skills(&cfg, &args(serde_json::json!({"action": "recall"}))),
-            status_error(unreachable)
-        );
-        // These three do call out, and report the failed connection instead.
+        // These call out, and report the failed connection instead.
         for payload in [
             cloud_auth_flow(
                 &cfg,
                 &args(serde_json::json!({"action": "verify_agent_key"})),
+            ),
+            cloud_browse_skills(
+                &cfg,
+                &args(serde_json::json!({"action": "recall", "query": "x"})),
+            ),
+            cloud_browse_skills(
+                &cfg,
+                &args(serde_json::json!({
+                    "action": "pull_projection",
+                    "search_id": "s_1",
+                    "package_ids": ["pk_1"],
+                })),
             ),
             cloud_browse_skills(
                 &cfg,

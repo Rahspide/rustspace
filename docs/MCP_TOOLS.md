@@ -264,7 +264,7 @@ Example response text:
 
 ## Cloud compatibility tools
 
-Settings are `RUSTSPACE_CLOUD_URL` (the address), `RUSTSPACE_CLOUD_API_KEY` (optional), `RUSTSPACE_CLOUD_AGENT_NAME`, and `RUSTSPACE_CLOUD_MODE`. The address is not baked in and no service is implied: you run the server, you name it. The wire protocol is compatible with the OpenSpace cloud API v2 — the original project's service is the source of the protocol only, and nothing here points at it. This build ports six actions: the key check, the skill search, the skill detail, the skill and package bundle import, and the skill upload. `cloud_auth_flow` with action `status` reports the configured mode and what is still missing.
+Settings are `RUSTSPACE_CLOUD_URL` (the address), `RUSTSPACE_CLOUD_API_KEY` (optional), `RUSTSPACE_CLOUD_AGENT_NAME`, and `RUSTSPACE_CLOUD_MODE`. The address is not baked in and no service is implied: you run the server, you name it. The wire protocol is compatible with the OpenSpace cloud API v2 — the original project's service is the source of the protocol only, and nothing here points at it. This build ports eight actions: the key check, package recall and pull, the skill search, the skill detail, the skill and package bundle import, and the skill upload. `cloud_auth_flow` with action `status` reports the configured mode and what is still missing.
 
 `RUSTSPACE_CLOUD_URL` is required for any call, and the API key is not: a server of your own may want no credential. With mode `off` or no URL, every cloud action stops at `cloud is not configured: set RUSTSPACE_CLOUD_URL and RUSTSPACE_CLOUD_MODE=live (see docs/CONFIGURATION.md); the API key is optional and the address is yours to choose` (only the missing settings are named) and no request leaves the process.
 
@@ -305,7 +305,7 @@ A successful check returns:
 {"status":"error","action":"verify_agent_key","ok":false,"message":"сервер отклонил запрос (401/403): the server rejected the request; set RUSTSPACE_CLOUD_API_KEY if it requires one","key_configured":false,"response_code":401,"response":{"status":"error","status_code":401,"code":"UNAUTHORIZED","message":"denied"}}
 ```
 
-Any other status or a dead connection returns the error payload described above. An unsupported action returns a `status: "error"` payload listing valid actions. The remaining actions — `bootstrap_agent_key`, `list_agents`, `login_user`, `register_user`, `rotate_agent_key` — still validate `email` (empty returns `email is required`) and then report `cloud is configured, but this action is not ported into this build: it supports verify_agent_key, search_skills, fetch_skill_detail, import_skill, import_package_bundle and upload_skill over HTTP or HTTPS`. Password, name, agent, persistence, and credentials-path values are not used.
+Any other status or a dead connection returns the error payload described above. An unsupported action returns a `status: "error"` payload listing valid actions. The remaining actions — `bootstrap_agent_key`, `list_agents`, `login_user`, `register_user`, `rotate_agent_key` — still validate `email` (empty returns `email is required`) and then report `cloud is configured, but this action is not ported into this build: it supports verify_agent_key, recall, pull_projection, search_skills, fetch_skill_detail, import_skill, import_package_bundle and upload_skill over HTTP or HTTPS`. Password, name, agent, persistence, and credentials-path values are not used.
 
 Example request:
 
@@ -370,13 +370,35 @@ Example response text:
 {"authored_metadata":{"name":"csv-row-validator","description":"Checks rows before import"},"title":"CSV row validator","summary":"Checks rows before import","package_id":"pk_3","package_path":"root/data/quality","manifest_hash":"mh_9c"}
 ```
 
-`query` and `cloud_skill_id` are required for their actions; without them the tool returns a `CLOUD_UNAVAILABLE` payload and sends nothing. `recall` and `pull_projection` are pipeline actions: they report `cloud is configured, but this action is not ported into this build: it supports verify_agent_key, search_skills, fetch_skill_detail, import_skill, import_package_bundle and upload_skill over HTTP or HTTPS` when settings are present, and the not-configured message when they are not.
+`query` and `cloud_skill_id` are required for their actions; without them the tool returns a `CLOUD_UNAVAILABLE` payload and sends nothing.
+
+#### `recall` and `pull_projection`
+
+These are the two pipeline steps before an import, so the chain is `recall → pull_projection → import_package_bundle`: recall finds packages, the pull picks the ones to take and yields their bundles, and the import writes them and points at `rustspace index`.
+
+`recall` sends `POST /api/v2/recall/search` with `request_id` (generated as `recall-<hex>`), `query` (trimmed, required), `audience` (default `requester_visible`), `limit` (validated 1–50, default 10, never clamped), and `task_id` only when given. The answer is returned as it arrives and carries the ranked `packages[]` plus the `search_id` the next step needs.
+
+Example request:
+
+```json
+{"action":"recall","query":"validate imported CSV rows","limit":5}
+```
+
+`pull_projection` sends `POST /api/v2/packages/pull` with `request_id` (generated as `package-pull-<hex>`, the original client's prefix), `search_id` from a prior `recall` (required, non-empty), `package_ids` (1–50 non-empty ids chosen from that recall), and `audience`. The answer (`pulls[]`) is returned as it arrives; each pull points at the bundle that `import_package_bundle` then writes.
+
+Example request:
+
+```json
+{"action":"pull_projection","search_id":"s_5b","package_ids":["pk_3"]}
+```
+
+A blank `query`, a `limit` outside 1–50, a blank `search_id`, an empty `package_ids`, a blank id, or more than 50 ids is refused before any request leaves, with code `CLOUD_INVALID_ARGUMENT` and a message naming the bound.
 
 #### `import_skill` and `import_package_bundle`
 
 Both download a zip and write it under `target_dir`: `import_skill` sends `GET /api/v2/skills/{cloud_skill_id}/bundle?audience=…` (120 s bound), `import_package_bundle` sends `GET /api/v2/packages/{cloud_package_id}/bundle?audience=…` (180 s bound). `audience` defaults to `requester_visible` and both ids are percent-encoded. When `target_dir` is omitted the bundle lands in `imports/` beside the index database (`RUSTSPACE_DB`'s directory), and that directory is created.
 
-Extraction is bounded and refuses anything that could land outside `target_dir`: absolute names, `..` components, backslashes, `:` and control characters in a name, and symlink entries. Every name is checked before the first byte is written, so a hostile bundle leaves the disk untouched. Limits: 64 MiB of zip, 2000 files, 32 MiB per file, 64 MiB decompressed in total. Not ported: CRC verification (the size bounds and the name checks are the gate), the local category classifiers, and the local-to-cloud mapping binding.
+Extraction is bounded and refuses anything that could land outside `target_dir`: absolute names, `..` components, backslashes, `:` and control characters in a name, and symlink entries. Every name is checked before the first byte is written, so a hostile bundle leaves the disk untouched. Each file's CRC-32 and uncompressed size are checked against the archive's central directory as it is decompressed (streamed, one file at a time); a mismatch stops the import with `CLOUD_BUNDLE_CRC` (naming the file, the expected and the actual checksum) or `CLOUD_BUNDLE_SIZE_MISMATCH`. Limits: 64 MiB of zip, 2000 files, 32 MiB per file, 64 MiB decompressed in total. Not ported: the local category classifiers and the local-to-cloud mapping binding.
 
 Example request:
 
@@ -396,7 +418,7 @@ A package subtree answers the same with `"action":"import_package_bundle"` and `
 {"action":"import_package_bundle","cloud_package_id":"pk_3","target_dir":"/data/skills/cloud"}
 ```
 
-Refusals are `status: "error"` and not retryable, with the code naming the reason: `CLOUD_BUNDLE_UNSAFE_PATH`, `CLOUD_BUNDLE_TOO_LARGE`, `CLOUD_BUNDLE_INVALID`, `CLOUD_BUNDLE_EMPTY`, `CLOUD_IMPORT_TARGET`, `CLOUD_IMPORT_WRITE`. A server error is reported in the usual shape, with `status_code`.
+Refusals are `status: "error"` and not retryable, with the code naming the reason: `CLOUD_BUNDLE_UNSAFE_PATH`, `CLOUD_BUNDLE_TOO_LARGE`, `CLOUD_BUNDLE_INVALID`, `CLOUD_BUNDLE_EMPTY`, `CLOUD_BUNDLE_CRC`, `CLOUD_BUNDLE_SIZE_MISMATCH`, `CLOUD_IMPORT_TARGET`, `CLOUD_IMPORT_WRITE`. A server error is reported in the usual shape, with `status_code`.
 
 ### `upload_skill`
 

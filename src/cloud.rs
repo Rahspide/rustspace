@@ -1,10 +1,12 @@
-//! Three cloud API reads over HTTP or HTTPS, against the address the operator set.
+//! Cloud API reads over HTTP or HTTPS, against the address the operator set.
 //!
 //! The wire protocol is the OpenSpace cloud API v2 — a compatibility target
 //! taken from `openspace/cloud/client.py` + `base.py` + `transport.py`, not a
 //! service this build points at. The base URL is `RUSTSPACE_CLOUD_URL`, and
-//! the paths are `smoke()` (`GET /api/v2/smoke`), `search_skills()` (`POST
-//! /api/v2/skills/search`), `fetch_cloud_skill()` (`GET /api/v2/skills/{id}`).
+//! the paths are `smoke()` (`GET /api/v2/smoke`), `recall()` (`POST
+//! /api/v2/recall/search`), `pull_projection()` (`POST /api/v2/packages/pull`),
+//! `search_skills()` (`POST /api/v2/skills/search`), `fetch_cloud_skill()`
+//! (`GET /api/v2/skills/{id}`).
 //! `X-API-Key` carries the credential only when one is configured; error
 //! bodies keep the server's own shape (`code|error_code|error|type`,
 //! `message|detail`, `retryable`, `field_errors`, `suggested_action`,
@@ -15,11 +17,12 @@
 //! under `target_dir`, and `upload_skill` posts a skill directory to `POST
 //! /skills/upload` as multipart, after the local trust gate and the secret
 //! scan. Extraction refuses absolute paths, `..` components and symlink
-//! entries and is bounded in count and size.
+//! entries, checks each file's CRC-32 and uncompressed size, and is bounded in
+//! count and size.
 //!
-//! Not ported: packages navigation, pull projections, telemetry, the local
-//! mapping store (so a `fix`/`derive` upload cannot resolve its parents).
-//! The key is never logged and never echoed: only its presence is reported.
+//! Not ported: packages navigation, telemetry, the local mapping store (so a
+//! `fix`/`derive` upload cannot resolve its parents). The key is never logged
+//! and never echoed: only its presence is reported.
 
 use crate::config::Config;
 use crate::index::{HttpRequest, HttpResponse, http_request};
@@ -31,6 +34,8 @@ use std::time::Duration;
 
 /// Same bound as the original client's JSON calls.
 pub(crate) const CLOUD_TIMEOUT: Duration = Duration::from_secs(30);
+/// `pull_packages` uses 60 s on the original client.
+const PULL_TIMEOUT: Duration = Duration::from_secs(60);
 /// `download_skill_bundle` / `download_package_bundle` / upload bounds.
 const SKILL_BUNDLE_TIMEOUT: Duration = Duration::from_secs(120);
 const PACKAGE_BUNDLE_TIMEOUT: Duration = Duration::from_secs(180);
@@ -344,6 +349,92 @@ pub(crate) fn fetch_skill_detail(cfg: &Config, args: &JsonObject) -> String {
     }
 }
 
+/// A bad argument, refused locally before any request goes out.
+fn invalid_argument(message: impl Into<String>) -> String {
+    failure("CLOUD_INVALID_ARGUMENT", message)
+}
+
+/// `POST /recall/search`: telemetry-covered package search (`search_packages`).
+/// `limit` is validated against 1..=50 rather than clamped, so a caller learns
+/// its bound was wrong instead of silently getting fewer results.
+pub(crate) fn recall(cfg: &Config, args: &JsonObject) -> String {
+    let Some(query) = text_arg(args, "query") else {
+        return invalid_argument("query is required for action recall");
+    };
+    let limit = args.get("limit").and_then(Value::as_i64).unwrap_or(10);
+    if !(1..=SEARCH_MAX_LIMIT).contains(&limit) {
+        return invalid_argument(format!(
+            "limit must be between 1 and {SEARCH_MAX_LIMIT}, got {limit}"
+        ));
+    }
+    let audience = text_arg(args, "audience").unwrap_or("requester_visible");
+    let mut body = json!({
+        "request_id": format!("recall-{}", random_hex()),
+        "query": query,
+        "audience": audience,
+        "limit": limit,
+    });
+    if let Some(task_id) = text_arg(args, "task_id") {
+        body["task_id"] = json!(task_id);
+    }
+    match call(cfg, "POST", "/recall/search", Some(&body)) {
+        Ok(response) => json_or_error(&response),
+        Err(failure) => failure.payload,
+    }
+}
+
+/// `POST /packages/pull`: telemetry-covered package selection
+/// (`pull_packages`). `search_id` comes from a prior `recall`; `package_ids`
+/// is the chosen subset (1..=50). The request id keeps the original client's
+/// `package-pull-` prefix.
+pub(crate) fn pull_projection(cfg: &Config, args: &JsonObject) -> String {
+    let Some(search_id) = text_arg(args, "search_id") else {
+        return invalid_argument("search_id is required for action pull_projection");
+    };
+    let Some(raw_ids) = args.get("package_ids").and_then(Value::as_array) else {
+        return invalid_argument("package_ids is required for action pull_projection");
+    };
+    let mut package_ids = Vec::with_capacity(raw_ids.len());
+    for raw in raw_ids {
+        match raw.as_str().map(str::trim).filter(|id| !id.is_empty()) {
+            Some(id) => package_ids.push(id.to_string()),
+            None => {
+                return invalid_argument(
+                    "package_ids must be non-empty strings and none may be blank",
+                );
+            }
+        }
+    }
+    if package_ids.is_empty() || package_ids.len() > SEARCH_MAX_LIMIT as usize {
+        return invalid_argument(format!(
+            "package_ids must hold between 1 and {SEARCH_MAX_LIMIT} ids, got {}",
+            package_ids.len()
+        ));
+    }
+    let audience = text_arg(args, "audience").unwrap_or("requester_visible");
+    let body = json!({
+        "request_id": format!("package-pull-{}", random_hex()),
+        "search_id": search_id,
+        "package_ids": package_ids,
+        "audience": audience,
+    });
+    let payload = body.to_string();
+    match send(
+        cfg,
+        Request {
+            method: "POST",
+            path: "/packages/pull",
+            accept: "application/json",
+            content_type: Some("application/json"),
+            body: Some(payload.as_bytes()),
+            timeout: PULL_TIMEOUT,
+        },
+    ) {
+        Ok(response) => json_or_error(&response),
+        Err(failure) => failure.payload,
+    }
+}
+
 /// `urllib.parse.quote(value, safe="")`: unreserved characters stay as they are.
 fn percent_encode(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
@@ -492,6 +583,8 @@ struct ZipEntry {
     is_symlink: bool,
     method: u16,
     compressed: usize,
+    crc: u32,
+    uncompressed: usize,
     data_start: usize,
 }
 
@@ -509,6 +602,37 @@ fn u32_at(data: &[u8], offset: usize) -> Option<u32> {
 
 fn bad_zip(message: impl Into<String>) -> String {
     failure("CLOUD_BUNDLE_INVALID", message)
+}
+
+/// The CRC-32 (IEEE) table, built at compile time so no crate is pulled in for
+/// one 256-entry lookup table.
+const CRC32_TABLE: [u32; 256] = {
+    let mut table = [0u32; 256];
+    let mut i = 0;
+    while i < 256 {
+        let mut crc = i as u32;
+        let mut bit = 0;
+        while bit < 8 {
+            crc = if crc & 1 != 0 {
+                (crc >> 1) ^ 0xEDB8_8320
+            } else {
+                crc >> 1
+            };
+            bit += 1;
+        }
+        table[i] = crc;
+        i += 1;
+    }
+    table
+};
+
+/// CRC-32 (IEEE), the checksum a zip stores per entry.
+fn crc32(data: &[u8]) -> u32 {
+    let mut crc = 0xFFFF_FFFFu32;
+    for &byte in data {
+        crc = CRC32_TABLE[((crc ^ byte as u32) & 0xFF) as usize] ^ (crc >> 8);
+    }
+    crc ^ 0xFFFF_FFFF
 }
 
 /// Central directory → local header → offset of the entry's bytes. A minimal
@@ -529,7 +653,9 @@ fn zip_entries(data: &[u8]) -> Result<Vec<ZipEntry>, String> {
         }
         let flags = u16_at(data, offset + 8).unwrap_or(0);
         let method = u16_at(data, offset + 10).unwrap_or(u16::MAX);
+        let crc = u32_at(data, offset + 16).unwrap_or(0);
         let compressed = u32_at(data, offset + 20).unwrap_or(0) as usize;
+        let uncompressed = u32_at(data, offset + 24).unwrap_or(0) as usize;
         let name_len = u16_at(data, offset + 28).unwrap_or(0) as usize;
         let extra_len = u16_at(data, offset + 30).unwrap_or(0) as usize;
         let comment_len = u16_at(data, offset + 32).unwrap_or(0) as usize;
@@ -565,6 +691,8 @@ fn zip_entries(data: &[u8]) -> Result<Vec<ZipEntry>, String> {
             name,
             method,
             compressed,
+            crc,
+            uncompressed,
             data_start,
         });
         offset = name_start + name_len + extra_len + comment_len;
@@ -616,11 +744,25 @@ fn entry_bytes(data: &[u8], entry: &ZipEntry, limit: usize) -> Result<Vec<u8>, S
     match entry.method {
         0 => out.extend_from_slice(raw),
         8 => {
+            // Read in bounded chunks: the CRC is computed as bytes arrive, so
+            // the whole archive is never materialised at once.
             let mut decoder = flate2::read::DeflateDecoder::new(raw);
-            (&mut decoder)
-                .take(limit as u64 + 1)
-                .read_to_end(&mut out)
-                .map_err(|e| bad_zip(format!("cannot decompress {}: {e}", entry.name)))?;
+            let mut chunk = [0u8; 32 * 1024];
+            loop {
+                let read = decoder
+                    .read(&mut chunk)
+                    .map_err(|e| bad_zip(format!("cannot decompress {}: {e}", entry.name)))?;
+                if read == 0 {
+                    break;
+                }
+                out.extend_from_slice(&chunk[..read]);
+                if out.len() > limit {
+                    return Err(failure(
+                        "CLOUD_BUNDLE_TOO_LARGE",
+                        format!("{} is over the {limit} byte per-file limit", entry.name),
+                    ));
+                }
+            }
         }
         other => {
             return Err(bad_zip(format!(
@@ -629,10 +771,25 @@ fn entry_bytes(data: &[u8], entry: &ZipEntry, limit: usize) -> Result<Vec<u8>, S
             )));
         }
     }
-    if out.len() > limit {
+    if out.len() != entry.uncompressed {
         return Err(failure(
-            "CLOUD_BUNDLE_TOO_LARGE",
-            format!("{} is over the {limit} byte per-file limit", entry.name),
+            "CLOUD_BUNDLE_SIZE_MISMATCH",
+            format!(
+                "{} expands to {} bytes but the bundle says {}",
+                entry.name,
+                out.len(),
+                entry.uncompressed
+            ),
+        ));
+    }
+    let actual = crc32(&out);
+    if actual != entry.crc {
+        return Err(failure(
+            "CLOUD_BUNDLE_CRC",
+            format!(
+                "{} failed its CRC check: the bundle says {:08x}, the bytes give {:08x}",
+                entry.name, entry.crc, actual
+            ),
         ));
     }
     Ok(out)
@@ -1255,6 +1412,7 @@ mod tests {
         let mut central = Vec::new();
         for (name, content, method) in entries {
             let offset = out.len() as u32;
+            let crc = crc32(content);
             let payload = if *method == 8 {
                 deflate_bytes(content)
             } else {
@@ -1265,7 +1423,7 @@ mod tests {
             out.extend_from_slice(&0u16.to_le_bytes());
             out.extend_from_slice(&method.to_le_bytes());
             out.extend_from_slice(&0u32.to_le_bytes());
-            out.extend_from_slice(&0u32.to_le_bytes());
+            out.extend_from_slice(&crc.to_le_bytes());
             out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
             out.extend_from_slice(&(content.len() as u32).to_le_bytes());
             out.extend_from_slice(&(name.len() as u16).to_le_bytes());
@@ -1279,7 +1437,7 @@ mod tests {
             central.extend_from_slice(&0u16.to_le_bytes());
             central.extend_from_slice(&method.to_le_bytes());
             central.extend_from_slice(&0u32.to_le_bytes());
-            central.extend_from_slice(&0u32.to_le_bytes());
+            central.extend_from_slice(&crc.to_le_bytes());
             central.extend_from_slice(&(payload.len() as u32).to_le_bytes());
             central.extend_from_slice(&(content.len() as u32).to_le_bytes());
             central.extend_from_slice(&(name.len() as u16).to_le_bytes());
@@ -1306,6 +1464,15 @@ mod tests {
 
     fn zip_bytes(entries: &[(&str, &[u8], u16)]) -> Vec<u8> {
         zip_modes(entries, 0o100_644)
+    }
+
+    /// Flip the CRC of the first central-directory entry, so extraction sees a
+    /// mismatch without the archive itself being malformed.
+    fn corrupt_crc(zip: &mut [u8]) {
+        let at = (0..zip.len().saturating_sub(4))
+            .find(|&i| u32_at(zip, i) == Some(ZIP_CENTRAL))
+            .expect("central header");
+        zip[at + 16] ^= 0xFF;
     }
 
     /// A minimal legacy store: one `skill_records` row for `skill_path`.
@@ -1499,6 +1666,107 @@ mod tests {
             "schema default"
         );
         assert_eq!(body["limit"], 8, "schema default");
+    }
+
+    #[test]
+    fn recall_sends_the_documented_body_and_returns_results_as_is() {
+        let seen = Seen::default();
+        let answer = r#"{"search_id":"s_1","packages":[{"cloud_package_id":"pk_1","score":0.9}]}"#;
+        let url = serve(Some(http(200, answer)), seen.clone());
+        let out: Value = serde_json::from_str(&recall(
+            &cfg(&url, KEY),
+            &args(json!({"query": "validate csv", "limit": 5, "task_id": "t_1"})),
+        ))
+        .unwrap();
+        assert_eq!(out, payload(answer));
+
+        let request = seen.last();
+        assert!(
+            request.starts_with("POST /api/v2/recall/search HTTP/1.1\r\n"),
+            "{request}"
+        );
+        let body: Value = serde_json::from_str(&seen.body()).unwrap();
+        assert_eq!(body["query"], "validate csv");
+        assert_eq!(body["limit"], 5);
+        assert_eq!(body["audience"], "requester_visible");
+        assert_eq!(body["task_id"], "t_1");
+        assert!(
+            body["request_id"].as_str().unwrap().starts_with("recall-"),
+            "{body}"
+        );
+    }
+
+    #[test]
+    fn recall_refuses_a_bad_limit_and_a_missing_query() {
+        let cfg = cfg("http://127.0.0.1:1", KEY);
+        for value in [
+            json!({"query": "x", "limit": 0}),
+            json!({"query": "x", "limit": 51}),
+            json!({"limit": 5}),
+        ] {
+            let out: Value = serde_json::from_str(&recall(&cfg, &args(value))).unwrap();
+            assert_eq!(out["code"], "CLOUD_INVALID_ARGUMENT", "{out}");
+        }
+    }
+
+    #[test]
+    fn pull_projection_sends_the_selected_ids() {
+        let seen = Seen::default();
+        let answer = r#"{"pulls":[{"cloud_package_id":"pk_1","bundle_url":"u"}]}"#;
+        let url = serve(Some(http(200, answer)), seen.clone());
+        let out: Value = serde_json::from_str(&pull_projection(
+            &cfg(&url, KEY),
+            &args(json!({"search_id": "s_1", "package_ids": ["pk_1", "pk_2"]})),
+        ))
+        .unwrap();
+        assert_eq!(out, payload(answer));
+
+        let request = seen.last();
+        assert!(
+            request.starts_with("POST /api/v2/packages/pull HTTP/1.1\r\n"),
+            "{request}"
+        );
+        let body: Value = serde_json::from_str(&seen.body()).unwrap();
+        assert_eq!(body["search_id"], "s_1");
+        assert_eq!(body["package_ids"], json!(["pk_1", "pk_2"]));
+        assert_eq!(body["audience"], "requester_visible");
+        assert!(
+            body["request_id"]
+                .as_str()
+                .unwrap()
+                .starts_with("package-pull-"),
+            "{body}"
+        );
+    }
+
+    #[test]
+    fn pull_projection_refuses_an_empty_search_id_or_bad_ids() {
+        let cfg = cfg("http://127.0.0.1:1", KEY);
+        let too_many: Vec<String> = (0..51).map(|i| format!("pk_{i}")).collect();
+        for value in [
+            json!({"search_id": "", "package_ids": ["pk_1"]}),
+            json!({"search_id": "s_1", "package_ids": []}),
+            json!({"search_id": "s_1", "package_ids": ["ok", ""]}),
+            json!({"search_id": "s_1", "package_ids": too_many}),
+            json!({"package_ids": ["pk_1"]}),
+        ] {
+            let out: Value = serde_json::from_str(&pull_projection(&cfg, &args(value))).unwrap();
+            assert_eq!(out["code"], "CLOUD_INVALID_ARGUMENT", "{out}");
+        }
+    }
+
+    #[test]
+    fn extract_checks_crc_and_size_then_writes() {
+        let root = scratch("crc");
+        let bundle = zip_bytes(&[("a.txt", b"hello crc", 0), ("b.txt", b"more bytes here", 8)]);
+        let files = extract_zip(&bundle, &root, BUNDLE_LIMITS).unwrap();
+        assert_eq!(files, vec!["a.txt".to_string(), "b.txt".to_string()]);
+
+        let mut bad = bundle.clone();
+        corrupt_crc(&mut bad);
+        let err = extract_zip(&bad, &root, BUNDLE_LIMITS).unwrap_err();
+        assert!(err.contains("CLOUD_BUNDLE_CRC"), "{err}");
+        assert!(err.contains("a.txt"), "the error names the file: {err}");
     }
 
     #[test]
