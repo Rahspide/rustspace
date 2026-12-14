@@ -430,7 +430,7 @@ claude mcp add --transport http rustspace http://127.0.0.1:8081/mcp
 
 Оба скачивают zip и пишут его содержимое в `target_dir`: `import_skill` отправляет `GET /api/v2/skills/{cloud_skill_id}/bundle?audience=…` (предел 120 с), `import_package_bundle` — `GET /api/v2/packages/{cloud_package_id}/bundle?audience=…` (предел 180 с). `audience` по умолчанию `requester_visible`, оба идентификатора кодируются процентно. Если `target_dir` не задан, пакет попадает в `imports/` рядом с базой индекса (в каталог из `RUSTSPACE_DB`), и этот каталог создаётся.
 
-Распаковка ограничена и отклоняет всё, что могло бы оказаться вне `target_dir`: абсолютные имена, компоненты `..`, обратные слэши, `:` и управляющие символы в имени, записи-символьные ссылки. Каждое имя проверяется до записи первого байта, поэтому враждебный пакет не оставляет следов на диске. Пределы: 64 МиБ zip, 2000 файлов, 32 МиБ на файл, 64 МиБ распакованного суммарно. Для каждого файла при распаковке проверяются CRC-32 и несжатый размер по центральному каталогу архива; проверка выполняется потоково, по одному файлу. Несовпадение контрольной суммы возвращает `CLOUD_BUNDLE_CRC` с именем файла, ожидаемой и фактической суммами; несовпадение размера — `CLOUD_BUNDLE_SIZE_MISMATCH`. Не перенесено: локальные классификаторы категорий и привязка соответствий локальных навыков облачным.
+Распаковка ограничена и отклоняет всё, что могло бы оказаться вне `target_dir`: абсолютные имена, компоненты `..`, обратные слэши, `:` и управляющие символы в имени, записи-символьные ссылки. Каждое имя проверяется до записи первого байта, поэтому враждебный пакет не оставляет следов на диске. Пределы: 64 МиБ zip, 2000 файлов, 32 МиБ на файл, 64 МиБ распакованного суммарно. Для каждого файла при распаковке проверяются CRC-32 и несжатый размер по центральному каталогу архива; проверка выполняется потоково, по одному файлу. Несовпадение контрольной суммы возвращает `CLOUD_BUNDLE_CRC` с именем файла, ожидаемой и фактической суммами; несовпадение размера — `CLOUD_BUNDLE_SIZE_MISMATCH`. Не перенесено: локальные классификаторы категорий.
 
 Пример запроса:
 
@@ -441,16 +441,37 @@ claude mcp add --transport http rustspace http://127.0.0.1:8081/mcp
 Пример текста ответа:
 
 ```json
-{"status":"success","action":"import_skill","api_version":"v2","audience":"requester_visible","target_dir":"/data/skills/cloud","target_dir_defaulted":false,"bundle_bytes":1841,"file_count":2,"files":["SKILL.md","refs/rows.md"],"next":"run `rustspace index` so the imported skills reach the search index","cloud_skill_id":"cs_7f21"}
+{"status":"success","action":"import_skill","api_version":"v2","audience":"requester_visible","target_dir":"/data/skills/cloud","target_dir_defaulted":false,"bundle_bytes":1841,"file_count":2,"files":["SKILL.md","refs/rows.md"],"local_skills":[{"local_skill_id":"cs_7f21__imp_1f2e3d4c","cloud_skill_id":"cs_7f21","local_path":"/data/skills/cloud","sync_state":"clean","last_pulled_at":"2026-12-14T03:47:23Z"}],"next":"run `rustspace index` so the imported skills reach the search index","cloud_skill_id":"cs_7f21"}
 ```
 
-Поддерево пакета отвечает так же, с `"action":"import_package_bundle"` и `"cloud_package_id"`:
+Поддерево пакета отвечает так же, с `"action":"import_package_bundle"` и `"cloud_package_id"`; `local_skills` содержит отдельную привязку для каждого импортированного навыка:
 
 ```json
 {"action":"import_package_bundle","cloud_package_id":"pk_3","target_dir":"/data/skills/cloud"}
 ```
 
 Отказы имеют `status: "error"` и не повторяются, а код называет причину: `CLOUD_BUNDLE_UNSAFE_PATH`, `CLOUD_BUNDLE_TOO_LARGE`, `CLOUD_BUNDLE_INVALID`, `CLOUD_BUNDLE_EMPTY`, `CLOUD_BUNDLE_CRC`, `CLOUD_BUNDLE_SIZE_MISMATCH`, `CLOUD_IMPORT_TARGET`, `CLOUD_IMPORT_WRITE`. Ошибка сервера сообщается в обычной форме, с `status_code`.
+
+#### Local-to-cloud mapping store
+
+Таблица привязок — `skill_cloud_bindings` исходного клиента в legacy-хранилище (`RUSTSPACE_LEGACY_STORE`, по умолчанию `skillrouter.db`). Укажите `openspace.db`, чтобы использовать общий файл и схему с Python-клиентом, и оба клиента увидят общие записи:
+
+| Колонка | Значение |
+|---|---|
+| `local_skill_id` | Первичный ключ: `<имя каталога>__imp_<8 hex>`, создаётся при первом импорте и сохраняется при повторных. |
+| `cloud_skill_id` | Уникальный идентификатор облачного навыка, из которого получен этот каталог. |
+| `local_path` | Абсолютный путь каталога, куда извлечён навык. |
+| `package_id_at_pull`, `package_path_at_pull`, `package_snapshot_version_at_pull` | Метаданные пакета при получении. |
+| `current_package_id`, `current_package_path` | Текущий пакет навыка. |
+| `source_cloud_skill_id`, `manifest_hash`, `local_content_hash` | Данные о происхождении загрузки. |
+| `sync_state` | `clean`, `dirty`, `conflict`, `uploaded` или `metadata_only`. |
+| `last_pulled_at`, `last_pushed_at` | Временные метки ISO-8601 UTC (`…Z`). |
+
+После успешного `import_skill` или `import_package_bundle` записывается `sync_state='clean'`, время в `last_pulled_at`, а `package_path_at_pull` и `current_package_path` получают значение `cloud_package_id`, под которым импортирован пакет. Повторный импорт обновляет строку по `local_skill_id` через upsert, не создавая дубликат. Данные, отсутствующие в ответе bundle (отдельный ID пакета, версия снимка, хеши), остаются `NULL` — значения не угадываются.
+
+Bundle навыка связывается как один навык с запрошенным cloud ID. Bundle пакета связывается отдельно для каждого каталога под `skills/`, названного cloud ID навыка, как в исходном клиенте. Bundle без одной из этих структур не создаёт привязок.
+
+Таблица позволяет загружать `fix` и `derive`: `parent_local_skill_ids` разрешаются через неё в `requested_parent_cloud_skill_ids`. Если записи нет, загрузка завершается с `CLOUD_PARENT_IDS_UNRESOLVED` и перечисляет `missing_parent_local_skill_ids`; сначала импортируйте или загрузите родительский навык. Пока не реализованы телеметрия, действия с учётной записью и sidecar-файлы `.cloud_skill.json`/`.upload_meta.json`, которые исходный клиент записывает рядом с импортированным навыком.
 
 ### `upload_skill`
 
@@ -483,7 +504,7 @@ claude mcp add --transport http rustspace http://127.0.0.1:8081/mcp
 1. **Аргументы.** `visibility` — `public` или `private` (по умолчанию `private`); `origin` — `imported`, `captured`/`capture`, `derived`/`derive` или `fixed`/`fix` (по умолчанию `imported`). Размещение задаётся либо `cloud_package_id`, либо парой `cloud_parent_package_id` и `cloud_new_package_segment` — никогда обеими формами сразу. Для origin, отличного от `fix`, размещение в пакете обязательно. `imported` и `capture` не должны нести `parent_local_skill_ids`.
 2. **Локальное доверие.** У каталога навыка должна быть запись в legacy-хранилище (`RUSTSPACE_LEGACY_STORE`, по умолчанию `skillrouter.db` рядом с индексом) с `trust_state` = `trusted` и путём, равным этому каталогу (или его `SKILL.md`). Запись ищется по сайдкару `.skill_id`, если он есть в каталоге, иначе по пути и `is_active = 1`. Хранилище, созданное до появления столбца `trust_state`, считается доверенным — так же, как в оригинале. Отказы: `SKILL_TRUST_UNKNOWN`, `SKILL_RECORD_PATH_MISMATCH`, `SKILL_NOT_TRUSTED` (с `required_trust_state` и `actual_trust_state`).
 3. **Секреты.** Каждый текстовый файл (`SKILL.md` и обычные текстовые расширения) проверяется теми же двумя детекторами, что и остальной крейт: маркерами приватных ключей и префиксов токенов из эволюционного гейта и набором шаблонов редактора. Совпадение даёт `SKILL_UPLOAD_REDACTION_BLOCKED` со списком файлов — имена файлов, никогда значения.
-4. **Сеть.** `POST /api/v2/skills/upload` как `multipart/form-data` (предел 180 с): `submitted_skill_id`, `origin_type`, `requested_visibility`, а также, если заданы, `owner_agent_id`, `requested_package_id`, `requested_parent_package_id`, `requested_new_package_segment`, `snapshot_version_used`, `content_diff`, плюс одна часть `files` на каждый файл с путём внутри каталога навыка. Сайдкары (`.skill_id`, `.cloud_skill.json`, `.upload_meta.json`) не отправляются, символьные ссылки внутри каталога пропускаются. Каталог ограничен 64 МиБ.
+4. **Сеть.** `POST /api/v2/skills/upload` как `multipart/form-data` (предел 180 с): `submitted_skill_id`, `origin_type`, `requested_visibility`, а также, если заданы, `owner_agent_id`, `requested_package_id`, `requested_parent_package_id`, `requested_new_package_segment`, `snapshot_version_used`, `content_diff`, плюс одна часть `files` на каждый файл с путём внутри каталога навыка. Для `fix` или `derive` каждое значение `parent_local_skill_ids` разрешается через хранилище привязок в облачный ID и отправляется отдельной частью `requested_parent_cloud_skill_ids`; для `derive` нужен хотя бы один родитель, для `fix` — ровно один. Сайдкары (`.skill_id`, `.cloud_skill.json`, `.upload_meta.json`) не отправляются, символьные ссылки внутри каталога пропускаются. Каталог ограничен 64 МиБ.
 
 Ответ несёт то, что вернул сервер: `cloud_skill_id`, `package_id`, `package_path`, `manifest_hash`.
 
@@ -505,7 +526,7 @@ claude mcp add --transport http rustspace http://127.0.0.1:8081/mcp
 {"status":"error","code":"SKILL_UPLOAD_REDACTION_BLOCKED","message":"skill upload blocked: secret-like content was found in skill files; remove or redact it before uploading","files":["SKILL.md"],"suggested_action":"remove_or_redact_skill_secrets_then_retry_upload_skill","retryable":false}
 ```
 
-Не перенесено: разрешение `parent_local_skill_ids` в облачные идентификаторы при загрузке `fix` или `derive` (для этого нужно локальное хранилище сопоставлений, которого эта сборка не ведёт), запись сайдкаров `.upload_meta.json` и `.cloud_skill.json` после успеха, а также серверный поиск размещения (`GET /packages/{id}/subtree-for-upload`). Описанный выше просмотр дерева — отдельный путь. Поэтому загрузка `fix`/`derive` останавливается с `CLOUD_PARENT_IDS_UNRESOLVED`.
+Не перенесено: запись сайдкаров `.upload_meta.json` и `.cloud_skill.json` после успеха, обновление строки привязки при загрузке (`sync_state='uploaded'`), а также серверный поиск размещения (`GET /packages/{id}/subtree-for-upload`). Описанный выше просмотр дерева — отдельный путь. Если родительских навыков нет в хранилище привязок, загрузка `fix`/`derive` завершается с `CLOUD_PARENT_IDS_UNRESOLVED` и перечисляет их в `missing_parent_local_skill_ids`; сначала импортируйте bundle родителя, чтобы создать привязку.
 
 ## Типичные сценарии
 

@@ -430,7 +430,7 @@ claude mcp add --transport http rustspace http://127.0.0.1:8081/mcp
 
 两者都会下载 zip 并写入 `target_dir`：`import_skill` 发送 `GET /api/v2/skills/{cloud_skill_id}/bundle?audience=…`（上限 120 秒），`import_package_bundle` 发送 `GET /api/v2/packages/{cloud_package_id}/bundle?audience=…`（上限 180 秒）。`audience` 默认为 `requester_visible`，两个标识符都做百分号编码。未给出 `target_dir` 时，包落在索引数据库旁的 `imports/`（`RUSTSPACE_DB` 所在目录），该目录会被创建。
 
-解压有上限，并拒绝任何可能落到 `target_dir` 之外的内容：绝对名称、`..` 组成、反斜杠、名称中的 `:` 和控制字符，以及符号链接条目。每个名称在写入第一个字节之前就检查，因此恶意包不会在磁盘上留下痕迹。限制：zip 64 MiB、2000 个文件、单文件 32 MiB、解压后总计 64 MiB。解压时会逐个流式处理文件，并根据 ZIP 中央目录检查 CRC-32 和解压后大小。校验和不匹配时返回 `CLOUD_BUNDLE_CRC`（包含文件名、预期值和实际值）；大小不匹配时返回 `CLOUD_BUNDLE_SIZE_MISMATCH`。尚未移植：本地类别分类器，以及本地技能与云端技能之间的映射绑定。
+解压有上限，并拒绝任何可能落到 `target_dir` 之外的内容：绝对名称、`..` 组成、反斜杠、名称中的 `:` 和控制字符，以及符号链接条目。每个名称在写入第一个字节之前就检查，因此恶意包不会在磁盘上留下痕迹。限制：zip 64 MiB、2000 个文件、单文件 32 MiB、解压后总计 64 MiB。解压时会逐个流式处理文件，并根据 ZIP 中央目录检查 CRC-32 和解压后大小。校验和不匹配时返回 `CLOUD_BUNDLE_CRC`（包含文件名、预期值和实际值）；大小不匹配时返回 `CLOUD_BUNDLE_SIZE_MISMATCH`。尚未移植：本地类别分类器。
 
 请求示例：
 
@@ -441,16 +441,43 @@ claude mcp add --transport http rustspace http://127.0.0.1:8081/mcp
 响应文本示例：
 
 ```json
-{"status":"success","action":"import_skill","api_version":"v2","audience":"requester_visible","target_dir":"/data/skills/cloud","target_dir_defaulted":false,"bundle_bytes":1841,"file_count":2,"files":["SKILL.md","refs/rows.md"],"next":"run `rustspace index` so the imported skills reach the search index","cloud_skill_id":"cs_7f21"}
+{"status":"success","action":"import_skill","api_version":"v2","audience":"requester_visible","target_dir":"/data/skills/cloud","target_dir_defaulted":false,"bundle_bytes":1841,"file_count":2,"files":["SKILL.md","refs/rows.md"],"local_skills":[{"local_skill_id":"cs_7f21__imp_1f2e3d4c","cloud_skill_id":"cs_7f21","local_path":"/data/skills/cloud","sync_state":"clean","last_pulled_at":"2026-12-14T03:47:23Z"}],"next":"run `rustspace index` so the imported skills reach the search index","cloud_skill_id":"cs_7f21"}
 ```
 
-包子树以相同形式应答，只是换成 `"action":"import_package_bundle"` 和 `"cloud_package_id"`：
+包子树的响应格式相同，只是改用 `"action":"import_package_bundle"` 和 `"cloud_package_id"`；`local_skills` 会为每个导入的技能列出一条绑定：
 
 ```json
 {"action":"import_package_bundle","cloud_package_id":"pk_3","target_dir":"/data/skills/cloud"}
 ```
 
 拒绝时返回 `status: "error"` 且不可重试，代码说明原因：`CLOUD_BUNDLE_UNSAFE_PATH`、`CLOUD_BUNDLE_TOO_LARGE`、`CLOUD_BUNDLE_INVALID`、`CLOUD_BUNDLE_EMPTY`、`CLOUD_BUNDLE_CRC`、`CLOUD_BUNDLE_SIZE_MISMATCH`、`CLOUD_IMPORT_TARGET`、`CLOUD_IMPORT_WRITE`。服务器错误按通常形状报告，并带有 `status_code`。
+
+#### 本地到云端的绑定存储
+
+导入成功后会在 `local_skills` 中返回绑定记录：
+
+```json
+{"local_skill_id":"cs_a__imp_1f2e3d4c","cloud_skill_id":"cs_a","local_path":"/data/skills/cloud/skills/cs_a","sync_state":"clean","last_pulled_at":"2026-12-14T03:47:23Z"}
+```
+
+该表为原客户端的 `skill_cloud_bindings`，保存在旧版存储中（`RUSTSPACE_LEGACY_STORE`，默认为 `skillrouter.db`）。将其指向 `openspace.db`，即可与 Python 客户端共用文件和 schema，双方都能读取相同记录：
+
+| 列 | 含义 |
+|---|---|
+| `local_skill_id` | 主键：`<目录名>__imp_<8 hex>`，首次导入时生成，后续导入保留。 |
+| `cloud_skill_id` | 此本地目录来源的唯一云端技能 ID。 |
+| `local_path` | 技能解压到的绝对目录路径。 |
+| `package_id_at_pull`、`package_path_at_pull`、`package_snapshot_version_at_pull` | 拉取时的包元数据。 |
+| `current_package_id`、`current_package_path` | 技能当前所属的包。 |
+| `source_cloud_skill_id`、`manifest_hash`、`local_content_hash` | 上传来源信息。 |
+| `sync_state` | `clean`、`dirty`、`conflict`、`uploaded` 或 `metadata_only`。 |
+| `last_pulled_at`、`last_pushed_at` | ISO-8601 UTC（`…Z`）时间戳。 |
+
+`import_skill` 或 `import_package_bundle` 成功后会写入记录：`sync_state='clean'`，`last_pulled_at` 为当前时间，`package_path_at_pull` 和 `current_package_path` 设置为导入该包时使用的 `cloud_package_id`。再次导入会按 `local_skill_id` upsert 更新记录，而非重复插入。bundle 响应未提供的信息（单独的包 ID、快照版本、哈希）会保持 `NULL`，不会推测补齐。
+
+技能 bundle 作为单个技能绑定（其云端 ID 即请求中的 ID）。包 bundle 则按 `skills/` 下每个以云端技能 ID 命名的目录分别建立绑定，与原客户端读写的布局一致。不符合这两种结构的 bundle 不会建立绑定。
+
+该表使 `fix` 和 `derive` 上传能够工作：通过它将 `parent_local_skill_ids` 解析为请求中的 `requested_parent_cloud_skill_ids`。缺少记录时仍返回 `CLOUD_PARENT_IDS_UNRESOLVED`，并列出 `missing_parent_local_skill_ids`；请先导入或上传父技能。尚缺遥测、账户操作，以及原客户端会写在已导入技能旁的 `.cloud_skill.json`/`.upload_meta.json` sidecar 文件。
 
 ### `upload_skill`
 
@@ -483,7 +510,7 @@ claude mcp add --transport http rustspace http://127.0.0.1:8081/mcp
 1. **参数。** `visibility` 必须是 `public` 或 `private`（默认 `private`）；`origin` 必须是 `imported`、`captured`/`capture`、`derived`/`derive` 或 `fixed`/`fix`（默认 `imported`）。放置方式是 `cloud_package_id`，或者 `cloud_parent_package_id` 加 `cloud_new_package_segment`——绝不同时使用两种形式。非 `fix` 的 origin 必须有包放置。`imported` 和 `capture` 不得携带 `parent_local_skill_ids`。
 2. **本地信任。** 技能目录必须在旧版存储（`RUSTSPACE_LEGACY_STORE`，默认为索引旁的 `skillrouter.db`）中有一条记录，其 `trust_state` 为 `trusted`，且 `path` 指向该目录（或其 `SKILL.md`）。目录中存在 `.skill_id` 边车文件时按它查找，否则按路径加 `is_active = 1` 查找。早于 `trust_state` 列的存储视为可信，这与原实现一致。拒绝：`SKILL_TRUST_UNKNOWN`、`SKILL_RECORD_PATH_MISMATCH`、`SKILL_NOT_TRUSTED`（带 `required_trust_state` 和 `actual_trust_state`）。
 3. **密钥。** 每个文本文件（`SKILL.md` 与常见文本扩展名）都用与 crate 其余部分相同的两个检测器扫描：演进关卡的私钥与令牌前缀标记，以及脱敏器的模式集。命中时返回 `SKILL_UPLOAD_REDACTION_BLOCKED` 和文件列表——只有文件名，绝不含具体值。
-4. **网络。** `POST /api/v2/skills/upload`，形式为 `multipart/form-data`（上限 180 秒）：`submitted_skill_id`、`origin_type`、`requested_visibility`，以及给出时的 `owner_agent_id`、`requested_package_id`、`requested_parent_package_id`、`requested_new_package_segment`、`snapshot_version_used`、`content_diff`，外加每个文件一个以其在技能目录内路径命名的 `files` 部分。边车文件（`.skill_id`、`.cloud_skill.json`、`.upload_meta.json`）不发送，目录内的符号链接被跳过。目录上限为 64 MiB。
+4. **网络。** `POST /api/v2/skills/upload`，形式为 `multipart/form-data`（上限 180 秒）：`submitted_skill_id`、`origin_type`、`requested_visibility`，以及给出时的 `owner_agent_id`、`requested_package_id`、`requested_parent_package_id`、`requested_new_package_segment`、`snapshot_version_used`、`content_diff`，外加每个文件一个以其在技能目录内路径命名的 `files` 部分。`fix` 或 `derive` 类型会通过绑定存储将每个 `parent_local_skill_ids` 解析为云端 ID，并为每个父技能发送一个 `requested_parent_cloud_skill_ids` 部分；`derive` 至少需要一个父技能，`fix` 则必须且只能有一个。边车文件（`.skill_id`、`.cloud_skill.json`、`.upload_meta.json`）不发送，目录内的符号链接被跳过。目录上限为 64 MiB。
 
 应答包含服务器返回的内容：`cloud_skill_id`、`package_id`、`package_path`、`manifest_hash`。
 
@@ -505,7 +532,7 @@ claude mcp add --transport http rustspace http://127.0.0.1:8081/mcp
 {"status":"error","code":"SKILL_UPLOAD_REDACTION_BLOCKED","message":"skill upload blocked: secret-like content was found in skill files; remove or redact it before uploading","files":["SKILL.md"],"suggested_action":"remove_or_redact_skill_secrets_then_retry_upload_skill","retryable":false}
 ```
 
-尚未移植：为 `fix` 或 `derive` 上传将 `parent_local_skill_ids` 解析为云端 ID（需要此构建未维护的本地映射存储）、成功后写入 `.upload_meta.json` 和 `.cloud_skill.json` 边车文件，以及服务器端放置位置查询（`GET /packages/{id}/subtree-for-upload`）。上文的包树读取是另一条浏览路径。因此 `fix`/`derive` 上传会以 `CLOUD_PARENT_IDS_UNRESOLVED` 停止。
+尚未移植：成功后写入 `.upload_meta.json` 和 `.cloud_skill.json` 边车文件、更新绑定记录的上传状态（`sync_state='uploaded'`），以及服务器端放置位置查询（`GET /packages/{id}/subtree-for-upload`）；上文的包树读取是另一条浏览路径。若 `fix`/`derive` 上传所需的父技能不在绑定存储中，仍会以 `CLOUD_PARENT_IDS_UNRESOLVED` 停止，并列出 `missing_parent_local_skill_ids`。先导入父技能 bundle 即可建立绑定。
 
 ## 常见工作流程
 
