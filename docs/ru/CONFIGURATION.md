@@ -56,6 +56,7 @@ RustSpace считывает переменные окружения при за
 | `RUSTSPACE_LEGACY_STORE` | `SKILLROUTER_LEGACY_STORE` | `$XDG_DATA_HOME/rustspace/skillrouter.db` | Совместимые с OpenSpace реестр и хранилище траекторий. Укажите `openspace.db`, чтобы использовать общий файл с Python-клиентом. | `src/config.rs` |
 | `RUSTSPACE_EVOLUTION_EVIDENCE_DB_PATH` | `SKILLROUTER_EVOLUTION_EVIDENCE_DB_PATH` | `evidence.db` рядом с legacy-хранилищем | Путь к базе доказательств и эволюции. | `src/config.rs`; `src/dashboard.rs` |
 | `RUSTSPACE_EVOLUTION_STORAGE_ROOT` | `SKILLROUTER_EVOLUTION_STORAGE_ROOT` | `evolution` рядом с legacy-хранилищем | Базовый каталог; для явно заданного корня RustSpace добавляет `.openspace/evolution`. | `src/config.rs` |
+| `RUSTSPACE_EVOLVED_DIR` | `SKILLROUTER_EVOLVED_DIR` | `evolved-skills` рядом с legacy-хранилищем | Каталог для навыков, созданных эволюцией. Автоматически добавляется к корням навыков и индексируется вместе с курируемыми корнями; создаётся при первом `evolve --apply`. Курируемые корни могут оставаться доступными только для чтения. | `src/config.rs`; `src/evolution_authoring.rs` |
 | `RUSTSPACE_WORKFLOW_ROOTS` | `SKILLROUTER_WORKFLOW_ROOTS` | Тот же корень, в который пишет рекордер: `RUSTSPACE_RECORDINGS_DIR`, иначе `recordings` рядом с legacy-хранилищем | Корни, разделённые запятыми; используются для поиска записей рабочих процессов на страницах панели. Явное значение полностью заменяет корень по умолчанию. | `src/dashboard.rs` |
 | `RUSTSPACE_RECORDINGS_DIR` | `SKILLROUTER_RECORDINGS_DIR` | `recordings` рядом с legacy-хранилищем | Каталог записей задач. | `src/recording.rs` |
 | `RUSTSPACE_EVOLUTION_ALLOWED_READ_ROOTS` | `SKILLROUTER_EVOLUTION_ALLOWED_READ_ROOTS` | Не задано | Дополнительные корни, разрешённые для предварительного просмотра доказательств; разделяются двоеточиями. | `src/dashboard.rs` |
@@ -129,7 +130,7 @@ EMBEDDING_API_KEY=replace-with-a-private-key
 
 ## Конфигурация контейнера
 
-Файл Compose из репозитория переопределяет обработчики и пути данных для контейнера. Он задаёт `RUSTSPACE_DIRS=/skills`, `RUSTSPACE_DB=/data/index.db`, `RUSTSPACE_LEGACY_STORE=/data/skillrouter.db` и `RUSTSPACE_EVOLUTION_EVIDENCE_DB_PATH=/data/evidence.db`. Он подключает постоянный том в `/data`, а каталог навыков хоста — в `/skills` только для чтения.
+Файл Compose из репозитория переопределяет обработчики и пути данных для контейнера. Он задаёт `RUSTSPACE_DIRS=/skills`, `RUSTSPACE_DB=/data/index.db`, `RUSTSPACE_LEGACY_STORE=/data/skillrouter.db`, `RUSTSPACE_EVOLUTION_EVIDENCE_DB_PATH=/data/evidence.db` и `RUSTSPACE_EVOLVED_DIR=/data/evolved-skills`. Постоянный том подключается в `/data`, а каталог курируемых навыков хоста — в `/skills` только для чтения; эволюция записывает новые навыки в доступный для записи том данных.
 
 Compose задаёт внутри контейнера `RUSTSPACE_MCP_ADDR=0.0.0.0:8081` и `RUSTSPACE_DASHBOARD_ADDR=0.0.0.0:7788`. Публикация портов хоста остаётся `127.0.0.1:8081:8081` и `127.0.0.1:7788:7788`. Эти настройки описывают разные сетевые уровни: контейнер принимает соединения на своих интерфейсах, а опубликованные порты хоста доступны только через loopback.
 
@@ -139,7 +140,7 @@ Compose задаёт внутри контейнера `RUSTSPACE_MCP_ADDR=0.0.0
 
 По умолчанию `XDG_DATA_HOME` равна `$HOME/.local/share`; если не задана и `HOME`, код использует `.` как резервный домашний каталог. Три стандартных корня навыков формируются добавлением к этому значению `.agents/skills`, `.claude/skills` и `.local/optional-skills`.
 
-По умолчанию база legacy-хранилища находится в `rustspace/skillrouter.db` внутри каталога данных. Если путь не переопределён, база доказательств `evidence.db` находится рядом с базой legacy-хранилища. Если путь не переопределён, каталог эволюции `evolution` также находится рядом с этой базой. Явно заданный `RUSTSPACE_EVOLUTION_STORAGE_ROOT` считается базовым путём, к которому RustSpace добавляет `.openspace/evolution`.
+По умолчанию база legacy-хранилища находится в `rustspace/skillrouter.db` внутри каталога данных. Если путь не переопределён, база доказательств `evidence.db` находится рядом с базой legacy-хранилища. Если путь не переопределён, каталог эволюции `evolution` также находится рядом с этой базой. Явно заданный `RUSTSPACE_EVOLUTION_STORAGE_ROOT` считается базовым путём, к которому RustSpace добавляет `.openspace/evolution`. Каталог созданных эволюцией навыков по умолчанию — `evolved-skills` рядом с legacy-хранилищем (в Compose — `/data/evolved-skills`). Он автоматически добавляется к корням навыков и индексируется вместе с ними; каталог создаётся при первом `evolve --apply`.
 
 По умолчанию база индекса находится в `rustspace/index.db` внутри каталога данных. Она остаётся отдельной от базы legacy-хранилища. При переносе данных задайте оба пути; изменение пути индекса не переносит существующие файлы баз данных.
 

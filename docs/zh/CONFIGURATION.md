@@ -56,6 +56,7 @@ MCP 令牌保护主 `/mcp` 路由。内部监听器不会接收令牌，因此�
 | `RUSTSPACE_LEGACY_STORE` | `SKILLROUTER_LEGACY_STORE` | `$XDG_DATA_HOME/rustspace/skillrouter.db` | 与 OpenSpace 兼容的注册表和轨迹存储。将其指向 `openspace.db`，即可与 Python 客户端共用存储。 | `src/config.rs` |
 | `RUSTSPACE_EVOLUTION_EVIDENCE_DB_PATH` | `SKILLROUTER_EVOLUTION_EVIDENCE_DB_PATH` | 旧版存储旁的 `evidence.db` | 证据和演进数据库路径。 | `src/config.rs`；`src/dashboard.rs` |
 | `RUSTSPACE_EVOLUTION_STORAGE_ROOT` | `SKILLROUTER_EVOLUTION_STORAGE_ROOT` | 旧版存储旁的 `evolution` | 基础目录；显式指定根目录时，RustSpace 会追加 `.openspace/evolution`。 | `src/config.rs` |
+| `RUSTSPACE_EVOLVED_DIR` | `SKILLROUTER_EVOLVED_DIR` | 旧版存储旁的 `evolved-skills` | 存放演进所创建技能的目录。会自动加入技能根目录，并与已整理根目录一同索引；首次执行 `evolve --apply` 时创建。已整理根目录可以保持只读。 | `src/config.rs`；`src/evolution_authoring.rs` |
 | `RUSTSPACE_WORKFLOW_ROOTS` | `SKILLROUTER_WORKFLOW_ROOTS` | 与记录器写入的根目录相同：`RUSTSPACE_RECORDINGS_DIR`，否则为旧版存储旁的 `recordings` | 以逗号分隔的根目录，用于在仪表板视图中发现工作流记录。显式设置的值会完全替换默认根目录。 | `src/dashboard.rs` |
 | `RUSTSPACE_RECORDINGS_DIR` | `SKILLROUTER_RECORDINGS_DIR` | 旧版存储旁的 `recordings` | 任务记录输出目录。 | `src/recording.rs` |
 | `RUSTSPACE_EVOLUTION_ALLOWED_READ_ROOTS` | `SKILLROUTER_EVOLUTION_ALLOWED_READ_ROOTS` | 未设置 | 以冒号分隔的额外根目录，允许用于预览证据。 | `src/dashboard.rs` |
@@ -129,7 +130,7 @@ EMBEDDING_API_KEY=replace-with-a-private-key
 
 ## 容器配置
 
-仓库中的 Compose 服务会覆盖容器内的监听器和数据路径。它设置 `RUSTSPACE_DIRS=/skills`、`RUSTSPACE_DB=/data/index.db`、`RUSTSPACE_LEGACY_STORE=/data/skillrouter.db` 和 `RUSTSPACE_EVOLUTION_EVIDENCE_DB_PATH=/data/evidence.db`。服务会在 `/data` 挂载持久化卷，并在 `/skills` 以只读方式挂载主机技能目录。
+仓库中的 Compose 服务会覆盖容器内的监听器和数据路径。它设置 `RUSTSPACE_DIRS=/skills`、`RUSTSPACE_DB=/data/index.db`、`RUSTSPACE_LEGACY_STORE=/data/skillrouter.db`、`RUSTSPACE_EVOLUTION_EVIDENCE_DB_PATH=/data/evidence.db` 和 `RUSTSPACE_EVOLVED_DIR=/data/evolved-skills`。服务会在 `/data` 挂载持久化卷，并在 `/skills` 以只读方式挂载已整理的主机技能根目录；演进会将新技能写入可写的数据卷。
 
 Compose 在容器内设置 `RUSTSPACE_MCP_ADDR=0.0.0.0:8081` 和 `RUSTSPACE_DASHBOARD_ADDR=0.0.0.0:7788`。主机端口发布配置仍为 `127.0.0.1:8081:8081` 和 `127.0.0.1:7788:7788`。这些设置描述不同的网络层：容器在其网络接口上监听，而主机仅在回环地址公开已发布端口。
 
@@ -139,7 +140,7 @@ Compose 会从主机变量获取模型 URL 和模型名称，缺少时传入空�
 
 `XDG_DATA_HOME` 默认为 `$HOME/.local/share`；若 `HOME` 也未设置，代码会使用 `.` 作为主目录备用值。三个标准技能根目录由该主目录与 `.agents/skills`、`.claude/skills` 和 `.local/optional-skills` 拼接而成。
 
-旧版数据库默认位于数据主目录下的 `rustspace/skillrouter.db`。除非显式覆盖，证据数据库为旧版数据库旁的 `evidence.db`。除非显式覆盖，演进目录为该数据库旁的 `evolution`。若显式设置 `RUSTSPACE_EVOLUTION_STORAGE_ROOT`，RustSpace 会将 `.openspace/evolution` 追加到该基础路径。
+旧版数据库默认位于数据主目录下的 `rustspace/skillrouter.db`。除非显式覆盖，证据数据库为旧版数据库旁的 `evidence.db`。除非显式覆盖，演进目录为该数据库旁的 `evolution`。若显式设置 `RUSTSPACE_EVOLUTION_STORAGE_ROOT`，RustSpace 会将 `.openspace/evolution` 追加到该基础路径。演进所创建技能的默认目录是旧版存储旁的 `evolved-skills`（Compose 中为 `/data/evolved-skills`）。该目录会自动加入技能根目录并参与索引；首次执行 `evolve --apply` 时创建。
 
 索引数据库默认位于数据主目录下的 `rustspace/index.db`，与旧版数据库相互独立。迁移数据时请明确设置两个路径；更改索引路径不会迁移现有数据库文件。
 

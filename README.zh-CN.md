@@ -46,7 +46,7 @@ git clone https://github.com/Rahspide/rustspace.git && cd rustspace && ./scripts
 
 <details><summary>手动安装</summary>
 
-Compose 文件将 MCP 发布在 `127.0.0.1:8081`，将仪表板发布在 `127.0.0.1:7788`。打开 `http://127.0.0.1:7788/` 查看仪表板。在 `.env` 中设置 `SKILLS_DIR` 可扫描其他技能目录；默认值为 `./fixtures/demo-skills`。
+Compose 文件将 MCP 发布在 `127.0.0.1:8081`，将仪表板发布在 `127.0.0.1:7788`。打开 `http://127.0.0.1:7788/` 查看仪表板。在 `.env` 中设置 `SKILLS_DIR` 可扫描其他技能目录；默认值为 `./fixtures/demo-skills`。该挂载为只读：演进创建的技能写入 `/data/evolved-skills`（可通过 `RUSTSPACE_EVOLVED_DIR` 覆盖），并与已整理根目录一同索引。
 
 配置了 `RUSTSPACE_MCP_TOKEN` 时，MCP 监听器会拒绝没有有效 bearer 令牌的请求。未设置令牌则不进行身份验证，因此在将 MCP 暴露到受信任的本地环境之外之前，请配置一个非空令牌。`RUSTSPACE_MCP_ALLOWED_HOSTS` 用于添加接受的 Host 值；Compose 允许 `localhost:8081` 和 `127.0.0.1:8081`。可选的 `RUSTSPACE_MCP_INTERNAL_ADDR` 会启动一个不带令牌身份验证的独立监听器；请仅将其绑定到受信任的网络接口。
 

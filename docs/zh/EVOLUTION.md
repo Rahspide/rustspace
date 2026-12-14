@@ -11,7 +11,7 @@
 3. **候选策略与准入。** FIX 针对现有技能；DERIVED 提议父技能的变体；CAPTURED 提议新技能。分诊可以拒绝、延期或准入。DERIVED 需要父项/差异证据：分析器会将与父项的差异记录在建议的结构化 `divergence` 字段中，门槛检查读取该字段，而非自由文本 `summary`。FIX 准入需要五个证据引用（`src/evolution_triage.rs`）：`missing_target_skill`、`missing_skill_file_ref`、`missing_skill_lifecycle_ref`、`missing_failure_evidence`，以及针对具体目标的 `unknown_target_skill:<id>`。DERIVED 需要 `missing_parent_skill`、`missing_parent_skill_file_ref` 或 `unknown_parent_skill:<id>`。CAPTURED 需要 `missing_capture_contract` 及契约字段自身的令牌。遇到这些问题时，候选项会以 `admission_rejected` 状态暂停，令牌保存在 `needed_evidence_json` 中。`evolve --admit ID|all` 会重新检查并报告 `selected`、`admitted`、`refused`。显式操作员命令 `evolve --admit <id>` 是针对单个候选项的覆盖操作：无论候选项因何被阻止，都会准入 pending 候选项；各门槛的判定仍作为警告保留在准入记录中，并将候选项设为 `awaiting_authoring`，之后由下一次 `--drain` 执行编写。`evolve --admit all` 仍执行全部门槛，只能选择因 provisional-evolution 原因而暂停的候选项。`--source-validated` 是操作员的明确声明，不是证据。
 4. **编写与验证。** `evolve --drain` 为已准入的候选项编写内容。验证会检查元数据、正文、净化处理和操作专属约束；目标必须位于已配置技能根目录之下。FIX 保留 frontmatter 语义并限制大小。CAPTURED 在应用前必须获得语义批准。FIX 的语义审核可选，且仅产生警告。行为评估默认禁用；内置工作器无法批准内容。
 5. **暂存。** 产物和元数据写入演进存储根目录下的 `staging/stage_<id>/`；证据存储保留编写、验证和操作记录。应用前应审核暂存文件、验证记录和证据。
-6. **显式应用。** `evolve --apply ID|all` 会检查暂存内容和当前基准哈希。FIX 会先备份，再替换 `SKILL.md`；创建操作会拒绝已存在的目标，并通过临时同级目录安装。基准哈希过期时会拒绝操作。应用不会刷新搜索索引；之后运行 `rustspace index`。
+6. **显式应用。** `evolve --apply ID|all` 会检查暂存内容和当前基准哈希。FIX 会先备份，再替换 `SKILL.md`；创建操作会拒绝已存在的目标，并通过临时同级目录安装。DERIVED 和 CAPTURED 创建的新技能写入 `RUSTSPACE_EVOLVED_DIR`（旧版存储旁的 `evolved-skills`，Compose 中为 `/data/evolved-skills`），不会写到父技能旁边：已整理的技能根目录保持只读。目标 FIX 位于只读根目录时，会在写入前拒绝并说明路径和原因。应用被拒绝或失败时，错误原因保存在 `evolution_actions.failure_reason`，`commit_status` 设为 `failed`；`evolve --apply ID` 会重试失败操作，而 `--apply all` 只选择 `staged` 操作。应用不会刷新搜索索引；新技能目录已包含在自动扫描根目录中，因此之后运行 `rustspace index` 或等待计划重建索引。
 7. **回滚。** 停止写入程序后恢复记录的文件备份，再协调注册表和证据版本谱系。只恢复文件不会回滚数据库记录。要完整回滚，应恢复一致的数据库和文件快照，再重建索引。
 8. **重试分析。** 过期或失败的分析行可由 `evolve --drain` 再次处理；原始任务报告仍会保留。模型失败会明确报告，不会静默晋级。
 
@@ -45,6 +45,6 @@ FIX 会更改现有目标，需要确定技能，并提供技能文件和生命�
 
 ## 应用与回滚规范
 
-执行 `evolve --apply` 前，审核确切的暂存文件、候选决策、验证结果、允许的目标路径和基准哈希。应用会拒绝过期内容或冲突的目标。FIX 会在替换前创建带时间戳的备份；创建操作通过临时同级目录安装，并拒绝已存在的目标。进行多文件运维变更前，保存数据库和技能根目录备份。回滚时先停止相互竞争的写入程序，再恢复匹配的文件备份；若还需回退版本谱系，则恢复一致的数据库快照。应用或恢复后都要重新索引，以协调搜索数据。
+执行 `evolve --apply` 前，审核确切的暂存文件、候选决策、验证结果、允许的目标路径和基准哈希。应用会拒绝过期内容或冲突的目标。应用被拒绝或失败时，错误原因保存在 `evolution_actions.failure_reason`，`commit_status` 设为 `failed`；`evolve --apply ID` 会重试失败操作，而 `--apply all` 只选择 `staged` 操作。FIX 会在替换前创建带时间戳的备份；创建操作通过临时同级目录安装，并拒绝已存在的目标。进行多文件运维变更前，保存数据库和技能根目录备份。回滚时先停止相互竞争的写入程序，再恢复匹配的文件备份；若还需回退版本谱系，则恢复一致的数据库快照。应用或恢复后都要重新索引，以协调搜索数据。
 
 计划的演进服务只运行 drain/编写流程，无法更改活动技能文件。只有操作员显式发出应用命令，才会越过暂存边界。
