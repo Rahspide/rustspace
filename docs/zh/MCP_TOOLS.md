@@ -260,11 +260,13 @@ claude mcp add --transport http rustspace http://127.0.0.1:8081/mcp
 {"status":"recorded","task_id":"task_0123456789abcdef01234567","analyzed":true}
 ```
 
-`task_id` 会去除首尾空白，且不能为空。除 `success` 或 `failed` 以外的状态都会返回错误。任务不存在时返回 `{"error":"unknown task_id: ...","status":"error"}`。分析最多运行 60 秒。分析发现建议时，会尽力将其提交至演进流程；提交失败不会使已记录的报告失效。
+`task_id` 会去除首尾空白，且不能为空。除 `success` 或 `failed` 以外的状态都会返回错误。任务不存在时返回 `{"error":"unknown task_id: ...","status":"error"}`。分析最多运行 60 秒。分析发现建议时，会尽力将其提交至演进流程；提交失败不会使已记录的报告失效。设置 `RUSTSPACE_CLOUD_TELEMETRY=on` 且云端已配置时，报告还会发送 `task-reported` 事件，包含 `status`、`task_id`、`request_id`、`occurred_at`，以及 `redaction_level: "redacted"` 和 `redaction_performed_by: "client"`。不会发送摘要或详情。发送失败只记入 debug 日志，不影响响应；未设置标志或设为 `off` 时不会访问网络。
 
 ## 云端兼容工具
 
-云端设置包括 `RUSTSPACE_CLOUD_URL`（地址）、`RUSTSPACE_CLOUD_API_KEY`（可选）、`RUSTSPACE_CLOUD_AGENT_NAME` 和 `RUSTSPACE_CLOUD_MODE`。地址不内置，也不暗示任何服务：服务器由你运行，名称由你给出。协议兼容 OpenSpace cloud API——原项目的服务只是协议来源，此构建中的任何内容都不指向它。本次移植十八项操作：账户与智能体密钥调用（`register_user`、`login_user`、`bootstrap_agent_key`、`list_agents`、`create_agent`、`rotate_agent_key`、`auth_me`）、密钥校验、包召回与拉取（`recall` 和 `pull_projection`）、浏览包树（`package_root`、`package_children`、`domain_index`）、技能搜索与详情查询、bundle 导入及技能上传。本地绑定存储也已移植。遥测和服务器端上传位置查询（`subtree-for-upload`）尚未移植。`cloud_auth_flow` 的 `status` 操作会报告模式和缺少的设置。
+云端设置包括 `RUSTSPACE_CLOUD_URL`（地址）、`RUSTSPACE_CLOUD_API_KEY`（可选）、`RUSTSPACE_CLOUD_AGENT_NAME`、`RUSTSPACE_CLOUD_MODE` 和 `RUSTSPACE_CLOUD_TELEMETRY`（默认 `off`）。地址不内置，也不暗示任何服务：服务器由你运行，名称由你给出。协议兼容 OpenSpace cloud API——原项目的服务只是协议来源，此构建中的任何内容都不指向它。本次移植二十项操作：账户与智能体密钥调用（`register_user`、`login_user`、`bootstrap_agent_key`、`list_agents`、`create_agent`、`rotate_agent_key`、`auth_me`）、密钥校验、包召回与包树浏览（`recall`、`pull_projection`、`package_root`、`package_children`、`domain_index`、`subtree_for_upload`）、技能搜索与详情、bundle 导入、技能上传及遥测事件。唯一尚未移植的是任务轨迹工件上传（`POST /api/v2/telemetry/task-trace-artifacts`，multipart）。`cloud_auth_flow` 的 `status` 操作会报告模式和缺少的设置。
+
+自动遥测仅在显式启用时发送：未设置 `RUSTSPACE_CLOUD_TELEMETRY` 或设为 `off` 时，`report_task_result` 和 `evolve --apply` 不发送任何内容。原客户端自行发送遥测，且没有对应工具；`cloud_telemetry` 是此构建新增的工具。自动事件正文包含 `status`、（存在时的）`task_id`、`request_id`、`occurred_at` 和原客户端的脱敏默认值；不会包含摘要、详情或技能文本。发送失败只记入 debug 日志，不影响工具响应。
 
 所有调用都需要 `RUSTSPACE_CLOUD_URL`，但 API 密钥不是必需项：自建服务器可能不要求凭据。模式为 `off` 或没有地址时，所有云端操作都停在 `cloud is not configured: set RUSTSPACE_CLOUD_URL and RUSTSPACE_CLOUD_MODE=live (see docs/CONFIGURATION.md); the API key is optional and the address is yours to choose`（只列出真正缺少的设置），不会有任何请求离开进程。
 
@@ -360,6 +362,7 @@ bootstrap、create 或 rotate 响应中的 `api_key` 是唯一副本：服务器
 | `search_id` | string 或 null | 否 | `null` |
 | `package_ids` | 字符串数组或 null | 否 | `null` |
 | `package_id` | string 或 null | 否 | `null` |
+| `snapshot_version` | string 或 null | 否 | `null` |
 | `cloud_skill_id` | string 或 null | 否 | `null` |
 | `target_dir` | string 或 null | 否 | `null` |
 | `local_category` | string 或 null | 否 | `null` |
@@ -376,7 +379,7 @@ bootstrap、create 或 rotate 响应中的 `api_key` 是唯一副本：服务器
 
 游标和分页上限参数仅供 `package_children` 使用，但由于已发布的工具 schema 沿用上游定义（其中未列出这些参数），此处仍接受它们。
 
-有效操作：`local_placement`、`local_taxonomy`、`recall`、`pull_projection`、`package_root`、`package_children`、`domain_index`、`search_skills`、`fetch_skill_detail`、`import_skill`、`import_package_bundle`。包树操作是此构建新增的；上游服务器没有这些操作，因此它返回的未知操作列表仍只列出上游支持的操作。推荐顺序为 `recall`、`pull_projection`、`search_skills`、`fetch_skill_detail`、`local_placement`、`import_skill`；若尚无搜索词，可用下文的包树流程替代前两步。未知操作返回 `status: "error"`、代码 `UNKNOWN_CLOUD_BROWSE_ACTION`、所传操作、有效操作列表和建议顺序。建议顺序为 `recall`、`pull_projection`、`search_skills`、`fetch_skill_detail`、`local_placement`、`import_skill`。
+有效操作：`local_placement`、`local_taxonomy`、`recall`、`pull_projection`、`package_root`、`package_children`、`domain_index`、`subtree_for_upload`、`search_skills`、`fetch_skill_detail`、`import_skill`、`import_package_bundle`。包括 `subtree_for_upload` 在内的包树操作是此构建新增的；上游服务器没有这些操作，因此它返回的未知操作列表仍只列出上游支持的操作。推荐顺序为 `recall`、`pull_projection`、`search_skills`、`fetch_skill_detail`、`local_placement`、`import_skill`；若尚无搜索词，可用下文的包树流程替代前两步。未知操作返回 `status: "error"`、代码 `UNKNOWN_CLOUD_BROWSE_ACTION`、所传操作、有效操作列表和建议顺序。建议顺序为 `recall`、`pull_projection`、`search_skills`、`fetch_skill_detail`、`local_placement`、`import_skill`。
 
 对于 `local_taxonomy` 和 `local_placement`，如果已配置的旧版存储存在，则返回 `{"error":"local taxonomy is not ported: use the dashboard skills list in this build","status":"error"}`；如果该存储未配置或不存在，则返回 `{"error":"unable to open database file","status":"error"}`。这两项保持本地，不需要云端设置。
 
@@ -428,7 +431,7 @@ bootstrap、create 或 rotate 响应中的 `api_key` 是唯一副本：服务器
 
 获取并导入包的流程为 `recall` → `pull_projection` → `import_package_bundle`。
 
-#### `package_root`、`package_children` 与 `domain_index`
+#### `package_root`、`package_children`、`domain_index` 与 `subtree_for_upload`
 
 如果还没有搜索词，可从包树开始浏览；这也是上传时使用的树：`package_root` → `package_children`（逐页浏览）→ `import_package_bundle`。选择目标位置时，可用 `domain_index` → 选择子域 → `import_package_bundle`。各操作会原样返回服务器响应；此处只负责构造请求。
 
@@ -450,13 +453,23 @@ bootstrap、create 或 rotate 响应中的 `api_key` 是唯一副本：服务器
 
 `domain_index` 不带参数发送 `GET /api/v2/packages/domain-index`，一次返回完整索引：`snapshot_version` 以及包含 `package_id`、`package_path` 和 `package_kind` 的 `nodes[]`（子域节点也会单独列出）。技能上传需要此索引来指定目标位置。
 
+`subtree_for_upload` 发送 `GET /api/v2/packages/{package_id}/subtree-for-upload`，ID 使用相同的百分号编码方式。如果传入 `snapshot_version`（来自 `domain_index`），则将其加入查询参数；否则不带查询字符串。这是上传前读取子树放置位置的服务器端接口；响应原样返回。
+
+请求示例：
+
+```json
+{"action":"subtree_for_upload","package_id":"pk_3","snapshot_version":"sv_2026_12_14"}
+```
+
+`package_id` 为空或页大小超出 1–200 时，会在发送请求前拒绝，并返回 `CLOUD_INVALID_ARGUMENT` 及说明范围的消息。选定包后，使用其 `package_id` 调用 `import_package_bundle`。
+
+`package_id` 不能为空；无效参数会在发送请求前以 `CLOUD_INVALID_ARGUMENT` 拒绝。
+
 请求示例：
 
 ```json
 {"action":"domain_index"}
 ```
-
-`package_id` 为空或页大小超出 1–200 时，会在发送请求前拒绝，并返回 `CLOUD_INVALID_ARGUMENT` 及说明范围的消息。选定包后，使用其 `package_id` 调用 `import_package_bundle`。
 
 #### `import_skill` 与 `import_package_bundle`
 
@@ -509,7 +522,26 @@ bootstrap、create 或 rotate 响应中的 `api_key` 是唯一副本：服务器
 
 技能 bundle 作为单个技能绑定（其云端 ID 即请求中的 ID）。包 bundle 则按 `skills/` 下每个以云端技能 ID 命名的目录分别建立绑定，与原客户端读写的布局一致。不符合这两种结构的 bundle 不会建立绑定。
 
-该表使 `fix` 和 `derive` 上传能够工作：通过它将 `parent_local_skill_ids` 解析为请求中的 `requested_parent_cloud_skill_ids`。缺少记录时仍返回 `CLOUD_PARENT_IDS_UNRESOLVED`，并列出 `missing_parent_local_skill_ids`；请先导入或上传父技能。尚未移植：遥测、服务器端上传位置查询（`subtree-for-upload`），以及原客户端会写在已导入技能旁的 `.cloud_skill.json`/`.upload_meta.json` sidecar 文件。账户和智能体密钥操作已移植，详见上文。
+该表使 `fix` 和 `derive` 上传能够工作：通过它将 `parent_local_skill_ids` 解析为请求中的 `requested_parent_cloud_skill_ids`。缺少记录时仍返回 `CLOUD_PARENT_IDS_UNRESOLVED`，并列出 `missing_parent_local_skill_ids`；请先导入或上传父技能。唯一尚未移植的是任务轨迹工件上传（`POST /api/v2/telemetry/task-trace-artifacts`，multipart）。成功后写入 `.cloud_skill.json`/`.upload_meta.json` sidecar 文件和更新上传绑定状态也尚未实现。
+
+### `cloud_telemetry`
+
+此工具用于有意发送单个遥测事件。原客户端会自行发送遥测，且没有此工具，因此这是本构建新增的接口。
+
+| 参数 | 类型 | 必需 | 默认值 | 说明 |
+|---|---|---:|---|---|
+| `event` | string | 是 | — | 可选值：`action-step-reported`、`task-reported`、`skill-use-reported`、`evolve-reported`、`usage-reported`。 |
+| `payload` | object | 是 | — | 事件正文，原样转发。 |
+| `task_id` | string 或 null | 否 | `null` | 仅当 payload 中没有 `task_id` 时才加入正文。 |
+| `status` | string 或 null | 否 | `null` | 仅当 payload 中没有 `status` 时才加入正文。 |
+
+请求示例：
+
+```json
+{"event":"usage-reported","payload":{"cloud_skill_id":"cs_7f21","usage_count":1,"status":"ok"},"task_id":"task_0123456789abcdef01234567"}
+```
+
+构造请求路径前会校验事件名称；其他值会在本地以 `CLOUD_INVALID_ARGUMENT` 拒绝，并列出允许值。`payload` 必须是对象；缺失或类型错误也会在本地拒绝。若正文缺少 `request_id` 或 `occurred_at`，会自动添加：ID 格式为 `rustspace:<event>:<sha256-prefix>`，相同报告重试时保持一致；时间为 RFC 3339 UTC。其余字段原样转发，服务器响应也原样返回。
 
 ### `upload_skill`
 
@@ -564,7 +596,7 @@ bootstrap、create 或 rotate 响应中的 `api_key` 是唯一副本：服务器
 {"status":"error","code":"SKILL_UPLOAD_REDACTION_BLOCKED","message":"skill upload blocked: secret-like content was found in skill files; remove or redact it before uploading","files":["SKILL.md"],"suggested_action":"remove_or_redact_skill_secrets_then_retry_upload_skill","retryable":false}
 ```
 
-尚未移植：成功后写入 `.upload_meta.json` 和 `.cloud_skill.json` 边车文件、更新绑定记录的上传状态（`sync_state='uploaded'`），以及服务器端放置位置查询（`GET /packages/{id}/subtree-for-upload`）；上文的包树读取是另一条浏览路径。若 `fix`/`derive` 上传所需的父技能不在绑定存储中，仍会以 `CLOUD_PARENT_IDS_UNRESOLVED` 停止，并列出 `missing_parent_local_skill_ids`。先导入父技能 bundle 即可建立绑定。
+尚未移植：成功后写入 `.upload_meta.json` 和 `.cloud_skill.json` sidecar 文件，以及更新绑定记录的上传状态（`sync_state='uploaded'`）。服务器端放置位置读取可单独通过 `subtree_for_upload` 操作调用；上传本身不会调用它。若 `fix`/`derive` 上传所需的父技能不在绑定存储中，仍会以 `CLOUD_PARENT_IDS_UNRESOLVED` 停止，并列出 `missing_parent_local_skill_ids`。先导入父技能 bundle 即可建立绑定。
 
 ## 常见工作流程
 

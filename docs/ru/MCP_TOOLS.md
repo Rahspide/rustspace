@@ -260,11 +260,13 @@ claude mcp add --transport http rustspace http://127.0.0.1:8081/mcp
 {"status":"recorded","task_id":"task_0123456789abcdef01234567","analyzed":true}
 ```
 
-`task_id` обрезается по краям и должен быть непустым. Любое значение `status`, кроме `success` и `failed`, приводит к ошибке. Для неизвестной задачи возвращается `{"error":"unknown task_id: ...","status":"error"}`. Анализ ограничен 60 секундами. Если анализ обнаруживает предложения, приём в эволюцию запускается в режиме best-effort; сбой приёма не отменяет записанный отчёт.
+`task_id` обрезается по краям и должен быть непустым. Любое значение `status`, кроме `success` и `failed`, приводит к ошибке. Для неизвестной задачи возвращается `{"error":"unknown task_id: ...","status":"error"}`. Анализ ограничен 60 секундами. Если анализ обнаруживает предложения, приём в эволюцию запускается в режиме best-effort; сбой приёма не отменяет записанный отчёт. При `RUSTSPACE_CLOUD_TELEMETRY=on` и настроенном облаке отчёт также отправляет событие `task-reported`: `status`, `task_id`, `request_id`, `occurred_at` и `redaction_level: "redacted"` с `redaction_performed_by: "client"`. Сводка и подробности не отправляются. Ошибка отправки только записывается в debug-журнал и не меняет ответ; без флага или при `off` сеть не используется.
 
 ## Инструменты облачной совместимости
 
-Настройки: `RUSTSPACE_CLOUD_URL` (адрес), `RUSTSPACE_CLOUD_API_KEY` (необязательно), `RUSTSPACE_CLOUD_AGENT_NAME` и `RUSTSPACE_CLOUD_MODE`. Адрес не встроен и никакой сервис не подразумевается: сервер запускаете вы и имя даёте вы. Протокол совместим с OpenSpace cloud API — сервис исходного проекта здесь только источник протокола, и ничто в этой сборке на него не указывает. Перенесено восемнадцать действий: вызовы учётной записи и ключей агента (`register_user`, `login_user`, `bootstrap_agent_key`, `list_agents`, `create_agent`, `rotate_agent_key`, `auth_me`), проверка ключа, получение проекций пакетов (`recall` и `pull_projection`), просмотр дерева пакетов (`package_root`, `package_children`, `domain_index`), поиск навыка, детали навыка, импорт bundle навыков и пакетов, загрузка навыка. Телеметрия и серверное чтение размещения для загрузки (`subtree-for-upload`) не перенесены. `cloud_auth_flow` с действием `status` сообщает режим и недостающие настройки.
+Настройки: `RUSTSPACE_CLOUD_URL` (адрес), `RUSTSPACE_CLOUD_API_KEY` (необязательно), `RUSTSPACE_CLOUD_AGENT_NAME`, `RUSTSPACE_CLOUD_MODE` и `RUSTSPACE_CLOUD_TELEMETRY` (по умолчанию `off`). Адрес не встроен и никакой сервис не подразумевается: сервер запускаете вы и имя даёте вы. Протокол совместим с OpenSpace cloud API — сервис исходного проекта здесь только источник протокола, и ничто в этой сборке на него не указывает. Перенесено двадцать действий: вызовы учётной записи и ключей агента (`register_user`, `login_user`, `bootstrap_agent_key`, `list_agents`, `create_agent`, `rotate_agent_key`, `auth_me`), проверка ключа, получение проекций и дерева пакетов (`recall`, `pull_projection`, `package_root`, `package_children`, `domain_index`, `subtree_for_upload`), поиск и детали навыка, импорт bundle, загрузка навыка и события телеметрии. Неперенесена только загрузка артефактов трасс (`POST /api/v2/telemetry/task-trace-artifacts`, multipart). `cloud_auth_flow` с действием `status` сообщает режим и недостающие настройки.
+
+Автоматическая телеметрия включается только явно: если `RUSTSPACE_CLOUD_TELEMETRY` не задана или равна `off`, `report_task_result` и `evolve --apply` ничего не отправляют. Оригинальный клиент отправляет телеметрию самостоятельно и не имеет такого инструмента; `cloud_telemetry` — дополнительная возможность этой сборки. Тело автоматического события включает `status`, `task_id` при наличии, `request_id`, `occurred_at` и стандартные настройки редактирования; сводка, подробности и текст навыка не передаются. Ошибка отправки только попадает в debug-журнал и не меняет ответ инструмента.
 
 `RUSTSPACE_CLOUD_URL` обязателен для любого вызова, а ключ — нет: собственный сервер может не требовать учётных данных. При режиме `off` или без адреса любое облачное действие останавливается на `cloud is not configured: set RUSTSPACE_CLOUD_URL and RUSTSPACE_CLOUD_MODE=live (see docs/CONFIGURATION.md); the API key is optional and the address is yours to choose` (перечисляются только отсутствующие настройки), и ни один запрос не покидает процесс.
 
@@ -360,6 +362,7 @@ claude mcp add --transport http rustspace http://127.0.0.1:8081/mcp
 | `search_id` | string or null | Нет | `null` |
 | `package_ids` | array of strings or null | Нет | `null` |
 | `package_id` | string or null | Нет | `null` |
+| `snapshot_version` | string or null | Нет | `null` |
 | `cloud_skill_id` | string or null | Нет | `null` |
 | `target_dir` | string or null | Нет | `null` |
 | `local_category` | string or null | Нет | `null` |
@@ -376,7 +379,7 @@ claude mcp add --transport http rustspace http://127.0.0.1:8081/mcp
 
 Курсоры и лимиты страниц используются только действием `package_children`, но принимаются инструментом, поскольку опубликованная схема повторяет исходную и не перечисляет эти аргументы.
 
-Допустимые действия: `local_placement`, `local_taxonomy`, `recall`, `pull_projection`, `package_root`, `package_children`, `domain_index`, `search_skills`, `fetch_skill_detail`, `import_skill`, `import_package_bundle`. Действия дерева пакетов добавлены в этой сборке: исходный сервер их не поддерживает, поэтому его ответ о неизвестном действии по-прежнему перечисляет только действия, поддерживаемые исходным сервером. Рекомендуемая последовательность — `recall`, `pull_projection`, `search_skills`, `fetch_skill_detail`, `local_placement`, `import_skill`; если поисковый запрос неизвестен, вместо первых двух используйте описанную ниже цепочку дерева пакетов. Для неизвестного действия возвращаются `status: "error"`, код `UNKNOWN_CLOUD_BROWSE_ACTION`, переданное действие, список допустимых действий и рекомендуемая последовательность. Рекомендуемая последовательность: `recall`, `pull_projection`, `search_skills`, `fetch_skill_detail`, `local_placement`, `import_skill`.
+Допустимые действия: `local_placement`, `local_taxonomy`, `recall`, `pull_projection`, `package_root`, `package_children`, `domain_index`, `subtree_for_upload`, `search_skills`, `fetch_skill_detail`, `import_skill`, `import_package_bundle`. Действия дерева пакетов, включая `subtree_for_upload`, добавлены в этой сборке: исходный сервер их не поддерживает, поэтому его ответ о неизвестном действии по-прежнему перечисляет только действия, поддерживаемые исходным сервером. Рекомендуемая последовательность — `recall`, `pull_projection`, `search_skills`, `fetch_skill_detail`, `local_placement`, `import_skill`; если поисковый запрос неизвестен, вместо первых двух используйте описанную ниже цепочку дерева пакетов. Для неизвестного действия возвращаются `status: "error"`, код `UNKNOWN_CLOUD_BROWSE_ACTION`, переданное действие, список допустимых действий и рекомендуемая последовательность. Рекомендуемая последовательность: `recall`, `pull_projection`, `search_skills`, `fetch_skill_detail`, `local_placement`, `import_skill`.
 
 Для `local_taxonomy` и `local_placement`, если настроенное legacy-хранилище существует, возвращается `{"error":"local taxonomy is not ported: use the dashboard skills list in this build","status":"error"}`. Если хранилище отсутствует или не существует, возвращается `{"error":"unable to open database file","status":"error"}`. Эти два действия остаются локальными и облачных настроек не требуют.
 
@@ -428,7 +431,7 @@ claude mcp add --transport http rustspace http://127.0.0.1:8081/mcp
 
 Цепочка получения и импорта: `recall` → `pull_projection` → `import_package_bundle`.
 
-#### `package_root`, `package_children` и `domain_index`
+#### `package_root`, `package_children`, `domain_index` и `subtree_for_upload`
 
 Дерево пакетов позволяет начать без поискового запроса и показывает размещение для загрузки: `package_root` → `package_children` (постранично) → `import_package_bundle`; для выбора назначения используйте `domain_index` → выбор поддомена → `import_package_bundle`. Каждый ответ возвращается как получен; здесь формируется только запрос.
 
@@ -450,13 +453,23 @@ claude mcp add --transport http rustspace http://127.0.0.1:8081/mcp
 
 `domain_index` отправляет `GET /api/v2/packages/domain-index` без аргументов и возвращает индекс целиком: `snapshot_version` и `nodes[]` с `package_id`, `package_path` и `package_kind` (узлы поддоменов включены отдельно). Эти данные нужны для выбора назначения при загрузке навыка.
 
+`subtree_for_upload` отправляет `GET /api/v2/packages/{package_id}/subtree-for-upload`, кодируя ID тем же способом; если передан `snapshot_version` (из `domain_index`), он добавляется в query, иначе строка запроса отсутствует. Это серверное чтение размещения поддерева перед загрузкой; ответ возвращается без изменений.
+
+Пример запроса:
+
+```json
+{"action":"subtree_for_upload","package_id":"pk_3","snapshot_version":"sv_2026_12_14"}
+```
+
+Пустой `package_id` или лимит страницы вне диапазона 1–200 отклоняется до отправки запроса с `CLOUD_INVALID_ARGUMENT` и сообщением о допустимой границе. Выбранный пакет импортируется через `import_package_bundle` с его `package_id`.
+
+`package_id` должен быть непустым; некорректный аргумент отклоняется до отправки с `CLOUD_INVALID_ARGUMENT`.
+
 Пример запроса:
 
 ```json
 {"action":"domain_index"}
 ```
-
-Пустой `package_id` или лимит страницы вне диапазона 1–200 отклоняется до отправки запроса с `CLOUD_INVALID_ARGUMENT` и сообщением о допустимой границе. Выбранный пакет импортируется через `import_package_bundle` с его `package_id`.
 
 #### `import_skill` и `import_package_bundle`
 
@@ -503,7 +516,26 @@ claude mcp add --transport http rustspace http://127.0.0.1:8081/mcp
 
 Bundle навыка связывается как один навык с запрошенным cloud ID. Bundle пакета связывается отдельно для каждого каталога под `skills/`, названного cloud ID навыка, как в исходном клиенте. Bundle без одной из этих структур не создаёт привязок.
 
-Таблица позволяет загружать `fix` и `derive`: `parent_local_skill_ids` разрешаются через неё в `requested_parent_cloud_skill_ids`. Если записи нет, загрузка завершается с `CLOUD_PARENT_IDS_UNRESOLVED` и перечисляет `missing_parent_local_skill_ids`; сначала импортируйте или загрузите родительский навык. Не перенесены: телеметрия, серверное чтение размещения для загрузки (`subtree-for-upload`) и sidecar-файлы `.cloud_skill.json`/`.upload_meta.json`, которые исходный клиент записывает рядом с импортированным навыком. Действия с учётной записью и ключами агента перенесены — см. выше.
+Таблица позволяет загружать `fix` и `derive`: `parent_local_skill_ids` разрешаются через неё в `requested_parent_cloud_skill_ids`. Если записи нет, загрузка завершается с `CLOUD_PARENT_IDS_UNRESOLVED` и перечисляет `missing_parent_local_skill_ids`; сначала импортируйте или загрузите родительский навык. Не перенесена только загрузка артефактов трасс (`POST /api/v2/telemetry/task-trace-artifacts`), multipart. Запись sidecar-файлов `.cloud_skill.json` и `.upload_meta.json` и обновление состояния привязки при загрузке также отсутствуют.
+
+### `cloud_telemetry`
+
+Инструмент намеренно отправляет одно событие телеметрии. Исходный клиент отправляет телеметрию самостоятельно и такого инструмента не имеет; это дополнение данной сборки.
+
+| Аргумент | Тип | Обязательный | По умолчанию | Описание |
+|---|---|---:|---|---|
+| `event` | string | Да | — | Одно из `action-step-reported`, `task-reported`, `skill-use-reported`, `evolve-reported`, `usage-reported`. |
+| `payload` | object | Да | — | Тело события, передаётся без изменений. |
+| `task_id` | string or null | Нет | `null` | Добавляется в тело, если в `payload` нет `task_id`. |
+| `status` | string or null | Нет | `null` | Добавляется в тело, если в `payload` нет `status`. |
+
+Пример:
+
+```json
+{"event":"usage-reported","payload":{"cloud_skill_id":"cs_7f21","usage_count":1,"status":"ok"},"task_id":"task_0123456789abcdef01234567"}
+```
+
+Имя события проверяется до построения пути; неизвестное событие отклоняется локально с `CLOUD_INVALID_ARGUMENT` и перечнем допустимых значений. `payload` должен быть объектом; отсутствие или неверный тип также отклоняется локально. Если отсутствуют `request_id` и `occurred_at`, они добавляются автоматически: ID имеет вид `rustspace:<event>:<sha256-prefix>` и повторяется при повторе того же отчёта, время — RFC 3339 UTC. Остальные поля передаются без изменений, ответ сервера возвращается как получен.
 
 ### `upload_skill`
 
@@ -558,7 +590,7 @@ Bundle навыка связывается как один навык с зап�
 {"status":"error","code":"SKILL_UPLOAD_REDACTION_BLOCKED","message":"skill upload blocked: secret-like content was found in skill files; remove or redact it before uploading","files":["SKILL.md"],"suggested_action":"remove_or_redact_skill_secrets_then_retry_upload_skill","retryable":false}
 ```
 
-Не перенесено: запись сайдкаров `.upload_meta.json` и `.cloud_skill.json` после успеха, обновление строки привязки при загрузке (`sync_state='uploaded'`), а также серверный поиск размещения (`GET /packages/{id}/subtree-for-upload`). Описанный выше просмотр дерева — отдельный путь. Если родительских навыков нет в хранилище привязок, загрузка `fix`/`derive` завершается с `CLOUD_PARENT_IDS_UNRESOLVED` и перечисляет их в `missing_parent_local_skill_ids`; сначала импортируйте bundle родителя, чтобы создать привязку.
+Не перенесены запись сайдкаров `.upload_meta.json` и `.cloud_skill.json` после успеха и обновление строки привязки при загрузке (`sync_state='uploaded'`). Серверное чтение размещения доступно отдельно как действие `subtree_for_upload`; сама загрузка его не вызывает. Если родительских навыков нет в хранилище привязок, загрузка `fix`/`derive` завершается с `CLOUD_PARENT_IDS_UNRESOLVED` и перечисляет их в `missing_parent_local_skill_ids`; сначала импортируйте bundle родителя, чтобы создать привязку.
 
 ## Типичные сценарии
 

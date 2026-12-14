@@ -43,4 +43,4 @@ MCP 请求处理器中的同步 SQLite 和模型工作会在需要时使用阻�
 
 ## HTTP 接口
 
-MCP 监听器提供 `/mcp` 和 `/healthz`。仪表板提供 `/search`、`/api/v1/*`，以及由 `RUSTSPACE_DASHBOARD_DIST` 配置的可选前端发行版。仪表板和 MCP 监听器使用独立的地址和身份验证设置。仪表板健康检查和 MCP 健康检查端点可公开访问；应按配置保护其他暴露的路由。云兼容工具只访问 `RUSTSPACE_CLOUD_URL` 中设置的端点，可通过 HTTP 或 HTTPS 执行十八项操作：账户与智能体密钥调用、密钥校验、包召回与拉取、包树浏览、技能搜索与详情查询、bundle 导入及技能上传。本地绑定存储也已移植。遥测和服务器端上传位置查询（`subtree-for-upload`）尚未移植；TLS 按编译进二进制的根证书进行校验。云端地址不内置；聊天和向量嵌入使用 `RUSTSPACE_LLM_*` 与 `EMBEDDING_*`。演进编写绝不会自动应用；显式应用会检查暂存内容和基准哈希。另见[故障排除](TROUBLESHOOTING.md)。
+MCP 监听器提供 `/mcp` 和 `/healthz`。仪表板提供 `/search`、`/api/v1/*`，以及由 `RUSTSPACE_DASHBOARD_DIST` 配置的可选前端发行版。仪表板和 MCP 监听器使用独立的地址和身份验证设置。仪表板健康检查和 MCP 健康检查端点可公开访问；应按配置保护其他暴露的路由。云兼容工具只访问 `RUSTSPACE_CLOUD_URL` 中设置的端点，可通过 HTTP 或 HTTPS 执行二十项操作：账户与智能体密钥调用、密钥校验、包召回与包树浏览（含上传位置子树）、技能搜索与详情查询、bundle 导入、技能上传及发送遥测事件。任务轨迹工件上传（`POST /api/v2/telemetry/task-trace-artifacts`）尚未移植。只有设置 `RUSTSPACE_CLOUD_TELEMETRY=on` 才会自动发送遥测；TLS 按编译进二进制的根证书进行校验。云端地址不内置；聊天和向量嵌入使用 `RUSTSPACE_LLM_*` 与 `EMBEDDING_*`。演进编写绝不会自动应用；显式应用会检查暂存内容和基准哈希。另见[故障排除](TROUBLESHOOTING.md)。
