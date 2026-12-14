@@ -15,7 +15,7 @@
 ## 安装脚本执行步骤
 
 1. 检查 Docker 和 Docker Compose。缺少任一项时以代码 `2` 退出，并提示可通过 Cargo 安装。
-2. 创建或复用令牌文件（默认是仓库根目录下的 `.env`），设置权限为 `600`，并写入 `RUSTSPACE_MCP_TOKEN`（48 个十六进制字符）、`SKILLS_DIR` 和 `RUSTSPACE_MCP_ALLOWED_HOSTS`。`--rotate-token` 会生成新令牌。
+2. 创建或复用令牌文件（默认是仓库根目录下的 `.env`），将权限设为 `600`，并写入 `RUSTSPACE_MCP_TOKEN`、`SKILLS_DIR` 和 `RUSTSPACE_MCP_ALLOWED_HOSTS`。无论现有令牌格式如何，都会保留原值，以便已配置的客户端继续使用；仅当令牌不存在或指定 `--rotate-token` 时，才生成新的 48 位十六进制令牌。
 3. 使用所选端口创建 `.rustspace-install.yml`。
 4. 构建镜像，运行一次 `index`，并在未指定 `--no-start` 时通过 `up -d` 启动服务。
 5. 最多等待 120 秒以确认健康状态；超时则以代码 `3` 退出。
@@ -37,7 +37,7 @@
 | `--mcp-port N` | `8081` |
 | `--dashboard-port N` | `7788` |
 | `--token-file PATH` | 仓库根目录下的 `.env` |
-| `--rotate-token` | 替换现有令牌 |
+| `--rotate-token` | 生成新令牌，不保留现有令牌 |
 | `--no-start` | 不启动服务 |
 | `--json` | 输出单个 JSON 对象，而非文本摘要 |
 | `--dry-run` | 显示计划操作但不执行 |
