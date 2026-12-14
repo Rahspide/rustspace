@@ -15,7 +15,7 @@ Replace `<directory>` with the path to one or more skill directories (comma-sepa
 ## What the installer does
 
 1. Checks for Docker and Docker Compose. If either is missing, exits with code `2` and suggests the Cargo installation path.
-2. Creates or reuses the token file (default `.env` in the repository root), sets permissions to `600`, and writes `RUSTSPACE_MCP_TOKEN` (48 hexadecimal characters), `SKILLS_DIR`, and `RUSTSPACE_MCP_ALLOWED_HOSTS`. `--rotate-token` generates a new token.
+2. Creates or reuses the token file (default `.env` in the repository root), sets permissions to `600`, and writes `RUSTSPACE_MCP_TOKEN`, `SKILLS_DIR`, and `RUSTSPACE_MCP_ALLOWED_HOSTS`. A token already in the file is kept as it is, whatever its shape, so configured clients keep working; a new 48-hexadecimal token is generated only when there is none or `--rotate-token` is given.
 3. Writes `.rustspace-install.yml` with the selected ports.
 4. Builds the image, runs a one-time `index`, and starts services with `up -d` unless `--no-start` is set.
 5. Waits up to 120 seconds for health; timeout exits with code `3`.
@@ -58,7 +58,7 @@ Without a terminal, `--llm-provider auto` scans the same way and takes the first
 | `--mcp-port N` | `8081` |
 | `--dashboard-port N` | `7788` |
 | `--token-file PATH` | `.env` in repository root |
-| `--rotate-token` | Replace the existing token |
+| `--rotate-token` | Generate a new token instead of keeping the one in the file |
 | `--no-start` | Do not start services |
 | `--llm-provider NAME` | Provider preset, `custom`, `auto` (find a local server) or `none`; the local presets take `--llm-url` and need `--llm-model` |
 | `--llm-url URL` | Any `--llm-provider`: replaces the preset address and skips the `auto` scan; a loopback address is written as `http://host.docker.internal:<port>` |

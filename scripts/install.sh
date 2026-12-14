@@ -81,7 +81,7 @@ Usage: scripts/install.sh [options]
                       service as http://host.docker.internal:<port>, because
                       inside the container 127.0.0.1 is the container.
   --llm-protocol P    openai or anthropic, only with --llm-provider custom
-  --rotate-token      generate a new token even if the file already has one
+  --rotate-token      generate a new token instead of keeping the one in the file
   --no-start          prepare and index, but do not start the service
   --json              print exactly one JSON object on stdout
   --dry-run           show the plan and exit 0 without changing anything
@@ -149,8 +149,22 @@ check_port() {
   (( value >= 1 && value <= 65535 )) || die 1 "$name out of range: $value"
 }
 
+# skills_dir_check rejects what would break the .env line or the quoted YAML
+# above it: a real path never holds these.
+skills_dir_check() {
+  local shown=$1
+  case $shown in
+    *$'\n'* | *$'\r'* | *'"'*) ;;
+    *) return 0 ;;
+  esac
+  shown=${shown//$'\n'/\\n}
+  shown=${shown//$'\r'/\\r}
+  die 1 "a skills directory cannot contain a newline, a carriage return or a double quote: '$shown' would break .env and the compose override; nothing was changed"
+}
+
 add_skill_dir() {
   local abs
+  skills_dir_check "$1"
   abs=$(cd -- "$1" && pwd -P)
   SKILLS_DIRS+=("$abs")
   SKILLS_LIST=${SKILLS_LIST:+$SKILLS_LIST,}$abs
@@ -164,6 +178,7 @@ resolve_skills() {
     local IFS=,
     for dir in $SKILLS_ARG; do
       [[ -n $dir ]] || continue
+      skills_dir_check "$dir"
       [[ -d $dir ]] || die 1 "skills directory not found: $dir"
       add_skill_dir "$dir"
     done
@@ -692,11 +707,11 @@ configure() {
   fi
 
   cur=$(existing_token)
-  if [[ $cur =~ ^[0-9a-f]{48}$ ]]; then
+  if [[ -n $cur ]]; then
     ask "MCP token ('new' replaces it)" "Enter keeps current"
     if [[ $ANSWER == new ]]; then ROTATE=1; fi
   else
-    say "no usable token in $TOKEN_FILE: a new one will be generated"
+    say "no token in $TOKEN_FILE: a new one will be generated"
   fi
 
   cur=$(read_var RUSTSPACE_DASHBOARD_AUTH)
@@ -790,7 +805,7 @@ plan() {
   local token_state="will be generated"
   local old
   old=$(existing_token)
-  if (( ! ROTATE )) && [[ $old =~ ^[0-9a-f]{48}$ ]]; then
+  if (( ! ROTATE )) && [[ -n $old ]]; then
     token_state="reused from existing file"
   fi
   {
@@ -1048,9 +1063,11 @@ main() {
 
   llm_apply
 
+  # Any token already in the file is kept: a configured client would break on a
+  # replacement. A new one is generated only when there is none or --rotate-token.
   local old_token
   old_token=$(existing_token)
-  if ((ROTATE)) || [[ ! $old_token =~ ^[0-9a-f]{48}$ ]]; then
+  if ((ROTATE)) || [[ -z $old_token ]]; then
     TOKEN=$(new_token)
   else
     TOKEN=$old_token
