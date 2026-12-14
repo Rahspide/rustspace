@@ -809,6 +809,9 @@ For each suggestion, specify:
   in the resource info and choose an existing path when it fits, otherwise
   create a nearby/finer child path.
 - ``direction``: 1-2 sentences describing **what** to fix / derive / capture
+- ``divergence``: required for ``derived``, omitted otherwise. One sentence naming
+  how the proposed skill **differs from its parent**: what it adds, drops, narrows
+  or handles that the parent does not. The gate reads this field, not ``direction``.
 - ``capture_contract``: required for ``captured`` and omitted for other types. It
   defines exactly one reusable capability with:
   - ``capability``: one precise, reusable outcome
@@ -873,7 +876,8 @@ Return **exactly one** JSON object (no markdown fences, no explanation outside J
 - ``tool_issues``: ``"key — description"`` format (MCP: ``mcp:server:tool``, other: ``backend:tool``). ``[]`` if no problems.
 - ``evolution_suggestions``: ``[]`` only if the execution revealed no issues to fix and no reusable patterns to capture.
   For ``fix``, ``target_skills`` must be a list with exactly 1 skill name from the selected skills.
-  For ``derived``, ``target_skills`` must be a list with 1 or more skill names (multi = merge).
+  For ``derived``, ``target_skills`` must be a list with 1 or more skill names (multi = merge),
+  and ``divergence`` must name the concrete difference from the parent skill.
   For ``captured``, ``target_skills`` must be ``[]``.
   For ``captured``, ``capture_contract`` is mandatory. Its procedure and validation
   refs must be non-empty, copied exactly from Selected refs, and come from distinct

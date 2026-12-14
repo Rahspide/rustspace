@@ -151,6 +151,9 @@ pub(super) struct Suggestion {
     pub(super) local_category_path: String,
     pub(super) direction: String,
     pub(super) contract: Option<Value>,
+    /// How a DERIVED skill differs from its parent; the §10 divergence gate
+    /// reads this field instead of the free-text summary.
+    pub(super) divergence: String,
 }
 
 impl Suggestion {
@@ -202,6 +205,12 @@ impl Suggestion {
                 .get("capture_contract")
                 .filter(|v| v.is_object())
                 .cloned(),
+            divergence: entry
+                .get("divergence")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string(),
         })
     }
 }

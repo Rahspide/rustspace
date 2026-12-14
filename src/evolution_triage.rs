@@ -95,6 +95,7 @@ pub(crate) fn triage(
             action,
             targets: &targets,
             summary: &summary,
+            divergence: &suggestion.divergence,
             category_path: &suggestion.local_category_path,
             proposal: &proposal,
             decision_id: &decision_id,
@@ -120,6 +121,7 @@ pub(crate) fn triage(
             action,
             targets: &targets,
             summary: &summary,
+            divergence: &suggestion.divergence,
             category_path: &suggestion.local_category_path,
             proposal: &proposal,
             decision_id: &decision_id,
@@ -145,6 +147,7 @@ struct Triage<'a> {
     action: ActionType,
     targets: &'a [String],
     summary: &'a str,
+    divergence: &'a str,
     category_path: &'a str,
     proposal: &'a Proposal,
     decision_id: &'a str,
@@ -555,6 +558,7 @@ fn candidate_snapshot(t: &Triage<'_>) -> String {
         "decision_id": t.decision_id,
         "proposed_action": t.action.wire(),
         "reason_summary": t.summary,
+        "divergence": t.divergence,
         "reason_tags": t.proposal.reasons,
         "risks": t.proposal.risks,
         "confidence": t.proposal.confidence,
@@ -1069,23 +1073,6 @@ pub struct AdmitReport {
     pub refused: usize,
 }
 
-/// §10 `_admit_derived` divergence terms. The engine's list is not in the spec,
-/// so this is the documented stand-in over the decision text.
-/// `ponytail:` widen this when the engine's term list is recovered.
-const DIVERGENCE_TERMS: [&str; 11] = [
-    "variant",
-    "alternative",
-    "instead",
-    "separate",
-    "distinct",
-    "split",
-    "extend",
-    "derive",
-    "generaliz",
-    "speciali",
-    "diverg",
-];
-
 /// §10 `bugfix_should_be_fix` heuristic over the same text; a warning only.
 const BUGFIX_TERMS: [&str; 6] = ["bug", "broken", "regression", "fix", "error", "fails"];
 
@@ -1100,6 +1087,9 @@ struct Parked {
     refs: Vec<String>,
     contract: Value,
     summary: String,
+    /// The suggestion's structural parent difference; empty on candidates
+    /// triaged before the field existed.
+    divergence: String,
     /// `source_validation_passed` on the admission row the candidate points at.
     source_validated: bool,
 }
@@ -1117,15 +1107,21 @@ struct Verdict {
 /// Re-run §10 admission for every parked candidate (or one id), with provisional
 /// evolution allowed. `source_validated` is the operator's attestation for a
 /// CAPTURED proposal that carries no source evidence of its own.
+///
+/// Naming one candidate is itself the operator's attestation: its admission
+/// gates are recorded as warnings and it goes to authoring whatever
+/// `blocked_reason` it waits at. `all` keeps every gate, so an automatic pass
+/// cannot launder a rejected candidate.
 pub fn admit(
     engine: &Store,
     evidence: &Store,
     which: &str,
     source_validated: bool,
 ) -> Result<AdmitReport, String> {
+    let explicit = which != "all";
     let mut conn = evidence.connect().map_err(|e| e.to_string())?;
     let engine_conn = engine.connect().map_err(|e| e.to_string())?;
-    let parked = parked(&conn, which)?;
+    let parked = parked(&conn, which, explicit)?;
     let now = stamp_iso();
     let tx = conn.transaction().map_err(|e| e.to_string())?;
     let mut report = AdmitReport {
@@ -1133,7 +1129,13 @@ pub fn admit(
         ..AdmitReport::default()
     };
     for candidate in &parked {
-        let verdict = readmit(&tx, &engine_conn, candidate, source_validated);
+        let mut verdict = readmit(&tx, &engine_conn, candidate, source_validated);
+        if explicit {
+            // What the gates said stays on the row, as the record of an override.
+            verdict.warnings.append(&mut verdict.hard);
+            verdict.outcome = "direct";
+            verdict.reviewed_by = "manual";
+        }
         write(&tx, candidate, &verdict, &now)?;
         if verdict.outcome == "direct" {
             report.admitted += 1;
@@ -1145,9 +1147,10 @@ pub fn admit(
     Ok(report)
 }
 
-fn parked(conn: &Connection, which: &str) -> Result<Vec<Parked>, String> {
+fn parked(conn: &Connection, which: &str, explicit: bool) -> Result<Vec<Parked>, String> {
     // The intake park plus this command's own refusals: a second pass with an
-    // attestation must be able to rescue what the first one parked.
+    // attestation must be able to rescue what the first one parked. A named
+    // candidate is taken at any `blocked_reason`; `all` keeps the pick.
     let mut stmt = conn
         .prepare(&format!(
             "SELECT c.candidate_id, c.proposed_action, c.decision_id,
@@ -1160,11 +1163,13 @@ fn parked(conn: &Connection, which: &str) -> Result<Vec<Parked>, String> {
                LEFT JOIN decision_rationales d ON d.decision_id = c.decision_id
                LEFT JOIN admission_results a ON a.admission_id = c.admission_id
               WHERE c.status = 'pending'
-                AND c.blocked_reason IN ({} )
+                AND ({} = 1 OR c.blocked_reason IN (
+                     'admission_candidate', 'admission_rejected',
+                     'awaiting_divergence_evidence', 'captured_source_validation_not_admitted'
+                ))
                 AND (?1 = 'all' OR c.candidate_id = ?1)
               ORDER BY c.created_at, c.candidate_id",
-            "'admission_candidate', 'admission_rejected', \
-             'awaiting_divergence_evidence', 'captured_source_validation_not_admitted'"
+            i64::from(explicit)
         ))
         .map_err(|e| e.to_string())?;
     let rows = stmt
@@ -1190,6 +1195,12 @@ fn parked(conn: &Connection, which: &str) -> Result<Vec<Parked>, String> {
                 targets: strings(r.get::<_, String>(4)?),
                 refs: strings(r.get::<_, String>(5)?),
                 contract: serde_json::from_str(&r.get::<_, String>(6)?).unwrap_or(json!({})),
+                divergence: snapshot
+                    .get("divergence")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_string(),
                 summary,
                 source_validated: r.get::<_, i64>(9)? != 0,
             })
@@ -1279,10 +1290,12 @@ fn derived_readmit(tx: &Connection, engine: &Connection, c: &Parked) -> Verdict 
     let checked = found.files;
     let mut warnings = Vec::new();
     if hard.is_empty() {
-        let text = c.summary.to_lowercase();
-        if !DIVERGENCE_TERMS.iter().any(|term| text.contains(term)) {
+        // The analyzer's own structural statement, not a word in the summary:
+        // a DERIVED suggestion without it has no parent difference on record.
+        if c.divergence.is_empty() {
             warnings.push("no_derived_divergence".to_string());
         }
+        let text = c.summary.to_lowercase();
         if BUGFIX_TERMS.iter().any(|term| text.contains(term)) {
             warnings.push("bugfix_should_be_fix".to_string());
         }

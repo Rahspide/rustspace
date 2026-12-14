@@ -368,6 +368,106 @@ fn staged_dir(fixture: &Fixture) -> PathBuf {
 }
 
 #[test]
+fn an_explicit_admit_takes_a_candidate_at_any_park_and_authoring_runs() {
+    let fixture = fixture("admit-explicit");
+    parked(
+        &fixture,
+        "FIX",
+        &json!({}),
+        "stop passing --force",
+        "",
+        &["alpha__imp_1"],
+        &["analysis:task_1", "skill_file:alpha__imp_1:abc"],
+    );
+    // The state 0.3.1 left a rejected candidate in: no automatic pass looks at
+    // it, so no retry could ever rescue it.
+    fixture
+        .evidence
+        .connect()
+        .unwrap()
+        .execute(
+            "UPDATE evolution_candidates SET blocked_reason = 'validation_rejected'",
+            [],
+        )
+        .unwrap();
+    let automatic =
+        rustspace::evolution_triage::admit(&fixture.engine, &fixture.evidence, "all", false)
+            .expect("admit runs");
+    assert_eq!(
+        (automatic.selected, automatic.admitted, automatic.refused),
+        (0, 0, 0)
+    );
+    assert_eq!(
+        row(&fixture, "SELECT blocked_reason FROM evolution_candidates"),
+        "validation_rejected"
+    );
+
+    let explicit =
+        rustspace::evolution_triage::admit(&fixture.engine, &fixture.evidence, "cand_1", false)
+            .expect("admit runs");
+    assert_eq!(
+        (explicit.selected, explicit.admitted, explicit.refused),
+        (1, 1, 0)
+    );
+    assert_eq!(
+        row(&fixture, "SELECT blocked_reason FROM evolution_candidates"),
+        "awaiting_authoring"
+    );
+    assert_eq!(latest_admission(&fixture, "outcome"), "direct");
+    assert_eq!(latest_admission(&fixture, "reviewed_by"), "manual");
+
+    let chat = Scripted::new(vec![staged_edit("2. Never pass --force.")]);
+    let drain =
+        evolution_authoring::drain(&fixture.cfg, &chat, &fixture.engine, &fixture.evidence, 10);
+    assert_eq!((drain.staged, drain.rejected), (1, 0));
+}
+
+#[test]
+fn the_divergence_gate_reads_the_structural_field_not_the_summary() {
+    // The summary still carries the words the old heuristic looked for; the
+    // structural field is what decides now.
+    let fixture = fixture("admit-divergence-flat");
+    parked(
+        &fixture,
+        "DERIVED",
+        &json!({}),
+        "split the release workflow out as a variant, alternative and distinct step",
+        "",
+        &["alpha__imp_1"],
+        &["analysis:task_1", "skill_file:alpha__imp_1:abc"],
+    );
+    let flat = rustspace::evolution_triage::admit(&fixture.engine, &fixture.evidence, "all", false)
+        .expect("admit runs");
+    assert_eq!((flat.admitted, flat.refused), (0, 1));
+    assert_eq!(latest_admission(&fixture, "outcome"), "candidate");
+    assert!(
+        latest_admission(&fixture, "warnings_json").contains("no_derived_divergence"),
+        "{}",
+        latest_admission(&fixture, "warnings_json")
+    );
+
+    let stated = self::fixture("admit-divergence-structural");
+    parked(
+        &stated,
+        "DERIVED",
+        &json!({}),
+        "Add the manual-release path from the task.",
+        "adds a dry-run step the parent does not have",
+        &["alpha__imp_1"],
+        &["analysis:task_1", "skill_file:alpha__imp_1:abc"],
+    );
+    let admitted =
+        rustspace::evolution_triage::admit(&stated.engine, &stated.evidence, "all", false)
+            .expect("admit runs");
+    assert_eq!((admitted.admitted, admitted.refused), (1, 0));
+    assert_eq!(latest_admission(&stated, "outcome"), "direct");
+    assert_eq!(
+        row(&stated, "SELECT blocked_reason FROM evolution_candidates"),
+        "awaiting_authoring"
+    );
+}
+
+#[test]
 fn a_staged_fix_applies_with_a_backup_and_a_lineage_bump() {
     let fixture = fixture("apply");
     candidate(&fixture, "FIX");
@@ -1060,6 +1160,7 @@ fn parked(
     action: &str,
     contract: &Value,
     summary: &str,
+    divergence: &str,
     targets: &[&str],
     refs: &[&str],
 ) {
@@ -1079,8 +1180,10 @@ fn parked(
     .unwrap();
     conn.execute(
         "UPDATE evolution_candidates
-            SET blocked_reason = 'admission_candidate', evidence_refs_json = ?1",
-        [json!(refs).to_string()],
+            SET blocked_reason = 'admission_candidate', evidence_refs_json = ?1,
+                decision_snapshot_json =
+                    json_set(decision_snapshot_json, '$.divergence', ?2)",
+        rusqlite::params![json!(refs).to_string(), divergence],
     )
     .unwrap();
     conn.execute(
@@ -1120,6 +1223,7 @@ fn a_derived_candidate_is_admitted_then_stages_a_variant() {
         "DERIVED",
         &json!({}),
         "split the release workflow out as a variant without --force",
+        "adds a manual-release path the parent lacks",
         &["alpha__imp_1"],
         &["analysis:task_1", "skill_file:alpha__imp_1:abc"],
     );
@@ -1163,6 +1267,7 @@ fn a_derived_candidate_without_divergence_evidence_stays_parked() {
         "DERIVED",
         &json!({}),
         "keep passing --force in the release workflow",
+        "",
         &["alpha__imp_1"],
         &["analysis:task_1", "skill_file:alpha__imp_1:abc"],
     );
@@ -1198,6 +1303,7 @@ fn a_captured_candidate_needs_an_attestation_and_records_it_as_manual() {
         "CAPTURED",
         &contract,
         "capture the validated lookup workflow",
+        "",
         &[],
         &["analysis:task_1"],
     );
@@ -1354,6 +1460,7 @@ fn an_unknown_derived_parent_is_refused_at_admission() {
         "DERIVED",
         &json!({}),
         "split out a variant of a skill that does not exist",
+        "narrows the parent to a single host",
         &["ghost__imp_9"],
         &["analysis:task_1", "skill_file:ghost__imp_9:abc"],
     );
