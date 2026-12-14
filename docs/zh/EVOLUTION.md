@@ -2,13 +2,13 @@
 
 # 技能演进
 
-演进流程以任务结果为输入，并采用可审核的流水线。它不会自动应用候选项。`evolution` 仅执行接收；`evolve --drain` 可以编写并暂存已验证的产物；只有显式执行 `evolve --apply ID|all` 才会更改活动文件。
+演进流程以任务结果为输入，并采用可审核的流水线。它不会自动应用候选项。接收在 `report_task_result` 内执行（`src/mcp.rs:533,546`）：报告会更新分析行，并立即写入触发任务、数据包和候选项。`evolve --drain` 重试过期分析并编写已准入候选项；只有显式执行 `evolve --apply ID|all` 才会更改活动文件。
 
 ## 流水线
 
-1. **输入与分析。** `execute_task` 记录任务上下文。`report_task_result` 保存调用方的最终结果，之后分析过程可能提取建议。分析失败时会保留原始报告，以便重试。`evolve --drain` 根据 `RUSTSPACE_ANALYZE_RETRY_MINUTES` 重试过期分析。
-2. **接收与证据。** 建议会形成幂等触发任务、证据包、决策和候选项。接收流程使用会话/任务检查点和合并键来避免重复处理。证据记录会关联源任务和已捕获证据。
-3. **候选策略与准入。** FIX 针对现有技能；DERIVED 提议父技能的变体；CAPTURED 提议新技能。分诊可以拒绝、延期或准入。FIX 准入需要指定目标，并提供技能文件和生命周期证据。DERIVED 通常需要父项/差异证据。CAPTURED 需要源验证及完整的捕获/评估契约。`evolve --admit ID|all` 会重新检查准入；`--source-validated` 是操作员的明确声明，不是证据。
+1. **输入与分析。** `execute_task` 记录任务上下文。`report_task_result` 保存调用方最终结果，同步运行分析器；若该行现在包含建议，则针对该任务调用 `drain_task`。分析失败时会保留原始报告，以便重试。`evolve --drain` 根据 `RUSTSPACE_ANALYZE_RETRY_MINUTES` 重试过期分析；它不会为报告方未分析的任务创建数据包。
+2. **接收与证据。** 接收是 `report_task_result` 的最后阶段，不是 `evolve --drain` 的步骤。建议会形成幂等触发任务、证据包、决策和候选项。接收流程使用会话/任务检查点和合并键来避免重复处理。证据记录会关联源任务和已捕获证据。
+3. **候选策略与准入。** FIX 针对现有技能；DERIVED 提议父技能的变体；CAPTURED 提议新技能。分诊可以拒绝、延期或准入。FIX 准入需要五个证据引用（`src/evolution_triage.rs:748-762`）：`missing_target_skill`、`missing_skill_file_ref`、`missing_skill_lifecycle_ref`、`missing_failure_evidence`，以及针对具体目标的 `unknown_target_skill:<id>`。DERIVED 需要 `missing_parent_skill`、`missing_parent_skill_file_ref` 或 `unknown_parent_skill:<id>`。CAPTURED 需要 `missing_capture_contract` 及契约字段自身的令牌。遇到这些问题时，候选项会以 `admission_rejected` 状态暂停，令牌保存在 `needed_evidence_json` 中。`evolve --admit ID|all` 会重新检查并报告 `selected`、`admitted`、`refused`；`--source-validated` 是操作员的明确声明，不是证据。
 4. **编写与验证。** `evolve --drain` 为已准入的候选项编写内容。验证会检查元数据、正文、净化处理和操作专属约束；目标必须位于已配置技能根目录之下。FIX 保留 frontmatter 语义并限制大小。CAPTURED 在应用前必须获得语义批准。FIX 的语义审核可选，且仅产生警告。行为评估默认禁用；内置工作器无法批准内容。
 5. **暂存。** 产物和元数据写入演进存储根目录下的 `staging/stage_<id>/`；证据存储保留编写、验证和操作记录。应用前应审核暂存文件、验证记录和证据。
 6. **显式应用。** `evolve --apply ID|all` 会检查暂存内容和当前基准哈希。FIX 会先备份，再替换 `SKILL.md`；创建操作会拒绝已存在的目标，并通过临时同级目录安装。基准哈希过期时会拒绝操作。应用不会刷新搜索索引；之后运行 `rustspace index`。
@@ -17,7 +17,7 @@
 
 ## 检查证据
 
-使用仪表板中的演进任务、数据包、决策、候选项、审核项、操作和证据引用路由。证据数据库保存准入和验证所用的关联及快照。仪表板预览会执行允许根目录检查。路由见 [HTTP API](HTTP_API.md)，备份和定时接收见[运维](OPERATIONS.md)。
+使用仪表板中的演进任务、数据包、决策、候选项、审核项、操作和证据引用路由。证据数据库保存准入和验证所用的关联及快照。仪表板预览会执行允许根目录检查。路由见 [HTTP API](HTTP_API.md)，备份和定时编写见[运维](OPERATIONS.md)。
 
 索引定时器和演进定时器都不会应用更改。`fix_skill` 是独立的直接验证重写路径，不使用此暂存应用流程。
 
@@ -25,11 +25,15 @@
 
 旧版存储保存技能注册表行、任务事件和分析结果。证据存储追踪触发任务、证据包、候选提议、准入决策、验证结果和操作历史。这些记录保留来源信息，审核者可从产物追溯到任务观察和源文件。已部署的列定义见 `schema/store.sql` 和 `schema/evidence.sql`；演进专属持久化由证据架构负责。
 
-触发任务会经过接收并创建数据包/候选项；重复的任务/会话输入会通过检查点去重。候选决策可保持待处理状态，也可根据类型专属门槛准入、延期或拒绝。编写会生成验证结果和暂存操作。应用会在检查基准状态后记录成功或拒绝。被阻止的候选项仍可连同其决策和原因供检查；修正输入并重新运行接收/准入流程可以产生新结果，而无需绕过门槛。
+触发任务在 `report_task_result` 的接收阶段创建数据包/候选项；重复的任务/会话输入会通过检查点去重。候选决策可保持待处理状态，也可根据类型专属门槛准入、延期或拒绝。编写会生成验证结果和暂存操作。应用会在检查基准状态后记录成功或拒绝。被阻止的候选项仍可连同其决策和原因供检查；修正输入并重新运行接收/准入流程可以产生新结果，而无需绕过门槛。
 
 ## 门槛与证据
 
 FIX 会更改现有目标，需要确定技能，并提供技能文件和生命周期证据。DERIVED 会将拟议的专门化关联到父项，并要求提供父项/差异依据。CAPTURED 会引入新技能，必须满足捕获契约，包括源验证和评估证据。`--source-validated` 选项记录的是操作员声明，不会凭空产生源证据。启用编写前，应审核候选类型、数据包引用、准入决策和所需证据。
+
+编写验证会为确定性失败给出令牌：`missing_intent_spec`、`missing_eval_plan`、`missing_positive_trigger_queries`、`missing_negative_trigger_queries`、`missing_success_criteria`；DERIVED 的令牌为 `missing_parent_difference`，CAPTURED 的令牌为 `missing_observed_pattern` 和 `missing_generalization_boundary`。Frontmatter 与内容错误包括 `frontmatter_missing`、`frontmatter_unterminated`、`frontmatter_key_dropped:<key>`、`skill_name_changed:<old>-><new>`、`content_shrank`、`content_grew`、`secret_in_proposed_content`。拒绝记录会将完整列表保存在 `validation_results.deterministic_failures_json`，无需查看模型文本即可诊断。
+
+编写提示会为每种操作类型附带一个最终 JSON 示例，该示例由验证器读取的同一字段列表生成，避免示例与门槛不一致。暂存操作的 `changed_files_json`（操作和验证记录中公开为 `changed_files`）列出模型相对于技能根目录写入的文件：FIX 和 DERIVED 为 `["SKILL.md"]`，CAPTURED 为新文件集合。应用前应结合 `staging_dir`、`base_sha256` 和 `staged_sha256` 一并审核。
 
 编写过程会验证 frontmatter、正文结构、净化处理、大小或操作约束，以及配置的根目录边界。FIX 的语义审核是可选项，且仅产生警告；CAPTURED 在应用前必须获得语义批准。行为评估是可选项，内置工作器不能批准自己的输出。门槛未通过时，提议仍可供诊断；不能仅凭存在暂存文件就推断已获批准。
 
@@ -37,7 +41,7 @@ FIX 会更改现有目标，需要确定技能，并提供技能文件和生命�
 
 ## 过期和失败的分析
 
-任务结果会先持久化，然后才进行模型分析。分析失败或过期的行在经过 `RUSTSPACE_ANALYZE_RETRY_MINUTES` 后仍可重试；`evolve --drain` 会在处理候选项前重试过期任务。检查任务报告和分析错误，确认模型端点及凭据，然后重新运行 drain。反复重试并不能证明建议有效：准入和编写门槛仍然适用。
+任务结果会先持久化，然后才进行模型分析。分析失败或过期的行在经过 `RUSTSPACE_ANALYZE_RETRY_MINUTES` 后仍可重试；`evolve --drain` 会在处理候选项前重试过期分析；建议的接收已在 `report_task_result` 中执行。检查任务报告和分析错误，确认模型端点及凭据，然后重新运行 drain。反复重试并不能证明建议有效：准入和编写门槛仍然适用。
 
 ## 应用与回滚规范
 
