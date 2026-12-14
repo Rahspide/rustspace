@@ -25,7 +25,7 @@ SOFTWARE.
 
 Rust dependencies
 -----------------
-The binary bundles these crates under their own licenses: rustls (Apache-2.0 OR ISC OR MIT), rustls-webpki (ISC), ring (Apache-2.0 AND ISC), webpki-roots (CDLA-Permissive-2.0), and flate2 (MIT OR Apache-2.0). Each license text ships with its crate.
+The binary bundles these crates under their own licenses: rustls (Apache-2.0 OR ISC OR MIT), rustls-webpki (ISC), ring (Apache-2.0 AND ISC), and webpki-roots (CDLA-Permissive-2.0). Each license text ships with its crate.
 
 Dashboard frontend and icon
 ---------------------------
