@@ -3,22 +3,22 @@
 //! Tools that must stay identical on the wire:
 //!   search_skills(query, limit) -> {"results":[{skill_id,name,description,source,score}],"count","source"}
 //!   cloud_auth_flow, cloud_browse_skills, upload_skill -> OpenSpace cloud v2
-//!   for eight data actions: `verify_agent_key` (`GET /smoke`), `recall` (`POST
-//!   /recall/search`), `pull_projection` (`POST /packages/pull`),
-//!   `search_skills` (`POST /skills/search`), `fetch_skill_detail` (`GET
-//!   /skills/{id}`), `import_skill` / `import_package_bundle` (zip bundles,
-//!   unpacked under `target_dir`) and `upload_skill` (`POST /skills/upload`),
-//!   see `cloud.rs`; plus the package tree reads this build adds —
-//!   `package_root` (`GET /packages/root`), `package_children` (`GET
+//!   for the eighteen actions `cloud_status` lists: `verify_agent_key` (`GET
+//!   /smoke`), `recall` (`POST /recall/search`), `pull_projection` (`POST
+//!   /packages/pull`), `search_skills` (`POST /skills/search`),
+//!   `fetch_skill_detail` (`GET /skills/{id}`), `import_skill` /
+//!   `import_package_bundle` (zip bundles, unpacked under `target_dir`) and
+//!   `upload_skill` (`POST /skills/upload`), see `cloud.rs`; plus the package
+//!   tree reads `package_root` (`GET /packages/root`), `package_children` (`GET
 //!   /packages/{id}/children`) and `domain_index` (`GET /packages/domain-index`)
 //!   — and the account and agent-key actions over `/api/v2/auth/*` and
 //!   `/api/v1/*`: `register_user`, `login_user`, `bootstrap_agent_key`,
 //!   `list_agents`, `create_agent`, `rotate_agent_key`, `auth_me`. Each is one
 //!   request; the one-time `api_key` that bootstrap, create and rotate answer
 //!   with is shown once by contract, so the caller stores it.
-//!   Telemetry is the block left unported (it is not an MCP action). Those
-//!   unported paths report the configuration instead of calling out (see
-//!   `cloud_unavailable`).
+//!   Telemetry and the server-side upload-placement read (`subtree-for-upload`)
+//!   are the block left unported; neither is an MCP action. Those paths report
+//!   the configuration instead of calling out (see `cloud_unavailable`).
 //!   execute_task, fix_skill -> native, see `skills.rs`. The published input
 //!   schema and the `{"result": string}` output schema stay as the fixture has
 //!   them; both tools answer with a JSON payload in that text block.
@@ -675,8 +675,9 @@ const CLOUD_AUTH_ACTIONS: [&str; 9] = [
 
 /// The config answer every cloud action gives, in one place: either a setting
 /// is missing (the address always is the operator's, the key never is), or the
-/// action is one this build does not port. Nothing in the cloud client is left
-/// out except telemetry, which is not an action here.
+/// action is one this build does not port. Telemetry and the server-side
+/// upload-placement read (`subtree-for-upload`) are what stays out; neither is
+/// an action here.
 fn cloud_unavailable(cfg: &Config) -> String {
     let mut missing: Vec<&str> = Vec::new();
     if cfg.cloud_url.is_empty() {
@@ -686,8 +687,8 @@ fn cloud_unavailable(cfg: &Config) -> String {
         missing.push("RUSTSPACE_CLOUD_MODE=live");
     }
     if missing.is_empty() {
-        return "cloud is configured, but this action is not ported into this build: every \
-                cloud client call except telemetry is ported, and telemetry is not an action"
+        return "cloud is configured, but this action is not ported into this build: telemetry \
+                and the server-side upload-placement read (subtree-for-upload) are not ported"
             .into();
     }
     format!(
@@ -757,10 +758,10 @@ fn cloud_status(cfg: &Config) -> String {
                  /auth/me), the key check (GET /smoke), package recall (POST /recall/search), pull \
                  projection (POST /packages/pull), the package tree (GET /packages/root, \
                  /packages/{id}/children, /packages/domain-index), skill search, skill detail, \
-                 skill and package bundle import, and skill upload. Telemetry is the block left \
-                 unported, with the upload-placement read named in the docs; the auth surface \
-                 itself is complete. The address may be http:// or https://; certificates are \
-                 checked against the compiled-in Mozilla roots",
+                 skill and package bundle import, and skill upload. Telemetry and the server-side \
+                 upload-placement read (`subtree-for-upload`) are what stays unported; the auth \
+                 surface itself is complete. The address may be http:// or https://; certificates \
+                 are checked against the compiled-in Mozilla roots",
     })
     .unwrap_or_else(|e| error_json(&format!("serialize: {e}")))
 }

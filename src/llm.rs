@@ -126,6 +126,11 @@ impl Chat for HttpChat {
 fn http_error(error: HttpError) -> EngineError {
     match error {
         HttpError::Status(code, body) => EngineError::Http(code, body),
+        // Same wording the read used to produce: the model endpoint answered
+        // with more than the client will buffer.
+        HttpError::TooLarge(limit) => {
+            EngineError::Model(format!("response body is over the {limit} byte limit"))
+        }
         HttpError::Other(message) => EngineError::Model(message),
     }
 }

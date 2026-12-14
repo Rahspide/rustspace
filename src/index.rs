@@ -960,6 +960,9 @@ pub(crate) fn parse_embedding(body: &str) -> Result<Vec<f32>> {
 #[derive(Debug)]
 pub(crate) enum HttpError {
     Status(u16, String),
+    /// The answer was larger than the caller's ceiling; the read stopped there
+    /// instead of buffering whatever the server kept sending.
+    TooLarge(usize),
     Other(String),
 }
 
@@ -967,6 +970,9 @@ impl std::fmt::Display for HttpError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             HttpError::Status(code, body) => write!(f, "HTTP {code}: {body}"),
+            HttpError::TooLarge(limit) => {
+                write!(f, "response body is over the {limit} byte limit")
+            }
             HttpError::Other(msg) => write!(f, "{msg}"),
         }
     }
@@ -974,13 +980,19 @@ impl std::fmt::Display for HttpError {
 
 impl std::error::Error for HttpError {}
 
-/// One HTTP/1.1 exchange: method, URL, headers, optional body, timeout.
+/// The ceiling for the callers that expect a small JSON answer (chat,
+/// embeddings); the cloud client passes its own, which has to fit a bundle.
+pub(crate) const MAX_JSON_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
+
+/// One HTTP/1.1 exchange: method, URL, headers, optional body, timeout, and
+/// the most bytes of answer it will read.
 pub(crate) struct HttpRequest<'a> {
     pub method: &'a str,
     pub url: &'a str,
     pub headers: Vec<(String, String)>,
     pub body: Option<&'a [u8]>,
     pub timeout: Duration,
+    pub max_body: usize,
 }
 
 /// The raw answer: status, headers, decoded body (chunked or content-length).
@@ -1116,11 +1128,28 @@ fn rustls_cause(error: &std::io::Error) -> Option<String> {
     None
 }
 
+fn read_error(e: &std::io::Error, addr: &str, timeout: Duration) -> HttpError {
+    if let Some(tls) = rustls_cause(e) {
+        return HttpError::Other(format!("TLS with {addr}: {tls}"));
+    }
+    if matches!(
+        e.kind(),
+        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+    ) {
+        return HttpError::Other(format!(
+            "timeout: {addr} sent nothing within {}s",
+            timeout.as_secs_f32()
+        ));
+    }
+    HttpError::Other(format!("read {addr}: {e}"))
+}
+
 fn exchange<S: Read + Write>(
     mut stream: S,
     out: &[u8],
     addr: &str,
     timeout: Duration,
+    max_body: usize,
 ) -> Result<HttpResponse, HttpError> {
     stream.write_all(out).map_err(|e| {
         if let Some(tls) = rustls_cause(&e) {
@@ -1128,28 +1157,30 @@ fn exchange<S: Read + Write>(
         }
         HttpError::Other(format!("write {addr}: {e}"))
     })?;
+    // One byte over the ceiling is enough to refuse, so a body that never ends
+    // cannot fill memory: the read stops at `max_body + 1`.
     let mut raw = Vec::new();
-    stream.read_to_end(&mut raw).map_err(|e| {
-        if let Some(tls) = rustls_cause(&e) {
-            return HttpError::Other(format!("TLS with {addr}: {tls}"));
+    let mut chunk = [0u8; 32 * 1024];
+    loop {
+        let want = (max_body + 1 - raw.len()).min(chunk.len());
+        if want == 0 {
+            break;
         }
-        if matches!(
-            e.kind(),
-            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-        ) {
-            HttpError::Other(format!(
-                "timeout: {addr} sent nothing within {}s",
-                timeout.as_secs_f32()
-            ))
-        } else {
-            HttpError::Other(format!("read {addr}: {e}"))
+        match stream.read(&mut chunk[..want]) {
+            Ok(0) => break,
+            Ok(n) => raw.extend_from_slice(&chunk[..n]),
+            Err(e) => return Err(read_error(&e, addr, timeout)),
         }
-    })?;
+    }
+    if raw.len() > max_body {
+        return Err(HttpError::TooLarge(max_body));
+    }
     parse_http_response(&raw)
 }
 
 /// Minimal HTTP/1.1 client: `http://` and `https://`, one request per
-/// connection (`Connection: close`), read to EOF. HTTPS runs over the same
+/// connection (`Connection: close`), read until the peer closes or the read
+/// passes `max_body`, whichever comes first. HTTPS runs over the same
 /// `TcpStream` wrapped in `rustls::StreamOwned`; the certificate chain and the
 /// server name are always verified against the compiled-in Mozilla roots.
 pub(crate) fn http_request(request: &HttpRequest<'_>) -> Result<HttpResponse, HttpError> {
@@ -1190,9 +1221,10 @@ pub(crate) fn http_request(request: &HttpRequest<'_>) -> Result<HttpResponse, Ht
             &out,
             &addr,
             request.timeout,
+            request.max_body,
         )
     } else {
-        exchange(stream, &out, &addr, request.timeout)
+        exchange(stream, &out, &addr, request.timeout, request.max_body)
     }
 }
 
@@ -1273,6 +1305,7 @@ pub(crate) fn post_json_headers(
         headers,
         body: Some(body.as_bytes()),
         timeout: Duration::from_secs(120),
+        max_body: MAX_JSON_RESPONSE_BYTES,
     })?;
     let text = String::from_utf8_lossy(&response.body).to_string();
     if !(200..300).contains(&response.status) {
@@ -1429,11 +1462,48 @@ mod tests {
             headers: Vec::new(),
             body: None,
             timeout: Duration::from_secs(5),
+            max_body: MAX_JSON_RESPONSE_BYTES,
         }) else {
             panic!("a self-signed certificate must be refused");
         };
         server.join().unwrap();
         let message = error.to_string();
         assert!(message.to_lowercase().contains("certificate"), "{message}");
+    }
+
+    #[test]
+    fn a_body_over_the_read_bound_stops_the_read() {
+        use std::io::Write;
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let Ok((mut stream, _)) = listener.accept() else {
+                return;
+            };
+            let mut request = [0u8; 4096];
+            let _ = stream.read(&mut request);
+            // No Content-Length, no end: the bound has to stop the read.
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\n\r\n");
+            let _ = stream.write_all(&[b'x'; 4096]);
+        });
+        let url = format!("http://{addr}/");
+        let error = match http_request(&HttpRequest {
+            method: "GET",
+            url: &url,
+            headers: Vec::new(),
+            body: None,
+            timeout: Duration::from_secs(5),
+            max_body: 1024,
+        }) {
+            Ok(response) => panic!(
+                "a 4096 byte body over a 1024 byte bound must be refused, got HTTP {}",
+                response.status
+            ),
+            Err(error) => error,
+        };
+        server.join().unwrap();
+        assert!(matches!(error, HttpError::TooLarge(1024)), "{error}");
     }
 }

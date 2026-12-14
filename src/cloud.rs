@@ -44,7 +44,7 @@
 //! `derive` upload resolves `parent_local_skill_ids`.
 
 use crate::config::Config;
-use crate::index::{HttpRequest, HttpResponse, http_request};
+use crate::index::{HttpError, HttpRequest, HttpResponse, http_request};
 use rmcp::model::JsonObject;
 use serde_json::{Value, json};
 use std::io::Read;
@@ -67,6 +67,12 @@ const USER_AGENT: &str = "RustSpace-Client/0.1";
 /// hostile zip is refused while it is still cheap to refuse.
 const MAX_BUNDLE_ZIP_BYTES: usize = 64 * 1024 * 1024;
 const MAX_UPLOAD_BYTES: usize = 64 * 1024 * 1024;
+
+/// The most bytes of any cloud answer this client will read, JSON or bundle:
+/// read bounded, so a server that streams forever is refused instead of
+/// buffered. One megabyte of headroom over the bundle ceiling covers the
+/// headers on top of a legal zip.
+const MAX_RESPONSE_BYTES: usize = MAX_BUNDLE_ZIP_BYTES + 1024 * 1024;
 
 #[derive(Clone, Copy)]
 struct Limits {
@@ -155,10 +161,17 @@ fn send_with(
         headers,
         body: request.body,
         timeout: request.timeout,
+        max_body: MAX_RESPONSE_BYTES,
     })
     .map_err(|e| Failure {
         status: 0,
-        payload: local_error(&e.to_string()),
+        payload: match e {
+            HttpError::TooLarge(limit) => failure(
+                "CLOUD_RESPONSE_TOO_LARGE",
+                format!("the cloud answer is over the {limit} byte limit; nothing was written"),
+            ),
+            e => local_error(&e.to_string()),
+        },
     })?;
     if !(200..300).contains(&response.status) {
         return Err(Failure {
@@ -647,14 +660,18 @@ fn account_call(
     )
 }
 
-/// The server's answer as it came, except that a failure has the account
-/// password scrubbed out: a server that echoes it back still does not get it
-/// into a payload.
+/// The server's answer as it came, except that the account password is
+/// scrubbed out of it, success or failure: a server that echoes it back still
+/// does not get it into a payload.
 fn answered(result: Result<HttpResponse, Failure>, password: &str) -> String {
-    match result {
+    let body = match result {
         Ok(response) => json_or_error(&response),
-        Err(failure) if password.is_empty() => failure.payload,
-        Err(failure) => failure.payload.replace(password, "<redacted>"),
+        Err(failure) => failure.payload,
+    };
+    if password.is_empty() {
+        body
+    } else {
+        body.replace(password, "<redacted>")
     }
 }
 
@@ -1823,6 +1840,29 @@ mod tests {
         )
     }
 
+    /// A server that answers with a body of no declared length and never stops
+    /// writing: only the client's own bound can end this, not the peer.
+    fn serve_endless(seen: Seen) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let Ok((mut stream, _)) = listener.accept() else {
+                return;
+            };
+            let mut request = [0u8; 4096];
+            let read = stream.read(&mut request).unwrap_or(0);
+            seen.requests
+                .lock()
+                .unwrap()
+                .push(String::from_utf8_lossy(&request[..read]).to_string());
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n");
+            let chunk = vec![b' '; 1024 * 1024];
+            // Stops when the client hangs up, which is exactly what is tested.
+            while stream.write_all(&chunk).is_ok() {}
+        });
+        format!("http://{addr}")
+    }
+
     /// An answer whose body is binary, for the bundle downloads.
     fn http_zip(body: &[u8]) -> Vec<u8> {
         let mut out = format!(
@@ -2286,6 +2326,7 @@ mod tests {
             headers: vec![("X-API-Key".into(), cfg.cloud_api_key.clone())],
             body: None,
             timeout,
+            max_body: MAX_RESPONSE_BYTES,
         }) {
             Ok(response) => json!({"status":"success","response_code":response.status}).to_string(),
             Err(e) => local_error(&e.to_string()),
@@ -2446,6 +2487,48 @@ mod tests {
             "{head}"
         );
         assert!(!head.contains("x-api-key"), "{head}");
+    }
+
+    #[test]
+    fn a_success_body_that_echoes_the_password_is_scrubbed_too() {
+        let seen = Seen::default();
+        let url = serve(
+            Some(http(
+                200,
+                r#"{"user_id":"u_1","echo":"long-enough","token":"tok"}"#,
+            )),
+            seen,
+        );
+        let out = auth_login(
+            &cfg(&url, KEY),
+            &args(json!({"email": "a@b.c", "password": "long-enough"})),
+        );
+        assert!(!out.contains("long-enough"), "{out}");
+        assert!(out.contains("<redacted>"), "{out}");
+        assert!(out.contains("\"user_id\":\"u_1\""), "{out}");
+        assert!(out.contains("\"token\":\"tok\""), "{out}");
+    }
+
+    #[test]
+    fn an_endless_answer_is_refused_at_the_read_bound() {
+        let seen = Seen::default();
+        let url = serve_endless(seen.clone());
+        let started = std::time::Instant::now();
+        let out = payload(&package_root(&cfg(&url, KEY)));
+        assert_eq!(out["code"], "CLOUD_RESPONSE_TOO_LARGE", "{out}");
+        assert!(
+            out["message"].as_str().unwrap().contains("byte limit"),
+            "{out}"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "the bound, not the 30 s timeout, has to end the read"
+        );
+        assert!(
+            seen.last().contains("GET /api/v2/packages/root"),
+            "{}",
+            seen.last()
+        );
     }
 
     #[test]

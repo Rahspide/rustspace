@@ -30,7 +30,7 @@ RustSpace is a Rust service for developers who want to index, search, and review
 
 - The installer is verified on Linux only; macOS and Windows were not tested.
 - Skill evolution and skill authoring make model calls, so they need an OpenAI-compatible endpoint. Indexing, lexical search, and embeddings-only search do not.
-- The OpenSpace cloud client registers and logs in users, bootstraps and rotates agent keys, reads the package tree (root, children, domain index), recall, pull projection, skill search and skill detail, imports bundles and uploads; telemetry is not ported, and neither is the flow that saves a key to a credentials file.
+- The OpenSpace cloud client registers and logs in users, bootstraps and rotates agent keys, reads the package tree (root, children, domain index), recall, pull projection, skill search and skill detail, imports bundles and uploads; telemetry and the server-side upload-placement read (`subtree-for-upload`) are not ported, and neither is the flow that saves a key to a credentials file.
 - A local model server must listen on more than `127.0.0.1`, otherwise the container cannot reach it; the scanner probes ports 11434, 1234, 8000, and 8080.
 
 ## Quick start
