@@ -126,6 +126,128 @@ impl Store {
     }
 }
 
+// ------------------------------------------------------------- cloud bindings
+
+/// The original client's `skill_cloud_bindings` DDL, verbatim (`sync_state`
+/// included, CHECK and all): the Python client and this one read the same rows
+/// out of the same `openspace.db`, so a column added here would be a column it
+/// cannot read. Only this table is taken — `skill_local_classifications` and
+/// `package_cache` have no reader in this crate yet.
+const CLOUD_BINDINGS_DDL: &str = "
+CREATE TABLE IF NOT EXISTS skill_cloud_bindings (
+    local_skill_id TEXT PRIMARY KEY,
+    cloud_skill_id TEXT UNIQUE,
+    local_path TEXT NOT NULL DEFAULT '',
+    package_id_at_pull TEXT,
+    package_path_at_pull TEXT,
+    package_snapshot_version_at_pull TEXT,
+    current_package_id TEXT,
+    current_package_path TEXT,
+    source_cloud_skill_id TEXT,
+    manifest_hash TEXT,
+    local_content_hash TEXT,
+    sync_state TEXT NOT NULL DEFAULT 'clean'
+        CHECK(sync_state IN ('clean', 'dirty', 'conflict', 'uploaded', 'metadata_only')),
+    last_pulled_at TEXT,
+    last_pushed_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_skill_cloud_bindings_cloud
+    ON skill_cloud_bindings(cloud_skill_id);
+";
+
+/// One import's row. A bundle answer carries no package metadata, so those
+/// columns stay NULL rather than guessed; `sync_state` is `clean` and the pull
+/// stamp is now, which is what an import is.
+pub struct CloudBinding<'a> {
+    pub local_skill_id: &'a str,
+    pub cloud_skill_id: &'a str,
+    pub local_path: &'a str,
+    /// The package selector the bundle was imported under, when there was one.
+    pub package_path: Option<&'a str>,
+}
+
+/// The cloud id bound to a local skill id, or `None` when unbound — and `None`
+/// on any db failure too: an unreadable store means "unbound", never an error.
+pub fn cloud_id_for_local(store: &Path, local_skill_id: &str) -> Option<String> {
+    let conn = open_ro(store).ok()?;
+    conn.query_row(
+        "SELECT cloud_skill_id FROM skill_cloud_bindings WHERE local_skill_id = ?1",
+        [local_skill_id],
+        |row| row.get::<_, Option<String>>(0),
+    )
+    .ok()
+    .flatten()
+    .filter(|id| !id.is_empty())
+}
+
+/// The local id already bound to a cloud skill, so a re-import updates that row
+/// instead of minting a second one.
+pub fn local_id_for_cloud(store: &Path, cloud_skill_id: &str) -> Option<String> {
+    let conn = open_ro(store).ok()?;
+    conn.query_row(
+        "SELECT local_skill_id FROM skill_cloud_bindings WHERE cloud_skill_id = ?1",
+        [cloud_skill_id],
+        |row| row.get::<_, String>(0),
+    )
+    .ok()
+}
+
+/// Create the table if absent, then upsert the row. `false` on any failure: the
+/// import has already succeeded by then, and a lost mapping is not an import
+/// error.
+pub fn record_cloud_binding(store: &Path, binding: &CloudBinding<'_>) -> bool {
+    let conn = match open_rw(store) {
+        Ok(conn) => conn,
+        Err(e) => {
+            tracing::warn!("cloud binding skipped ({}): {e}", store.display());
+            return false;
+        }
+    };
+    let written = conn
+        .execute_batch(CLOUD_BINDINGS_DDL)
+        .and_then(|()| {
+            conn.execute(
+                "INSERT INTO skill_cloud_bindings (
+                     local_skill_id, cloud_skill_id, local_path,
+                     package_id_at_pull, package_path_at_pull,
+                     package_snapshot_version_at_pull, current_package_id,
+                     current_package_path, source_cloud_skill_id, manifest_hash,
+                     local_content_hash, sync_state, last_pulled_at, last_pushed_at)
+                 VALUES (?1, ?2, ?3, NULL, ?4, NULL, NULL, ?4, NULL, NULL, NULL, 'clean',
+                         ?5, NULL)
+                 ON CONFLICT(local_skill_id) DO UPDATE SET
+                     cloud_skill_id=excluded.cloud_skill_id,
+                     local_path=excluded.local_path,
+                     package_id_at_pull=excluded.package_id_at_pull,
+                     package_path_at_pull=excluded.package_path_at_pull,
+                     package_snapshot_version_at_pull=excluded.package_snapshot_version_at_pull,
+                     current_package_id=excluded.current_package_id,
+                     current_package_path=excluded.current_package_path,
+                     source_cloud_skill_id=excluded.source_cloud_skill_id,
+                     manifest_hash=excluded.manifest_hash,
+                     local_content_hash=excluded.local_content_hash,
+                     sync_state=excluded.sync_state,
+                     last_pulled_at=excluded.last_pulled_at,
+                     last_pushed_at=excluded.last_pushed_at",
+                rusqlite::params![
+                    binding.local_skill_id,
+                    binding.cloud_skill_id,
+                    binding.local_path,
+                    binding.package_path,
+                    format!("{}Z", stamp_iso()),
+                ],
+            )
+        })
+        .map(|_| ());
+    match written {
+        Ok(()) => true,
+        Err(e) => {
+            tracing::warn!("cloud binding skipped: {e}");
+            false
+        }
+    }
+}
+
 pub fn now_secs() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -238,6 +360,101 @@ mod tests {
         assert!(a.starts_with("task_"));
         assert_eq!(a.len(), "task_".len() + 24);
         assert_ne!(a, b);
+    }
+
+    #[test]
+    fn cloud_bindings_schema_is_idempotent_and_the_row_survives_a_reimport() {
+        let dir = std::env::temp_dir().join(format!("ss-cloud-bindings-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("openspace.db");
+        Connection::open(&db).unwrap();
+
+        let first = CloudBinding {
+            local_skill_id: "alpha__imp_1",
+            cloud_skill_id: "cs_1",
+            local_path: "/skills/alpha",
+            package_path: Some("pk_1"),
+        };
+        // Two writes: the DDL runs twice and the table takes it once.
+        assert!(record_cloud_binding(&db, &first));
+        assert!(record_cloud_binding(&db, &first));
+
+        let columns: Vec<String> = {
+            let conn = Connection::open(&db).unwrap();
+            let mut stmt = conn
+                .prepare("PRAGMA table_info(skill_cloud_bindings)")
+                .unwrap();
+            let mapped = stmt.query_map([], |row| row.get::<_, String>(1)).unwrap();
+            mapped.filter_map(Result::ok).collect()
+        };
+        assert_eq!(
+            columns,
+            [
+                "local_skill_id",
+                "cloud_skill_id",
+                "local_path",
+                "package_id_at_pull",
+                "package_path_at_pull",
+                "package_snapshot_version_at_pull",
+                "current_package_id",
+                "current_package_path",
+                "source_cloud_skill_id",
+                "manifest_hash",
+                "local_content_hash",
+                "sync_state",
+                "last_pulled_at",
+                "last_pushed_at",
+            ],
+            "the original client's columns, in its order"
+        );
+
+        let (rows, state, pulled, id_at_pull): (i64, String, String, Option<String>) = {
+            let conn = Connection::open(&db).unwrap();
+            conn.query_row(
+                "SELECT count(*), max(sync_state), max(last_pulled_at), max(package_id_at_pull)
+                 FROM skill_cloud_bindings",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .unwrap()
+        };
+        assert_eq!(rows, 1, "a second write updates, it does not duplicate");
+        assert_eq!(state, "clean");
+        assert!(pulled.ends_with('Z'), "{pulled}");
+        assert_eq!(id_at_pull, None, "an unset hash stays NULL, never ''");
+
+        assert_eq!(
+            cloud_id_for_local(&db, "alpha__imp_1").as_deref(),
+            Some("cs_1")
+        );
+        assert_eq!(
+            local_id_for_cloud(&db, "cs_1").as_deref(),
+            Some("alpha__imp_1")
+        );
+        // Unknown ids and a store with no table read as unbound.
+        assert_eq!(cloud_id_for_local(&db, "nope"), None);
+        assert_eq!(
+            cloud_id_for_local(&dir.join("missing.db"), "alpha__imp_1"),
+            None
+        );
+        Connection::open(dir.join("plain.db")).unwrap();
+        assert_eq!(
+            cloud_id_for_local(&dir.join("plain.db"), "alpha__imp_1"),
+            None
+        );
+
+        // A different local id for the same cloud skill keeps the unique index
+        // honest: the write is refused, not silently duplicated.
+        assert!(!record_cloud_binding(
+            &db,
+            &CloudBinding {
+                local_skill_id: "beta__imp_2",
+                ..first
+            }
+        ));
+        assert_eq!(cloud_id_for_local(&db, "beta__imp_2"), None);
+
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

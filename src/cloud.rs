@@ -24,9 +24,11 @@
 //! `package_children()` (`GET /packages/{id}/children`) and `domain_index()`
 //! (`GET /packages/domain-index`).
 //!
-//! Not ported: telemetry, the local mapping store (so a `fix`/`derive` upload
-//! cannot resolve its parents), and the subtree-for-upload read. The key is
-//! never logged and never echoed: only its presence is reported.
+//! Not ported: telemetry, and the subtree-for-upload read. The key is never
+//! logged and never echoed: only its presence is reported. The local-to-cloud
+//! mapping store is kept in the legacy `openspace.db` (`skill_cloud_bindings`,
+//! the original client's schema), written on import and read when a `fix` or
+//! `derive` upload resolves `parent_local_skill_ids`.
 
 use crate::config::Config;
 use crate::index::{HttpRequest, HttpResponse, http_request};
@@ -641,6 +643,7 @@ fn import_bundle(cfg: &Config, args: &JsonObject, bundle: Bundle) -> String {
         Ok(files) => files,
         Err(payload) => return payload,
     };
+    let bound = bind_imported(cfg, &target, bundle, id);
     let mut out = json!({
         "status": "success",
         "action": action,
@@ -651,6 +654,7 @@ fn import_bundle(cfg: &Config, args: &JsonObject, bundle: Bundle) -> String {
         "bundle_bytes": response.body.len(),
         "file_count": files.len(),
         "files": files,
+        "local_skills": bound,
         "next": "run `rustspace index` so the imported skills reach the search index",
     });
     if bundle == Bundle::Skill {
@@ -659,6 +663,81 @@ fn import_bundle(cfg: &Config, args: &JsonObject, bundle: Bundle) -> String {
         out["cloud_package_id"] = json!(id);
     }
     out.to_string()
+}
+
+/// The skills a bundle brought in as `(cloud_skill_id, directory)`. A skill
+/// bundle is one skill; a package bundle carries them under `skills/`, each
+/// directory named after its cloud id — the layout the original client binds.
+fn imported_skills(target: &Path, bundle: Bundle, requested_id: &str) -> Vec<(String, PathBuf)> {
+    let has_skill_md = |dir: &Path| dir.join("SKILL.md").is_file();
+    let mut dirs: Vec<PathBuf> = match bundle {
+        Bundle::Skill => {
+            if has_skill_md(target) {
+                vec![target.to_path_buf()]
+            } else {
+                Vec::new()
+            }
+        }
+        Bundle::Package => std::fs::read_dir(target.join("skills"))
+            .map(|entries| {
+                entries
+                    .flatten()
+                    .map(|entry| entry.path())
+                    .filter(|path| path.is_dir() && has_skill_md(path))
+                    .collect()
+            })
+            .unwrap_or_default(),
+    };
+    dirs.sort();
+    dirs.into_iter()
+        .filter_map(|dir| {
+            let name = dir.file_name()?.to_string_lossy().into_owned();
+            let cloud_id = match bundle {
+                Bundle::Skill => requested_id.to_string(),
+                Bundle::Package => name,
+            };
+            Some((cloud_id, dir))
+        })
+        .collect()
+}
+
+/// Write one mapping row per imported skill, so a later `fix`/`derive` upload
+/// can resolve `parent_local_skill_ids`. A missing store is not an error: the
+/// import already happened.
+fn bind_imported(cfg: &Config, target: &Path, bundle: Bundle, requested_id: &str) -> Vec<Value> {
+    let Some(store) = cfg.legacy_store.as_deref().filter(|path| path.is_file()) else {
+        return Vec::new();
+    };
+    let pulled = format!("{}Z", crate::store::stamp_iso());
+    let package_path = (bundle == Bundle::Package).then_some(requested_id);
+    imported_skills(target, bundle, requested_id)
+        .into_iter()
+        .filter_map(|(cloud_id, dir)| {
+            // A re-import keeps the local id it already had.
+            let name = dir.file_name().unwrap_or_default().to_string_lossy();
+            let local_id = crate::store::local_id_for_cloud(store, &cloud_id)
+                .unwrap_or_else(|| format!("{name}__imp_{}", crate::store::uuid8(&cloud_id)));
+            let local_path = std::fs::canonicalize(&dir)
+                .unwrap_or(dir)
+                .display()
+                .to_string();
+            let binding = crate::store::CloudBinding {
+                local_skill_id: &local_id,
+                cloud_skill_id: &cloud_id,
+                local_path: &local_path,
+                package_path,
+            };
+            crate::store::record_cloud_binding(store, &binding).then(|| {
+                json!({
+                    "local_skill_id": local_id,
+                    "cloud_skill_id": cloud_id,
+                    "local_path": local_path,
+                    "sync_state": "clean",
+                    "last_pulled_at": pulled,
+                })
+            })
+        })
+        .collect()
 }
 
 // ------------------------------------------------------------------- zip
@@ -1234,17 +1313,41 @@ pub(crate) fn upload_skill(cfg: &Config, args: &JsonObject) -> String {
             "origin_type='{origin}' must not have parent skill IDs"
         ));
     }
-    if matches!(origin, "fix" | "derive") {
-        // Resolving a local parent id to its cloud id needs the local mapping
-        // store, which this build does not port: refusing beats inventing one.
-        return failure(
-            "CLOUD_PARENT_IDS_UNRESOLVED",
-            format!(
-                "origin '{origin}' needs parent cloud skill ids resolved from local ids; this \
-                 build keeps no local-to-cloud mapping table"
-            ),
-        );
-    }
+    let parent_clouds = if matches!(origin, "fix" | "derive") {
+        // The mapping store is what makes a local parent id resolvable: an
+        // import wrote the row, an upload without one cannot name its parent.
+        let store = cfg.legacy_store.as_deref().filter(|path| path.is_file());
+        let mut clouds = Vec::with_capacity(parents.len());
+        let mut missing = Vec::new();
+        for local in &parents {
+            match store.and_then(|store| crate::store::cloud_id_for_local(store, local)) {
+                Some(cloud) => clouds.push(cloud),
+                None => missing.push(*local),
+            }
+        }
+        if !missing.is_empty() {
+            return json!({
+                "status": "error",
+                "code": "CLOUD_PARENT_IDS_UNRESOLVED",
+                "message": format!(
+                    "origin '{origin}' needs every parent local skill id bound to a cloud skill id; \
+                     import the parent bundle first (import_skill or import_package_bundle) so the \
+                     mapping store gains a row, or upload the parent, then retry"
+                ),
+                "missing_parent_local_skill_ids": missing,
+            })
+            .to_string();
+        }
+        if origin == "derive" && clouds.is_empty() {
+            return local_error("origin_type='derive' requires at least 1 parent cloud skill ID");
+        }
+        if origin == "fix" && clouds.len() != 1 {
+            return local_error("origin_type='fix' requires exactly 1 parent cloud skill ID");
+        }
+        clouds
+    } else {
+        Vec::new()
+    };
 
     let trust = match require_trusted(cfg, &root) {
         Ok(trust) => trust,
@@ -1338,6 +1441,10 @@ pub(crate) fn upload_skill(cfg: &Config, args: &JsonObject) -> String {
         if let Some(value) = value {
             fields.push((field.to_string(), value.to_string()));
         }
+    }
+    // One part per parent, the way the original client writes a list field.
+    for cloud_id in &parent_clouds {
+        fields.push(("requested_parent_cloud_skill_ids".into(), cloud_id.clone()));
     }
     let (boundary, body) = multipart(&fields, &files);
     let content_type = format!("multipart/form-data; boundary={boundary}");
@@ -2365,6 +2472,141 @@ mod tests {
             })),
         ));
         assert_eq!(out["code"], "CLOUD_PARENT_IDS_UNRESOLVED");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn import_binds_every_skill_and_a_reimport_updates_the_same_rows() {
+        let seen = Seen::default();
+        let bundle = zip_bytes(&[
+            ("skills/cs_a/SKILL.md", b"# alpha", 0),
+            ("skills/cs_b/SKILL.md", b"# beta", 0),
+            ("skills/cs_b/refs/x.md", b"notes", 8),
+            ("manifest.json", b"{}", 0),
+        ]);
+        let url = serve_bytes(Some(http_zip(&bundle)), seen.clone());
+        let root = scratch("import-bindings");
+        let db = root.join("openspace.db");
+        rusqlite::Connection::open(&db).unwrap();
+        let mut config = cfg(&url, KEY);
+        config.legacy_store = Some(db.clone());
+        let target = root.join("target");
+        let call = |config: &Config| {
+            payload(&import_package_bundle(
+                config,
+                &args(json!({
+                    "cloud_package_id": "pk_1",
+                    "target_dir": target.display().to_string(),
+                })),
+            ))
+        };
+
+        let out = call(&config);
+        assert_eq!(out["status"], "success");
+        let bound = out["local_skills"].as_array().unwrap();
+        assert_eq!(bound.len(), 2, "one row per imported skill: {out}");
+        assert_eq!(bound[0]["cloud_skill_id"], "cs_a");
+        assert_eq!(bound[1]["cloud_skill_id"], "cs_b");
+        assert!(
+            bound[0]["local_skill_id"]
+                .as_str()
+                .unwrap()
+                .starts_with("cs_a__imp_")
+        );
+        assert!(
+            bound[0]["local_path"]
+                .as_str()
+                .unwrap()
+                .ends_with("target/skills/cs_a")
+        );
+
+        let rows = |db: &Path| {
+            let conn = rusqlite::Connection::open(db).unwrap();
+            let mut stmt = conn
+                .prepare(
+                    "SELECT local_skill_id, cloud_skill_id, local_path, sync_state,
+                            last_pulled_at, package_path_at_pull, package_id_at_pull,
+                            local_content_hash
+                     FROM skill_cloud_bindings ORDER BY cloud_skill_id",
+                )
+                .unwrap();
+            let mapped = stmt
+                .query_map([], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, String>(3)?,
+                        row.get::<_, String>(4)?,
+                        row.get::<_, Option<String>>(5)?,
+                        row.get::<_, Option<String>>(6)?,
+                        row.get::<_, Option<String>>(7)?,
+                    ))
+                })
+                .unwrap();
+            mapped.filter_map(Result::ok).collect::<Vec<_>>()
+        };
+        let first_rows = rows(&db);
+        assert_eq!(first_rows.len(), 2);
+        let (local_a, cloud_a, path_a, state, pulled, pkg_path, pkg_id, hash) = &first_rows[0];
+        assert_eq!(cloud_a, "cs_a");
+        assert!(path_a.ends_with("target/skills/cs_a"), "{path_a}");
+        assert_eq!(state, "clean");
+        assert!(pulled.ends_with('Z'), "{pulled}");
+        assert_eq!(pkg_path.as_deref(), Some("pk_1"));
+        assert_eq!(pkg_id, &None, "no package id came in the answer, so NULL");
+        assert_eq!(hash, &None, "no content hash is invented");
+
+        // The same import again: same rows, same local ids.
+        let out = call(&config);
+        assert_eq!(out["local_skills"].as_array().unwrap().len(), 2);
+        let second_rows = rows(&db);
+        assert_eq!(second_rows.len(), 2, "a re-import updates, it does not add");
+        assert_eq!(second_rows[0].0, *local_a);
+
+        assert_eq!(
+            crate::store::cloud_id_for_local(&db, local_a).as_deref(),
+            Some("cs_a")
+        );
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn upload_fix_sends_the_parent_cloud_id_from_the_mapping_store() {
+        let seen = Seen::default();
+        let url = serve(Some(upload_reply()), seen.clone());
+        let root = scratch("upload-fix");
+        let dir = skill_dir(&root, "# alpha");
+        let db = legacy_store(&root, &dir.join("SKILL.md"), "trusted");
+        let mut config = cfg(&url, KEY);
+        config.legacy_store = Some(db.clone());
+        let dir_text = dir.display().to_string();
+        assert!(crate::store::record_cloud_binding(
+            &db,
+            &crate::store::CloudBinding {
+                local_skill_id: "alpha__imp_1",
+                cloud_skill_id: "cs_parent",
+                local_path: &dir_text,
+                package_path: None,
+            }
+        ));
+
+        let out = payload(&upload_skill(
+            &config,
+            &args(json!({
+                "skill_dir": dir.display().to_string(),
+                "cloud_package_id": "pk_3",
+                "origin": "fix",
+                "parent_local_skill_ids": ["alpha__imp_1"],
+            })),
+        ));
+        assert_eq!(out["status"], "success", "{out}");
+        let body = seen.body();
+        assert!(
+            body.contains("name=\"requested_parent_cloud_skill_ids\""),
+            "{body}"
+        );
+        assert!(body.contains("\r\n\r\ncs_parent\r\n"), "{body}");
         std::fs::remove_dir_all(&root).ok();
     }
 

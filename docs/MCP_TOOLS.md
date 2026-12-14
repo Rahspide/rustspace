@@ -434,7 +434,13 @@ A blank `query`, a `limit` outside 1–50, a blank `search_id`, an empty `packag
 
 Both download a zip and write it under `target_dir`: `import_skill` sends `GET /api/v2/skills/{cloud_skill_id}/bundle?audience=…` (120 s bound), `import_package_bundle` sends `GET /api/v2/packages/{cloud_package_id}/bundle?audience=…` (180 s bound). `audience` defaults to `requester_visible` and both ids are percent-encoded. When `target_dir` is omitted the bundle lands in `imports/` beside the index database (`RUSTSPACE_DB`'s directory), and that directory is created.
 
-Extraction is bounded and refuses anything that could land outside `target_dir`: absolute names, `..` components, backslashes, `:` and control characters in a name, and symlink entries. Every name is checked before the first byte is written, so a hostile bundle leaves the disk untouched. Each file's CRC-32 and uncompressed size are checked against the archive's central directory as it is decompressed (streamed, one file at a time); a mismatch stops the import with `CLOUD_BUNDLE_CRC` (naming the file, the expected and the actual checksum) or `CLOUD_BUNDLE_SIZE_MISMATCH`. Limits: 64 MiB of zip, 2000 files, 32 MiB per file, 64 MiB decompressed in total. Not ported: the local category classifiers and the local-to-cloud mapping binding.
+Extraction is bounded and refuses anything that could land outside `target_dir`: absolute names, `..` components, backslashes, `:` and control characters in a name, and symlink entries. Every name is checked before the first byte is written, so a hostile bundle leaves the disk untouched. Each file's CRC-32 and uncompressed size are checked against the archive's central directory as it is decompressed (streamed, one file at a time); a mismatch stops the import with `CLOUD_BUNDLE_CRC` (naming the file, the expected and the actual checksum) or `CLOUD_BUNDLE_SIZE_MISMATCH`. Limits: 64 MiB of zip, 2000 files, 32 MiB per file, 64 MiB decompressed in total. Not ported: the local category classifiers.
+
+A successful import also writes the mapping store (below), one row per imported skill, and reports them in `local_skills`:
+
+```json
+{"local_skill_id":"cs_a__imp_1f2e3d4c","cloud_skill_id":"cs_a","local_path":"/data/skills/cloud/skills/cs_a","sync_state":"clean","last_pulled_at":"2026-12-14T03:47:23Z"}
+```
 
 Example request:
 
@@ -445,7 +451,7 @@ Example request:
 Example response text:
 
 ```json
-{"status":"success","action":"import_skill","api_version":"v2","audience":"requester_visible","target_dir":"/data/skills/cloud","target_dir_defaulted":false,"bundle_bytes":1841,"file_count":2,"files":["SKILL.md","refs/rows.md"],"next":"run `rustspace index` so the imported skills reach the search index","cloud_skill_id":"cs_7f21"}
+{"status":"success","action":"import_skill","api_version":"v2","audience":"requester_visible","target_dir":"/data/skills/cloud","target_dir_defaulted":false,"bundle_bytes":1841,"file_count":2,"files":["SKILL.md","refs/rows.md"],"local_skills":[{"local_skill_id":"cs_7f21__imp_1f2e3d4c","cloud_skill_id":"cs_7f21","local_path":"/data/skills/cloud","sync_state":"clean","last_pulled_at":"2026-12-14T03:47:23Z"}],"next":"run `rustspace index` so the imported skills reach the search index","cloud_skill_id":"cs_7f21"}
 ```
 
 A package subtree answers the same with `"action":"import_package_bundle"` and `"cloud_package_id"`:
@@ -455,6 +461,27 @@ A package subtree answers the same with `"action":"import_package_bundle"` and `
 ```
 
 Refusals are `status: "error"` and not retryable, with the code naming the reason: `CLOUD_BUNDLE_UNSAFE_PATH`, `CLOUD_BUNDLE_TOO_LARGE`, `CLOUD_BUNDLE_INVALID`, `CLOUD_BUNDLE_EMPTY`, `CLOUD_BUNDLE_CRC`, `CLOUD_BUNDLE_SIZE_MISMATCH`, `CLOUD_IMPORT_TARGET`, `CLOUD_IMPORT_WRITE`. A server error is reported in the usual shape, with `status_code`.
+
+#### Local-to-cloud mapping store
+
+The table is the original client's `skill_cloud_bindings`, kept in the legacy `openspace.db` (`RUSTSPACE_LEGACY_STORE`) — the same file and the same schema the Python client uses, so both see the same rows:
+
+| Column | Meaning |
+|---|---|
+| `local_skill_id` | Primary key: `<dir name>__imp_<8 hex>`, minted on the first import and kept on every later one. |
+| `cloud_skill_id` | Unique cloud skill id this directory came from. |
+| `local_path` | Absolute directory the skill was extracted to. |
+| `package_id_at_pull`, `package_path_at_pull`, `package_snapshot_version_at_pull` | Package metadata from the pull. |
+| `current_package_id`, `current_package_path` | Package the skill sits in now. |
+| `source_cloud_skill_id`, `manifest_hash`, `local_content_hash` | Upload provenance. |
+| `sync_state` | `clean`, `dirty`, `conflict`, `uploaded` or `metadata_only`. |
+| `last_pulled_at`, `last_pushed_at` | ISO-8601 UTC (`…Z`) timestamps. |
+
+It is written after a successful `import_skill` or `import_package_bundle`: `sync_state='clean'`, `last_pulled_at` now, `package_path_at_pull` and `current_package_path` set to the `cloud_package_id` the package was imported under. A re-import upserts the row keyed by `local_skill_id`, so it updates instead of duplicating. Anything the bundle answer does not carry — a separate package id, snapshot version, hashes — stays `NULL`; nothing is guessed.
+
+A skill bundle is bound as one skill (its cloud id is the requested one). A package bundle is bound per directory under `skills/`, each named after its cloud skill id — the layout the original client writes and reads. A bundle with neither shape binds nothing.
+
+The table makes `fix` and `derive` uploads work: `parent_local_skill_ids` are resolved through it to `requested_parent_cloud_skill_ids` on the wire. Without a row the upload still stops with `CLOUD_PARENT_IDS_UNRESOLVED`, now listing `missing_parent_local_skill_ids`, and the fix is to import or upload the parent first. Still missing: telemetry, the account actions, and the `.cloud_skill.json`/`.upload_meta.json` sidecars the original writes next to an imported skill.
 
 ### `upload_skill`
 
@@ -487,7 +514,7 @@ With cloud settings in place, the upload runs in one order and stops at the firs
 1. **Arguments.** `visibility` must be `public` or `private` (default `private`); `origin` must be `imported`, `captured`/`capture`, `derived`/`derive` or `fixed`/`fix` (default `imported`). Placement is `cloud_package_id`, or `cloud_parent_package_id` together with `cloud_new_package_segment` — never both forms. A non-`fix` origin needs package placement. `imported` and `capture` must not carry `parent_local_skill_ids`.
 2. **Local trust.** The skill directory must have a record in the legacy store (`RUSTSPACE_LEGACY_STORE`, default `skillrouter.db` beside the index) whose `trust_state` is `trusted` and whose `path` is this directory (or its `SKILL.md`). The record is looked up by the `.skill_id` sidecar when the directory has one, otherwise by path and `is_active = 1`. A store that predates the `trust_state` column counts as trusted, which is what the original does. Refusals: `SKILL_TRUST_UNKNOWN`, `SKILL_RECORD_PATH_MISMATCH`, `SKILL_NOT_TRUSTED` (with `required_trust_state` and `actual_trust_state`).
 3. **Secrets.** Every text file (`SKILL.md` and the usual text extensions) is scanned with the same two detectors the rest of the crate uses: the private-key and token-prefix markers of the evolution gate, and the redactor's pattern set. A hit returns `SKILL_UPLOAD_REDACTION_BLOCKED` with the file list — the file names, never the values.
-4. **The wire.** `POST /api/v2/skills/upload` as `multipart/form-data` (180 s bound): `submitted_skill_id`, `origin_type`, `requested_visibility`, and, when given, `owner_agent_id`, `requested_package_id`, `requested_parent_package_id`, `requested_new_package_segment`, `snapshot_version_used`, `content_diff`, plus one `files` part per file named by its path inside the skill directory. Sidecars (`.skill_id`, `.cloud_skill.json`, `.upload_meta.json`) are not sent, and symlinks inside the directory are skipped. The directory is capped at 64 MiB.
+4. **The wire.** `POST /api/v2/skills/upload` as `multipart/form-data` (180 s bound): `submitted_skill_id`, `origin_type`, `requested_visibility`, and, when given, `owner_agent_id`, `requested_package_id`, `requested_parent_package_id`, `requested_new_package_segment`, `snapshot_version_used`, `content_diff`, plus one `files` part per file named by its path inside the skill directory. A `fix` or `derive` origin resolves each `parent_local_skill_ids` entry to its cloud id through the mapping store and sends one `requested_parent_cloud_skill_ids` part per parent; `derive` needs at least one parent, `fix` exactly one. Sidecars (`.skill_id`, `.cloud_skill.json`, `.upload_meta.json`) are not sent, and symlinks inside the directory are skipped. The directory is capped at 64 MiB.
 
 The answer carries what the server returned: `cloud_skill_id`, `package_id`, `package_path`, `manifest_hash`.
 
@@ -509,7 +536,7 @@ A directory with `API_KEY=…` or a private-key block in it answers:
 {"status":"error","code":"SKILL_UPLOAD_REDACTION_BLOCKED","message":"skill upload blocked: secret-like content was found in skill files; remove or redact it before uploading","files":["SKILL.md"],"suggested_action":"remove_or_redact_skill_secrets_then_retry_upload_skill","retryable":false}
 ```
 
-Not ported: resolving `parent_local_skill_ids` to cloud ids for a `fix` or `derive` upload (that needs the local mapping store, which this build does not keep), the `.upload_meta.json` and `.cloud_skill.json` sidecars being written after a success, and the server-side placement lookup (`GET /packages/{id}/subtree-for-upload`) — the tree reads above are the browsing path. A `fix`/`derive` upload therefore stops with `CLOUD_PARENT_IDS_UNRESOLVED`.
+Not ported: the `.upload_meta.json` and `.cloud_skill.json` sidecars being written after a success, the mapping row an upload would update with `sync_state='uploaded'`, and the server-side placement lookup (`GET /packages/{id}/subtree-for-upload`) — the tree reads above are the browsing path. A `fix`/`derive` upload whose parents are not in the mapping store stops with `CLOUD_PARENT_IDS_UNRESOLVED` and names them in `missing_parent_local_skill_ids`; importing the parent bundle first is what binds it.
 
 ## Typical workflows
 
