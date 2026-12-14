@@ -20,9 +20,13 @@
 //! entries, checks each file's CRC-32 and uncompressed size, and is bounded in
 //! count and size.
 //!
-//! Not ported: packages navigation, telemetry, the local mapping store (so a
-//! `fix`/`derive` upload cannot resolve its parents). The key is never logged
-//! and never echoed: only its presence is reported.
+//! The package tree reads only: `package_root()` (`GET /packages/root`),
+//! `package_children()` (`GET /packages/{id}/children`) and `domain_index()`
+//! (`GET /packages/domain-index`).
+//!
+//! Not ported: telemetry, the local mapping store (so a `fix`/`derive` upload
+//! cannot resolve its parents), and the subtree-for-upload read. The key is
+//! never logged and never echoed: only its presence is reported.
 
 use crate::config::Config;
 use crate::index::{HttpRequest, HttpResponse, http_request};
@@ -433,6 +437,92 @@ pub(crate) fn pull_projection(cfg: &Config, args: &JsonObject) -> String {
         Ok(response) => json_or_error(&response),
         Err(failure) => failure.payload,
     }
+}
+
+// ------------------------------------------------------------ package tree
+
+/// The client's own default for both children pages.
+const PAGE_DEFAULT_LIMIT: i64 = 50;
+/// The original client sets no ceiling; a page is bounded here so one call
+/// cannot ask the server for everything. 200 is four default pages.
+const PAGE_MAX_LIMIT: i64 = 200;
+
+/// `GET` with a query built the way `_encode_query` builds it: absent values
+/// are dropped, the rest are percent-encoded and joined with `&`.
+fn get_json(cfg: &Config, path: &str, query: &[(&str, String)]) -> String {
+    let query = query
+        .iter()
+        .filter(|(_, value)| !value.is_empty())
+        .map(|(name, value)| format!("{}={}", percent_encode(name), percent_encode(value)))
+        .collect::<Vec<_>>()
+        .join("&");
+    let path = if query.is_empty() {
+        path.to_string()
+    } else {
+        format!("{path}?{query}")
+    };
+    match call(cfg, "GET", &path, None) {
+        Ok(response) => json_or_error(&response),
+        Err(failure) => failure.payload,
+    }
+}
+
+/// `get_packages_root`: `GET /packages/root`, the entry point of the tree,
+/// returned as it arrives.
+pub(crate) fn package_root(cfg: &Config) -> String {
+    get_json(cfg, "/packages/root", &[])
+}
+
+/// `get_package_domain_index`: `GET /packages/domain-index`, every domain and
+/// sub-domain node with the `snapshot_version` an upload placement needs.
+pub(crate) fn domain_index(cfg: &Config) -> String {
+    get_json(cfg, "/packages/domain-index", &[])
+}
+
+/// `get_package_children`: `GET /packages/{id}/children`, one page of child
+/// packages and one page of skills. The two paginations are independent, so
+/// each keeps its own cursor and limit; both limits default to 50.
+pub(crate) fn package_children(cfg: &Config, args: &JsonObject) -> String {
+    let Some(id) = text_arg(args, "package_id") else {
+        return invalid_argument("package_id is required for action package_children");
+    };
+    let audience = text_arg(args, "audience").unwrap_or("requester_visible");
+    let mut limits = [PAGE_DEFAULT_LIMIT; 2];
+    for (limit, name) in limits
+        .iter_mut()
+        .zip(["child_packages_limit", "skills_limit"])
+    {
+        let wanted = args
+            .get(name)
+            .and_then(Value::as_i64)
+            .unwrap_or(PAGE_DEFAULT_LIMIT);
+        if !(1..=PAGE_MAX_LIMIT).contains(&wanted) {
+            return invalid_argument(format!(
+                "{name} must be between 1 and {PAGE_MAX_LIMIT}, got {wanted}"
+            ));
+        }
+        *limit = wanted;
+    }
+    let path = format!("/packages/{}/children", percent_encode(id));
+    get_json(
+        cfg,
+        &path,
+        &[
+            ("audience", audience.to_string()),
+            (
+                "child_packages_cursor",
+                text_arg(args, "child_packages_cursor")
+                    .unwrap_or("")
+                    .to_string(),
+            ),
+            ("child_packages_limit", limits[0].to_string()),
+            (
+                "skills_cursor",
+                text_arg(args, "skills_cursor").unwrap_or("").to_string(),
+            ),
+            ("skills_limit", limits[1].to_string()),
+        ],
+    )
 }
 
 /// `urllib.parse.quote(value, safe="")`: unreserved characters stay as they are.
@@ -2276,5 +2366,126 @@ mod tests {
         ));
         assert_eq!(out["code"], "CLOUD_PARENT_IDS_UNRESOLVED");
         std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn package_root_reads_the_tree_entry_point() {
+        let seen = Seen::default();
+        let body = r#"{"package_id":"pk_1","package_path":"root","package_kind":"root"}"#;
+        let url = serve(Some(http(200, body)), seen.clone());
+        let out = payload(&package_root(&cfg(&url, KEY)));
+        assert_eq!(
+            out,
+            payload(body),
+            "the cloud answer is returned as it arrives"
+        );
+        let request = seen.last();
+        assert!(
+            request.starts_with("GET /api/v2/packages/root HTTP/1.1\r\n"),
+            "{request}"
+        );
+        assert!(request.contains(&format!("X-API-Key: {KEY}")), "{request}");
+    }
+
+    #[test]
+    fn domain_index_reads_every_node() {
+        let seen = Seen::default();
+        let body = r#"{"snapshot_version":"sv_7","nodes":[{"package_id":"pk_1","package_kind":"sub-domain"}]}"#;
+        let url = serve(Some(http(200, body)), seen.clone());
+        let out = payload(&domain_index(&cfg(&url, "")));
+        assert_eq!(out, payload(body));
+        let request = seen.last();
+        assert!(
+            request.starts_with("GET /api/v2/packages/domain-index HTTP/1.1\r\n"),
+            "{request}"
+        );
+        assert!(!request.contains("X-API-Key"), "{request}");
+    }
+
+    #[test]
+    fn package_children_sends_both_paginations_with_the_python_defaults() {
+        let seen = Seen::default();
+        let body = r#"{"child_packages":[],"skills":[]}"#;
+        let url = serve(Some(http(200, body)), seen.clone());
+        let out = payload(&package_children(
+            &cfg(&url, KEY),
+            &args(json!({"package_id": "pk_1"})),
+        ));
+        assert_eq!(out, payload(body));
+        let request = seen.last();
+        assert!(
+            request.starts_with(
+                "GET /api/v2/packages/pk_1/children?audience=requester_visible&child_packages_limit=50&skills_limit=50 HTTP/1.1\r\n"
+            ),
+            "{request}"
+        );
+    }
+
+    #[test]
+    fn package_children_sends_the_cursors_and_the_limits_it_was_given() {
+        let seen = Seen::default();
+        let url = serve(Some(http(200, "{}")), seen.clone());
+        package_children(
+            &cfg(&url, ""),
+            &args(json!({
+                "package_id": "pk_1",
+                "audience": "owner",
+                "child_packages_cursor": "c 1",
+                "child_packages_limit": 5,
+                "skills_cursor": "s/2",
+                "skills_limit": 200,
+            })),
+        );
+        let request = seen.last();
+        assert!(
+            request.starts_with(
+                "GET /api/v2/packages/pk_1/children?audience=owner&child_packages_cursor=c%201&child_packages_limit=5&skills_cursor=s%2F2&skills_limit=200 HTTP/1.1\r\n"
+            ),
+            "{request}"
+        );
+    }
+
+    #[test]
+    fn package_children_encodes_the_id_like_quote_safe_empty() {
+        let seen = Seen::default();
+        let url = serve(Some(http(200, "{}")), seen.clone());
+        package_children(&cfg(&url, ""), &args(json!({"package_id": "pk 1/2"})));
+        let request = seen.last();
+        assert!(
+            request.starts_with("GET /api/v2/packages/pk%201%2F2/children?"),
+            "{request}"
+        );
+    }
+
+    #[test]
+    fn the_tree_refuses_a_blank_id_and_an_out_of_range_page_before_any_request() {
+        // A dead port: nothing listens, so a request would fail loudly instead.
+        // Seeing CLOUD_INVALID_ARGUMENT therefore proves the refusal happened
+        // before the wire.
+        let config = cfg("http://127.0.0.1:1", KEY);
+        for blank in [
+            args(json!({"package_id": "  "})),
+            args(json!({"package_id": ""})),
+            args(json!({"package_id": null})),
+        ] {
+            let out = payload(&package_children(&config, &blank));
+            assert_eq!(out["code"], "CLOUD_INVALID_ARGUMENT", "{out}");
+            assert!(out["message"].as_str().unwrap().contains("package_id"));
+        }
+        for (name, value) in [
+            ("child_packages_limit", 0),
+            ("child_packages_limit", -1),
+            ("child_packages_limit", 201),
+            ("skills_limit", 0),
+            ("skills_limit", -5),
+        ] {
+            let out = payload(&package_children(
+                &config,
+                &args(json!({"package_id": "pk_1", (name): value})),
+            ));
+            assert_eq!(out["code"], "CLOUD_INVALID_ARGUMENT", "{out}");
+            assert!(out["message"].as_str().unwrap().contains(name), "{out}");
+            assert!(out["message"].as_str().unwrap().contains("1 and 200"));
+        }
     }
 }

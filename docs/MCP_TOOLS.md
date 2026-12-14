@@ -264,7 +264,7 @@ Example response text:
 
 ## Cloud compatibility tools
 
-Settings are `RUSTSPACE_CLOUD_URL` (the address), `RUSTSPACE_CLOUD_API_KEY` (optional), `RUSTSPACE_CLOUD_AGENT_NAME`, and `RUSTSPACE_CLOUD_MODE`. The address is not baked in and no service is implied: you run the server, you name it. The wire protocol is compatible with the OpenSpace cloud API v2 — the original project's service is the source of the protocol only, and nothing here points at it. This build ports eight actions: the key check, package recall and pull, the skill search, the skill detail, the skill and package bundle import, and the skill upload. `cloud_auth_flow` with action `status` reports the configured mode and what is still missing.
+Settings are `RUSTSPACE_CLOUD_URL` (the address), `RUSTSPACE_CLOUD_API_KEY` (optional), `RUSTSPACE_CLOUD_AGENT_NAME`, and `RUSTSPACE_CLOUD_MODE`. The address is not baked in and no service is implied: you run the server, you name it. The wire protocol is compatible with the OpenSpace cloud API v2 — the original project's service is the source of the protocol only, and nothing here points at it. This build ports eleven actions: the key check, package recall and pull, the package tree, the skill search, the skill detail, the skill and package bundle import, and the skill upload. `cloud_auth_flow` with action `status` reports the configured mode and what is still missing.
 
 `RUSTSPACE_CLOUD_URL` is required for any call, and the API key is not: a server of your own may want no credential. With mode `off` or no URL, every cloud action stops at `cloud is not configured: set RUSTSPACE_CLOUD_URL and RUSTSPACE_CLOUD_MODE=live (see docs/CONFIGURATION.md); the API key is optional and the address is yours to choose` (only the missing settings are named) and no request leaves the process.
 
@@ -305,7 +305,7 @@ A successful check returns:
 {"status":"error","action":"verify_agent_key","ok":false,"message":"сервер отклонил запрос (401/403): the server rejected the request; set RUSTSPACE_CLOUD_API_KEY if it requires one","key_configured":false,"response_code":401,"response":{"status":"error","status_code":401,"code":"UNAUTHORIZED","message":"denied"}}
 ```
 
-Any other status or a dead connection returns the error payload described above. An unsupported action returns a `status: "error"` payload listing valid actions. The remaining actions — `bootstrap_agent_key`, `list_agents`, `login_user`, `register_user`, `rotate_agent_key` — still validate `email` (empty returns `email is required`) and then report `cloud is configured, but this action is not ported into this build: it supports verify_agent_key, recall, pull_projection, search_skills, fetch_skill_detail, import_skill, import_package_bundle and upload_skill over HTTP or HTTPS`. Password, name, agent, persistence, and credentials-path values are not used.
+Any other status or a dead connection returns the error payload described above. An unsupported action returns a `status: "error"` payload listing valid actions. The remaining actions — `bootstrap_agent_key`, `list_agents`, `login_user`, `register_user`, `rotate_agent_key` — still validate `email` (empty returns `email is required`) and then report `cloud is configured, but this action is not ported into this build: it supports verify_agent_key, recall, pull_projection, package_root, package_children, domain_index, search_skills, fetch_skill_detail, import_skill, import_package_bundle and upload_skill over HTTP or HTTPS`. Password, name, agent, persistence, and credentials-path values are not used.
 
 Example request:
 
@@ -337,8 +337,14 @@ Example response text:
 | `artifact_filter` | string | No | `downloadable_only` |
 | `max_packages_per_pull` | integer | No | `40` |
 | `max_skills_per_pull` | integer | No | `40` |
+| `child_packages_cursor` | string or null | No | `null` |
+| `child_packages_limit` | integer | No | `50` |
+| `skills_cursor` | string or null | No | `null` |
+| `skills_limit` | integer | No | `50` |
 
-Valid actions: `local_placement`, `local_taxonomy`, `recall`, `pull_projection`, `search_skills`, `fetch_skill_detail`, `import_skill`, `import_package_bundle`. Unknown actions return `status: "error"`, code `UNKNOWN_CLOUD_BROWSE_ACTION`, the supplied action, valid actions, and a recommended sequence. The recommended sequence is `recall`, `pull_projection`, `search_skills`, `fetch_skill_detail`, `local_placement`, `import_skill`.
+The cursor and page-limit arguments are only read by `package_children`; they are accepted here although the published tool schema is the captured upstream one, which does not list them.
+
+Valid actions: `local_placement`, `local_taxonomy`, `recall`, `pull_projection`, `package_root`, `package_children`, `domain_index`, `search_skills`, `fetch_skill_detail`, `import_skill`, `import_package_bundle`. The package-tree actions are this build's own: the captured server has no such actions, so its unknown-action answer still lists the original eight. Unknown actions return `status: "error"`, code `UNKNOWN_CLOUD_BROWSE_ACTION`, the supplied action, valid actions, and a recommended sequence. The recommended sequence is `recall`, `pull_projection`, `search_skills`, `fetch_skill_detail`, `local_placement`, `import_skill`; the tree chain below stands in for the first two when you know no query.
 
 For `local_taxonomy` and `local_placement`, a configured legacy store that exists yields `{"error":"local taxonomy is not ported: use the dashboard skills list in this build","status":"error"}`. If that store is absent or does not exist, the response is `{"error":"unable to open database file","status":"error"}`. These two stay local and need no cloud settings.
 
@@ -371,6 +377,36 @@ Example response text:
 ```
 
 `query` and `cloud_skill_id` are required for their actions; without them the tool returns a `CLOUD_UNAVAILABLE` payload and sends nothing.
+
+#### `package_root`, `package_children` and `domain_index`
+
+The package tree is the way in when you know no query, and it is the same tree an upload places into: `package_root → package_children (page by page) → import_package_bundle`, or, for a destination, `domain_index → pick a sub-domain → import_package_bundle`. Each answer is returned as the cloud sent it; only the request is built here.
+
+`package_root` sends `GET /api/v2/packages/root` with no arguments: the top of the tree, and the `package_id` to pass to `package_children`.
+
+Example request:
+
+```json
+{"action":"package_root"}
+```
+
+`package_children` sends `GET /api/v2/packages/{package_id}/children`, percent-encoding the id the way `urllib.parse.quote(value, safe="")` does. Child packages and skills are paged independently, so each keeps its own cursor and its own limit: `audience` (default `requester_visible`), `child_packages_cursor` and `skills_cursor` (absent on the first page, taken from the previous answer after that), `child_packages_limit` and `skills_limit` (validated 1–200, both defaulting to 50 as in the original client). Empty cursors are dropped from the query exactly as `urllib.parse.urlencode` drops them.
+
+Example request:
+
+```json
+{"action":"package_children","package_id":"pk_3","audience":"requester_visible","child_packages_limit":50,"skills_limit":50}
+```
+
+`domain_index` sends `GET /api/v2/packages/domain-index` with no arguments and returns the whole index at once — `snapshot_version` plus `nodes[]` carrying `package_id`, `package_path` and `package_kind` (sub-domain nodes included separately) — which is what a skill upload needs to name its destination.
+
+Example request:
+
+```json
+{"action":"domain_index"}
+```
+
+A blank `package_id`, or a page limit outside 1–200, is refused before any request leaves, with code `CLOUD_INVALID_ARGUMENT` and a message naming the bound. Import a chosen package with `import_package_bundle` and its `package_id`.
 
 #### `recall` and `pull_projection`
 
@@ -473,7 +509,7 @@ A directory with `API_KEY=…` or a private-key block in it answers:
 {"status":"error","code":"SKILL_UPLOAD_REDACTION_BLOCKED","message":"skill upload blocked: secret-like content was found in skill files; remove or redact it before uploading","files":["SKILL.md"],"suggested_action":"remove_or_redact_skill_secrets_then_retry_upload_skill","retryable":false}
 ```
 
-Not ported: resolving `parent_local_skill_ids` to cloud ids for a `fix` or `derive` upload (that needs the local mapping store, which this build does not keep), the `.upload_meta.json` and `.cloud_skill.json` sidecars being written after a success, and package navigation. A `fix`/`derive` upload therefore stops with `CLOUD_PARENT_IDS_UNRESOLVED`.
+Not ported: resolving `parent_local_skill_ids` to cloud ids for a `fix` or `derive` upload (that needs the local mapping store, which this build does not keep), the `.upload_meta.json` and `.cloud_skill.json` sidecars being written after a success, and the server-side placement lookup (`GET /packages/{id}/subtree-for-upload`) — the tree reads above are the browsing path. A `fix`/`derive` upload therefore stops with `CLOUD_PARENT_IDS_UNRESOLVED`.
 
 ## Typical workflows
 

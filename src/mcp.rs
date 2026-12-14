@@ -8,10 +8,13 @@
 //!   `search_skills` (`POST /skills/search`), `fetch_skill_detail` (`GET
 //!   /skills/{id}`), `import_skill` / `import_package_bundle` (zip bundles,
 //!   unpacked under `target_dir`) and `upload_skill` (`POST /skills/upload`),
-//!   see `cloud.rs`.
-//!   The rest of the cloud client — package navigation and the other auth
-//!   flows — is not ported, and those actions report the configuration instead
-//!   of calling out (see `cloud_unavailable`).
+//!   see `cloud.rs`; plus the package tree reads this build adds —
+//!   `package_root` (`GET /packages/root`), `package_children` (`GET
+//!   /packages/{id}/children`) and `domain_index` (`GET /packages/domain-index`).
+//!   The rest of the cloud client — upload placement lookups, the
+//!   subtree-for-upload read and the other auth flows — is not ported, and those
+//!   actions report the configuration instead of calling out (see
+//!   `cloud_unavailable`).
 //!   execute_task, fix_skill -> native, see `skills.rs`. The published input
 //!   schema and the `{"result": string}` output schema stay as the fixture has
 //!   them; both tools answer with a JSON payload in that text block.
@@ -677,8 +680,9 @@ fn cloud_unavailable(cfg: &Config) -> String {
     }
     if missing.is_empty() {
         return "cloud is configured, but this action is not ported into this build: it supports \
-                verify_agent_key, recall, pull_projection, search_skills, fetch_skill_detail, \
-                import_skill, import_package_bundle and upload_skill over HTTP or HTTPS"
+                verify_agent_key, recall, pull_projection, package_root, package_children, \
+                domain_index, search_skills, fetch_skill_detail, import_skill, \
+                import_package_bundle and upload_skill over HTTP or HTTPS"
             .into();
     }
     format!(
@@ -726,17 +730,22 @@ fn cloud_status(cfg: &Config) -> String {
             "verify_agent_key",
             "recall",
             "pull_projection",
+            "package_root",
+            "package_children",
+            "domain_index",
             "search_skills",
             "fetch_skill_detail",
             "import_skill",
             "import_package_bundle",
             "upload_skill",
         ],
-        reason: "eight cloud actions are ported against the address you set: key check \
+        reason: "eleven cloud actions are ported against the address you set: key check \
                  (GET /smoke), package recall (POST /recall/search), pull projection (POST \
-                 /packages/pull), skill search, skill detail, skill and package bundle import, \
-                 and skill upload. Packages navigation and the other auth flows are not. The \
-                 address may be http:// or https://; certificates are checked                   against the compiled-in Mozilla roots",
+                 /packages/pull), the package tree (GET /packages/root, /packages/{id}/children, \
+                 /packages/domain-index), skill search, skill detail, skill and package bundle \
+                 import, and skill upload. Upload placement resolution and the other auth flows \
+                 are not. The address may be http:// or https://; certificates are checked \
+                 against the compiled-in Mozilla roots",
     })
     .unwrap_or_else(|e| error_json(&format!("serialize: {e}")))
 }
@@ -780,11 +789,14 @@ fn cloud_auth_flow(cfg: &Config, args: &JsonObject) -> String {
     status_error(&cloud_unavailable(cfg))
 }
 
-const CLOUD_BROWSE_ACTIONS: [&str; 8] = [
+const CLOUD_BROWSE_ACTIONS: [&str; 11] = [
     "local_placement",
     "local_taxonomy",
     "recall",
     "pull_projection",
+    "package_root",
+    "package_children",
+    "domain_index",
     "search_skills",
     "fetch_skill_detail",
     "import_skill",
@@ -792,7 +804,9 @@ const CLOUD_BROWSE_ACTIONS: [&str; 8] = [
 ];
 
 /// Copied from the fixture: the live payload is pretty-printed with this key
-/// order, which a `serde_json::Map` (BTreeMap) would not reproduce.
+/// order, which a `serde_json::Map` (BTreeMap) would not reproduce. The three
+/// package-tree actions above are RustSpace's own: the captured server has no
+/// such actions, so its `valid_actions` stays exactly as it answered.
 const CLOUD_BROWSE_UNKNOWN: &str = r#"{
   "status": "error",
   "code": "UNKNOWN_CLOUD_BROWSE_ACTION",
@@ -842,6 +856,9 @@ fn cloud_browse_skills(cfg: &Config, args: &JsonObject) -> String {
     match action {
         "recall" => cloud::recall(cfg, args),
         "pull_projection" => cloud::pull_projection(cfg, args),
+        "package_root" => cloud::package_root(cfg),
+        "package_children" => cloud::package_children(cfg, args),
+        "domain_index" => cloud::domain_index(cfg),
         "search_skills" => cloud::search_skills(cfg, args),
         "fetch_skill_detail" => cloud::fetch_skill_detail(cfg, args),
         "import_skill" => cloud::import_skill(cfg, args),
@@ -1174,7 +1191,7 @@ mod tests {
             status["reason"]
                 .as_str()
                 .unwrap()
-                .contains("eight cloud actions")
+                .contains("eleven cloud actions")
         );
 
         // A key is optional: `live` with an address needs nothing else.
@@ -1242,8 +1259,9 @@ mod tests {
         let import_dir =
             std::env::temp_dir().join(format!("rustspace-mcp-import-{}", std::process::id()));
         let unreachable = "cloud is configured, but this action is not ported into this build: it supports \
-             verify_agent_key, recall, pull_projection, search_skills, fetch_skill_detail, \
-             import_skill, import_package_bundle and upload_skill over HTTP or HTTPS";
+             verify_agent_key, recall, pull_projection, package_root, package_children, \
+             domain_index, search_skills, fetch_skill_detail, import_skill, \
+             import_package_bundle and upload_skill over HTTP or HTTPS";
         assert_eq!(
             cloud_auth_flow(
                 &cfg,
@@ -1269,6 +1287,12 @@ mod tests {
                     "package_ids": ["pk_1"],
                 })),
             ),
+            cloud_browse_skills(&cfg, &args(serde_json::json!({"action": "package_root"}))),
+            cloud_browse_skills(
+                &cfg,
+                &args(serde_json::json!({"action": "package_children", "package_id": "pk_1"})),
+            ),
+            cloud_browse_skills(&cfg, &args(serde_json::json!({"action": "domain_index"}))),
             cloud_browse_skills(
                 &cfg,
                 &args(serde_json::json!({"action": "search_skills", "query": "x"})),
