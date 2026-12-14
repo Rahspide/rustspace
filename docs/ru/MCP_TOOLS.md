@@ -264,7 +264,7 @@ claude mcp add --transport http rustspace http://127.0.0.1:8081/mcp
 
 ## Инструменты облачной совместимости
 
-Настройки: `RUSTSPACE_CLOUD_URL` (адрес), `RUSTSPACE_CLOUD_API_KEY` (необязательно), `RUSTSPACE_CLOUD_AGENT_NAME` и `RUSTSPACE_CLOUD_MODE`. Адрес не встроен и никакой сервис не подразумевается: сервер запускаете вы и имя даёте вы. Протокол на проводе совместим с OpenSpace cloud API v2 — сервис исходного проекта здесь только источник протокола, и ничто в этой сборке на него не указывает. Перенесено шесть действий: проверка ключа, поиск навыка, деталь навыка, импорт пакета навыка и пакета дерева, загрузка навыка. `cloud_auth_flow` с действием `status` сообщает режим и недостающие настройки.
+Настройки: `RUSTSPACE_CLOUD_URL` (адрес), `RUSTSPACE_CLOUD_API_KEY` (необязательно), `RUSTSPACE_CLOUD_AGENT_NAME` и `RUSTSPACE_CLOUD_MODE`. Адрес не встроен и никакой сервис не подразумевается: сервер запускаете вы и имя даёте вы. Протокол на проводе совместим с OpenSpace cloud API v2 — сервис исходного проекта здесь только источник протокола, и ничто в этой сборке на него не указывает. Перенесено восемь действий: проверка ключа, получение проекций пакетов (`recall` и `pull_projection`), поиск навыка, деталь навыка, импорт пакета навыка и пакета дерева, загрузка навыка. `cloud_auth_flow` с действием `status` сообщает режим и недостающие настройки.
 
 `RUSTSPACE_CLOUD_URL` обязателен для любого вызова, а ключ — нет: собственный сервер может не требовать учётных данных. При режиме `off` или без адреса любое облачное действие останавливается на `cloud is not configured: set RUSTSPACE_CLOUD_URL and RUSTSPACE_CLOUD_MODE=live (see docs/CONFIGURATION.md); the API key is optional and the address is yours to choose` (перечисляются только отсутствующие настройки), и ни один запрос не покидает процесс.
 
@@ -305,7 +305,7 @@ claude mcp add --transport http rustspace http://127.0.0.1:8081/mcp
 {"status":"error","action":"verify_agent_key","ok":false,"message":"сервер отклонил запрос (401/403): the server rejected the request; set RUSTSPACE_CLOUD_API_KEY if it requires one","key_configured":false,"response_code":401,"response":{"status":"error","status_code":401,"code":"UNAUTHORIZED","message":"denied"}}
 ```
 
-Любой другой статус или мёртвое соединение возвращают полезную нагрузку ошибки, описанную выше. Недопустимое действие возвращает полезную нагрузку `status: "error"` со списком допустимых действий. Остальные действия — `bootstrap_agent_key`, `list_agents`, `login_user`, `register_user`, `rotate_agent_key` — по-прежнему проверяют `email` (пустой даёт `email is required`), а затем сообщают `cloud is configured, but this action is not ported into this build: it supports verify_agent_key, search_skills, fetch_skill_detail, import_skill, import_package_bundle and upload_skill over HTTP or HTTPS`. Пароль, имя, агент, сохранение и путь к учётным данным не используются.
+Любой другой статус или мёртвое соединение возвращают полезную нагрузку ошибки, описанную выше. Недопустимое действие возвращает полезную нагрузку `status: "error"` со списком допустимых действий. Остальные действия — `bootstrap_agent_key`, `list_agents`, `login_user`, `register_user`, `rotate_agent_key` — по-прежнему проверяют `email` (пустой даёт `email is required`), а затем сообщают `cloud is configured, but this action is not ported into this build: it supports verify_agent_key, recall, pull_projection, search_skills, fetch_skill_detail, import_skill, import_package_bundle and upload_skill over HTTP or HTTPS`. Пароль, имя, агент, сохранение и путь к учётным данным не используются.
 
 Пример запроса:
 
@@ -370,13 +370,31 @@ claude mcp add --transport http rustspace http://127.0.0.1:8081/mcp
 {"authored_metadata":{"name":"csv-row-validator","description":"Checks rows before import"},"title":"CSV row validator","summary":"Checks rows before import","package_id":"pk_3","package_path":"root/data/quality","manifest_hash":"mh_9c"}
 ```
 
-Для своих действий `query` и `cloud_skill_id` обязательны; без них инструмент возвращает полезную нагрузку `CLOUD_UNAVAILABLE` и ничего не отправляет. `recall` и `pull_projection` — поточные действия: при заданных настройках они сообщают `cloud is configured, but this action is not ported into this build: it supports verify_agent_key, search_skills, fetch_skill_detail, import_skill, import_package_bundle and upload_skill over HTTP or HTTPS`, а без настроек — сообщение о ненастроенном облаке.
+Для своих действий `query` и `cloud_skill_id` обязательны; без них инструмент возвращает полезную нагрузку `CLOUD_UNAVAILABLE` и ничего не отправляет. `recall` отправляет `POST /api/v2/recall/search` с `request_id` (генерируется с префиксом `recall-`), обязательным `query`, `audience` (по умолчанию `requester_visible`), `limit` от 1 до 50 (по умолчанию 10, значение не ограничивается автоматически) и необязательным `task_id`. Ответ возвращается без изменений и содержит ранжированный `packages[]` и `search_id` для следующего шага.
+
+Пример запроса:
+
+```json
+{"action":"recall","query":"validate imported CSV rows","limit":5}
+```
+
+`pull_projection` отправляет `POST /api/v2/packages/pull` с `request_id` (префикс `package-pull-`), обязательным непустым `search_id` из предыдущего `recall`, списком `package_ids` (от 1 до 50 непустых ID из результата recall) и `audience`. Ответ `pulls[]` возвращается без изменений; каждый элемент указывает на bundle для последующего `import_package_bundle`.
+
+Пример запроса:
+
+```json
+{"action":"pull_projection","search_id":"s_5b","package_ids":["pk_3"]}
+```
+
+Пустые `query` или `search_id`, `limit` вне диапазона 1–50, пустой `package_ids`, пустой ID или более 50 ID отклоняются до отправки запроса с кодом `CLOUD_INVALID_ARGUMENT` и сообщением о нарушенном ограничении.
+
+Цепочка получения и импорта: `recall` → `pull_projection` → `import_package_bundle`.
 
 #### `import_skill` и `import_package_bundle`
 
 Оба скачивают zip и пишут его содержимое в `target_dir`: `import_skill` отправляет `GET /api/v2/skills/{cloud_skill_id}/bundle?audience=…` (предел 120 с), `import_package_bundle` — `GET /api/v2/packages/{cloud_package_id}/bundle?audience=…` (предел 180 с). `audience` по умолчанию `requester_visible`, оба идентификатора кодируются процентно. Если `target_dir` не задан, пакет попадает в `imports/` рядом с базой индекса (в каталог из `RUSTSPACE_DB`), и этот каталог создаётся.
 
-Распаковка ограничена и отклоняет всё, что могло бы оказаться вне `target_dir`: абсолютные имена, компоненты `..`, обратные слэши, `:` и управляющие символы в имени, записи-символьные ссылки. Каждое имя проверяется до записи первого байта, поэтому враждебный пакет не оставляет следов на диске. Пределы: 64 МиБ zip, 2000 файлов, 32 МиБ на файл, 64 МиБ распакованного суммарно. Не перенесено: проверка CRC (границей служат ограничения размера и проверки имён), локальные классификаторы категорий и привязка соответствий локальных навыков облачным.
+Распаковка ограничена и отклоняет всё, что могло бы оказаться вне `target_dir`: абсолютные имена, компоненты `..`, обратные слэши, `:` и управляющие символы в имени, записи-символьные ссылки. Каждое имя проверяется до записи первого байта, поэтому враждебный пакет не оставляет следов на диске. Пределы: 64 МиБ zip, 2000 файлов, 32 МиБ на файл, 64 МиБ распакованного суммарно. Для каждого файла при распаковке проверяются CRC-32 и несжатый размер по центральному каталогу архива; проверка выполняется потоково, по одному файлу. Несовпадение контрольной суммы возвращает `CLOUD_BUNDLE_CRC` с именем файла, ожидаемой и фактической суммами; несовпадение размера — `CLOUD_BUNDLE_SIZE_MISMATCH`. Не перенесено: локальные классификаторы категорий и привязка соответствий локальных навыков облачным.
 
 Пример запроса:
 
@@ -396,7 +414,7 @@ claude mcp add --transport http rustspace http://127.0.0.1:8081/mcp
 {"action":"import_package_bundle","cloud_package_id":"pk_3","target_dir":"/data/skills/cloud"}
 ```
 
-Отказы имеют `status: "error"` и не повторяются, а код называет причину: `CLOUD_BUNDLE_UNSAFE_PATH`, `CLOUD_BUNDLE_TOO_LARGE`, `CLOUD_BUNDLE_INVALID`, `CLOUD_BUNDLE_EMPTY`, `CLOUD_IMPORT_TARGET`, `CLOUD_IMPORT_WRITE`. Ошибка сервера сообщается в обычной форме, с `status_code`.
+Отказы имеют `status: "error"` и не повторяются, а код называет причину: `CLOUD_BUNDLE_UNSAFE_PATH`, `CLOUD_BUNDLE_TOO_LARGE`, `CLOUD_BUNDLE_INVALID`, `CLOUD_BUNDLE_EMPTY`, `CLOUD_BUNDLE_CRC`, `CLOUD_BUNDLE_SIZE_MISMATCH`, `CLOUD_IMPORT_TARGET`, `CLOUD_IMPORT_WRITE`. Ошибка сервера сообщается в обычной форме, с `status_code`.
 
 ### `upload_skill`
 

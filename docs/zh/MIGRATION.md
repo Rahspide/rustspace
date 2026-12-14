@@ -10,7 +10,7 @@ RustSpace 保留了本地技能索引和混合搜索、MCP 工具接口、仪表
 
 ## 未移植的功能
 
-云端设置可用：六项操作针对用户通过 `RUSTSPACE_CLOUD_URL` 指定的地址工作——地址不内置，API 密钥可选，客户端同时支持 `http://` 与 `https://`，并按编译进二进制的 Mozilla 根证书校验 TLS 证书。已移植：密钥校验、技能搜索、技能详情、技能包与包树导入、技能上传。仍缺少：包导航与拉取、`recall` 和 `pull_projection` 流水线操作、遥测、账户操作（`bootstrap_agent_key`、`list_agents`、`login_user`、`register_user`、`rotate_agent_key`），以及本地映射存储——没有它，`fix` 或 `derive` 上传无法解析父技能，会以 `CLOUD_PARENT_IDS_UNRESOLVED` 停止。本地分类/放置操作及其更丰富的云端流程也尚未完整实现。RustSpace 没有提供 Python TUI、Python API 或原始基准测试套件的对应实现。本仓库中的一致性测试框架是独立的比较工具，不是完整基准测试套件的移植版。
+云端设置可用：八项操作针对用户通过 `RUSTSPACE_CLOUD_URL` 指定的地址工作——地址不内置，API 密钥可选，客户端同时支持 `http://` 与 `https://`，并按编译进二进制的 Mozilla 根证书校验 TLS 证书。已移植：密钥校验、包召回与拉取（`recall` 和 `pull_projection`）、技能搜索、技能详情、技能包与包树导入、技能上传。仍缺少：包导航、遥测、账户操作（`bootstrap_agent_key`、`list_agents`、`login_user`、`register_user`、`rotate_agent_key`），以及本地映射存储——没有它，`fix` 或 `derive` 上传无法解析父技能，会以 `CLOUD_PARENT_IDS_UNRESOLVED` 停止。本地分类/放置操作及其更丰富的云端流程也尚未完整实现。RustSpace 没有提供 Python TUI、Python API 或原始基准测试套件的对应实现。本仓库中的一致性测试框架是独立的比较工具，不是完整基准测试套件的移植版。
 
 ## 配置名称
 

@@ -264,7 +264,7 @@ claude mcp add --transport http rustspace http://127.0.0.1:8081/mcp
 
 ## 云端兼容工具
 
-云端设置包括 `RUSTSPACE_CLOUD_URL`（地址）、`RUSTSPACE_CLOUD_API_KEY`（可选）、`RUSTSPACE_CLOUD_AGENT_NAME` 和 `RUSTSPACE_CLOUD_MODE`。地址不内置，也不暗示任何服务：服务器由你运行，名称由你给出。线上协议兼容 OpenSpace cloud API v2——原项目的服务只是协议来源，此构建中的任何内容都不指向它。本次移植六项操作：密钥校验、技能搜索、技能详情、技能包与包树导入、技能上传。`cloud_auth_flow` 的 `status` 操作会报告模式和缺少的设置。
+云端设置包括 `RUSTSPACE_CLOUD_URL`（地址）、`RUSTSPACE_CLOUD_API_KEY`（可选）、`RUSTSPACE_CLOUD_AGENT_NAME` 和 `RUSTSPACE_CLOUD_MODE`。地址不内置，也不暗示任何服务：服务器由你运行，名称由你给出。线上协议兼容 OpenSpace cloud API v2——原项目的服务只是协议来源，此构建中的任何内容都不指向它。本次移植八项操作：密钥校验、包召回与拉取（`recall` 和 `pull_projection`）、技能搜索、技能详情、技能包与包树导入、技能上传。`cloud_auth_flow` 的 `status` 操作会报告模式和缺少的设置。
 
 任何调用都需要 `RUSTSPACE_CLOUD_URL`，而 API 密钥不需要：自建服务器可能不要求凭据。模式为 `off` 或没有地址时，所有云端操作都停在 `cloud is not configured: set RUSTSPACE_CLOUD_URL and RUSTSPACE_CLOUD_MODE=live (see docs/CONFIGURATION.md); the API key is optional and the address is yours to choose`（只列出真正缺少的设置），不会有任何请求离开进程。
 
@@ -305,7 +305,7 @@ claude mcp add --transport http rustspace http://127.0.0.1:8081/mcp
 {"status":"error","action":"verify_agent_key","ok":false,"message":"сервер отклонил запрос (401/403): the server rejected the request; set RUSTSPACE_CLOUD_API_KEY if it requires one","key_configured":false,"response_code":401,"response":{"status":"error","status_code":401,"code":"UNAUTHORIZED","message":"denied"}}
 ```
 
-其他状态码或连接中断会返回上文描述的错误负载。不支持的操作返回 `status: "error"` 负载并列出有效操作。其余操作——`bootstrap_agent_key`、`list_agents`、`login_user`、`register_user`、`rotate_agent_key`——仍会校验 `email`（为空时返回 `email is required`），然后报告 `cloud is configured, but this action is not ported into this build: it supports verify_agent_key, search_skills, fetch_skill_detail, import_skill, import_package_bundle and upload_skill over HTTP or HTTPS`。密码、名称、智能体、持久化和凭据路径值均不被使用。
+其他状态码或连接中断会返回上文描述的错误负载。不支持的操作返回 `status: "error"` 负载并列出有效操作。其余操作——`bootstrap_agent_key`、`list_agents`、`login_user`、`register_user`、`rotate_agent_key`——仍会校验 `email`（为空时返回 `email is required`），然后报告 `cloud is configured, but this action is not ported into this build: it supports verify_agent_key, recall, pull_projection, search_skills, fetch_skill_detail, import_skill, import_package_bundle and upload_skill over HTTP or HTTPS`。密码、名称、智能体、持久化和凭据路径值均不被使用。
 
 请求示例：
 
@@ -370,13 +370,31 @@ claude mcp add --transport http rustspace http://127.0.0.1:8081/mcp
 {"authored_metadata":{"name":"csv-row-validator","description":"Checks rows before import"},"title":"CSV row validator","summary":"Checks rows before import","package_id":"pk_3","package_path":"root/data/quality","manifest_hash":"mh_9c"}
 ```
 
-各自的操作用到 `query` 和 `cloud_skill_id` 时它们是必需的；缺少时工具返回 `CLOUD_UNAVAILABLE` 负载，且不发送任何内容。`recall` 和 `pull_projection` 是流水线操作：已有设置时报告 `cloud is configured, but this action is not ported into this build: it supports verify_agent_key, search_skills, fetch_skill_detail, import_skill, import_package_bundle and upload_skill over HTTP or HTTPS`，未配置时则报告云端未配置。
+各自的操作用到 `query` 和 `cloud_skill_id` 时它们是必需的；缺少时工具返回 `CLOUD_UNAVAILABLE` 负载，且不发送任何内容。`recall` 发送 `POST /api/v2/recall/search`，包含 `request_id`（自动生成，前缀为 `recall-`）、必填的 `query`、默认为 `requester_visible` 的 `audience`、范围为 1–50 的 `limit`（默认 10，不会自动截断）以及可选的 `task_id`。响应会原样返回，包含排序后的 `packages[]` 和供下一步使用的 `search_id`。
+
+请求示例：
+
+```json
+{"action":"recall","query":"validate imported CSV rows","limit":5}
+```
+
+`pull_projection` 发送 `POST /api/v2/packages/pull`，包含 `request_id`（前缀为 `package-pull-`）、上一步 `recall` 返回的非空 `search_id`、由 recall 结果中选出的 1–50 个非空 `package_ids`，以及 `audience`。响应 `pulls[]` 原样返回；每项均指向随后由 `import_package_bundle` 导入的 bundle。
+
+请求示例：
+
+```json
+{"action":"pull_projection","search_id":"s_5b","package_ids":["pk_3"]}
+```
+
+`query` 或 `search_id` 为空、`limit` 不在 1–50 范围内、`package_ids` 为空、ID 为空或 ID 数量超过 50 时，会在发送请求前拒绝，并返回 `CLOUD_INVALID_ARGUMENT` 及说明限制的消息。
+
+获取并导入包的流程为 `recall` → `pull_projection` → `import_package_bundle`。
 
 #### `import_skill` 与 `import_package_bundle`
 
 两者都会下载 zip 并写入 `target_dir`：`import_skill` 发送 `GET /api/v2/skills/{cloud_skill_id}/bundle?audience=…`（上限 120 秒），`import_package_bundle` 发送 `GET /api/v2/packages/{cloud_package_id}/bundle?audience=…`（上限 180 秒）。`audience` 默认为 `requester_visible`，两个标识符都做百分号编码。未给出 `target_dir` 时，包落在索引数据库旁的 `imports/`（`RUSTSPACE_DB` 所在目录），该目录会被创建。
 
-解压有上限，并拒绝任何可能落到 `target_dir` 之外的内容：绝对名称、`..` 组成、反斜杠、名称中的 `:` 和控制字符，以及符号链接条目。每个名称在写入第一个字节之前就检查，因此恶意包不会在磁盘上留下痕迹。限制：zip 64 MiB、2000 个文件、单文件 32 MiB、解压后总计 64 MiB。尚未移植：CRC 校验（以大小限制和名称检查作为关卡）、本地类别分类器，以及本地技能与云端技能之间的映射绑定。
+解压有上限，并拒绝任何可能落到 `target_dir` 之外的内容：绝对名称、`..` 组成、反斜杠、名称中的 `:` 和控制字符，以及符号链接条目。每个名称在写入第一个字节之前就检查，因此恶意包不会在磁盘上留下痕迹。限制：zip 64 MiB、2000 个文件、单文件 32 MiB、解压后总计 64 MiB。解压时会逐个流式处理文件，并根据 ZIP 中央目录检查 CRC-32 和解压后大小。校验和不匹配时返回 `CLOUD_BUNDLE_CRC`（包含文件名、预期值和实际值）；大小不匹配时返回 `CLOUD_BUNDLE_SIZE_MISMATCH`。尚未移植：本地类别分类器，以及本地技能与云端技能之间的映射绑定。
 
 请求示例：
 
@@ -396,7 +414,7 @@ claude mcp add --transport http rustspace http://127.0.0.1:8081/mcp
 {"action":"import_package_bundle","cloud_package_id":"pk_3","target_dir":"/data/skills/cloud"}
 ```
 
-拒绝时返回 `status: "error"` 且不可重试，代码说明原因：`CLOUD_BUNDLE_UNSAFE_PATH`、`CLOUD_BUNDLE_TOO_LARGE`、`CLOUD_BUNDLE_INVALID`、`CLOUD_BUNDLE_EMPTY`、`CLOUD_IMPORT_TARGET`、`CLOUD_IMPORT_WRITE`。服务器错误按通常形状报告，并带有 `status_code`。
+拒绝时返回 `status: "error"` 且不可重试，代码说明原因：`CLOUD_BUNDLE_UNSAFE_PATH`、`CLOUD_BUNDLE_TOO_LARGE`、`CLOUD_BUNDLE_INVALID`、`CLOUD_BUNDLE_EMPTY`、`CLOUD_BUNDLE_CRC`、`CLOUD_BUNDLE_SIZE_MISMATCH`、`CLOUD_IMPORT_TARGET`、`CLOUD_IMPORT_WRITE`。服务器错误按通常形状报告，并带有 `status_code`。
 
 ### `upload_skill`
 
