@@ -26,6 +26,51 @@ jobs:
       - uses: actions/checkout@v4
       - run: TMPDIR=$(mktemp -d) python3 tests/test_parity_judged.py
 
+  scripts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Shell syntax
+        run: bash -n scripts/install.sh scripts/find-llm.sh
+      - name: find-llm help
+        run: bash scripts/find-llm.sh --help
+      - name: find-llm finds nothing on a clean runner
+        run: |
+          set -eu
+          status=0
+          out=$(bash scripts/find-llm.sh --local-only --json 2>/dev/null) || status=$?
+          test "$status" -eq 1
+          test "$out" = '{"servers":[]}'
+      - name: Installer skills fixture
+        run: |
+          mkdir -p /tmp/rs-skills/demo
+          printf -- '---\nname: demo\ndescription: Smoke fixture for the installer checks.\n---\n\n# demo\n' > /tmp/rs-skills/demo/SKILL.md
+      - name: Plan names the local provider addresses
+        run: |
+          bash scripts/install.sh --skills-dir /tmp/rs-skills --llm-provider ollama \
+            --llm-model llama3.2 --dry-run --json > /tmp/rs-plan.json
+          python3 - <<'PY'
+          import json
+
+          llm = json.load(open("/tmp/rs-plan.json"))["llm"]
+          assert llm["url"] == "http://127.0.0.1:11434/v1", llm
+          assert llm["container_url"] == "http://host.docker.internal:11434/v1", llm
+          PY
+      - name: Auto fails when no server answers
+        run: |
+          status=0
+          bash scripts/install.sh --skills-dir /tmp/rs-skills --llm-provider auto \
+            --dry-run --json 2>/tmp/rs-auto.err || status=$?
+          test "$status" -eq 1
+          grep -q -- '--llm-url' /tmp/rs-auto.err
+      - name: A skills path with a newline is refused
+        run: |
+          status=0
+          bash scripts/install.sh --skills-dir $'a\nb' --dry-run || status=$?
+          test "$status" -eq 1
+      - name: Nothing was written to the tree
+        run: git diff --exit-code
+
   dashboard:
     runs-on: ubuntu-latest
     steps:
@@ -37,3 +82,5 @@ jobs:
           cache-dependency-path: dashboard/package-lock.json
       - run: cd dashboard && npm ci && npm run build
       - run: test -f dashboard/dist/index.html
+      - name: The committed bundle matches the source
+        run: git diff --exit-code -- dashboard/dist

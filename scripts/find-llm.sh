@@ -1,20 +1,22 @@
 #!/usr/bin/env bash
-# find-llm.sh finds OpenAI-compatible model servers on this machine and in the
-# local /24. It needs curl, ip and xargs; there is no jq.
+# find-llm.sh finds OpenAI-compatible model servers on this machine, and in the
+# local /24 when --network asks for the sweep. It needs curl, ip and xargs;
+# there is no jq.
 #
 # Two addresses matter. url is the one a person recognises: 127.0.0.1 for a
 # server on this machine, the host's own address for one on the network.
 # container_url is the one a container can use: 127.0.0.1 inside a container is
 # the container itself, so a server on this machine is reached at
 # host.docker.internal. reachable says whether the server answers outside
-# loopback, that is whether the container can see it at all.
+# loopback, that is whether the container can see it at all. scope says how it
+# was found: local (this machine) or network (the sweep).
 #
 # Exit: 0 found, 1 none, 2 error or no curl.
 set -uo pipefail
 
 PORTS="11434 1234 8000 8080"
 TIMEOUT=1
-LOCAL_ONLY=0
+NETWORK=0
 FORMAT=table
 PARALLEL=64
 CHECK_PORT=""
@@ -100,9 +102,11 @@ lan_answer() {
 RECORD_FILE=$(mktemp "${TMPDIR:-/tmp}/find-llm.XXXXXX") || die 2 "cannot write a temporary file"
 trap 'rm -f -- "$RECORD_FILE"' EXIT
 
-# record URL CONTAINER_URL KIND REACHABLE MODELS LISTEN HINT
+# record URL CONTAINER_URL KIND REACHABLE MODELS LISTEN SCOPE HINT
+# read splits on a tab, which bash treats as IFS whitespace and collapses, so
+# only the last field may be empty.
 record() {
-  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$4" "$5" "$6" "$7" >>"$RECORD_FILE"
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$4" "$5" "$6" "$7" "$8" >>"$RECORD_FILE"
 }
 
 # probe_local checks 127.0.0.1 on every port, then asks whether the same server
@@ -115,10 +119,10 @@ probe_local() {
     models=${out#*$'\t'}
     if lan=$(lan_answer "$port"); then
       record "http://127.0.0.1:$port/v1" "http://host.docker.internal:$port/v1" \
-        "$kind" yes "$models" "$lan" ""
+        "$kind" yes "$models" "$lan" local ""
     else
       record "http://127.0.0.1:$port/v1" "http://host.docker.internal:$port/v1" \
-        "$kind" no "$models" "127.0.0.1" \
+        "$kind" no "$models" "127.0.0.1" local \
         "listens on 127.0.0.1 only: the container cannot see it — start it on 0.0.0.0 (for Ollama OLLAMA_HOST=0.0.0.0) or point at a server on the network"
     fi
   done
@@ -155,19 +159,19 @@ probe_network() {
       if own_address "$ip"; then
         grep -q "^http://127\.0\.0\.1:$port/v1"$'\t' "$RECORD_FILE" && continue
         record "http://$ip:$port/v1" "http://host.docker.internal:$port/v1" \
-          "$kind" yes "$models" "$ip" ""
+          "$kind" yes "$models" "$ip" network ""
       else
-        record "http://$ip:$port/v1" "http://$ip:$port/v1" "$kind" yes "$models" "$ip" ""
+        record "http://$ip:$port/v1" "http://$ip:$port/v1" "$kind" yes "$models" "$ip" network ""
       fi
     done
 }
 
 render_table() {
-  local url container kind reachable models listen hint count=0
-  printf '%-34s %-38s %-9s %-9s %s\n' URL "CONTAINER URL" KIND REACHABLE MODELS
-  while IFS=$'\t' read -r url container kind reachable models listen hint; do
+  local url container kind reachable models listen scope hint count=0
+  printf '%-34s %-38s %-9s %-9s %-8s %s\n' URL "CONTAINER URL" KIND REACHABLE SCOPE MODELS
+  while IFS=$'\t' read -r url container kind reachable models listen scope hint; do
     count=$((count + 1))
-    printf '%-34s %-38s %-9s %-9s %s\n' "$url" "$container" "$kind" "$reachable" "$models"
+    printf '%-34s %-38s %-9s %-9s %-8s %s\n' "$url" "$container" "$kind" "$reachable" "$scope" "$models"
     if [[ -n $hint ]]; then printf '%-34s ! %s\n' "" "$hint"; fi
   done <"$RECORD_FILE"
   ((count > 0)) || say "no model server found"
@@ -178,8 +182,8 @@ json_str() {
 }
 
 render_json() {
-  local url container kind reachable models listen hint out="" model models_json reach hint_json
-  while IFS=$'\t' read -r url container kind reachable models listen hint; do
+  local url container kind reachable models listen scope hint out="" model models_json reach hint_json
+  while IFS=$'\t' read -r url container kind reachable models listen scope hint; do
     models_json=$(printf '%s\n' "$models" | tr ',' '\n' |
       while IFS= read -r model; do
         [[ -n $model ]] && printf '%s,' "$(json_str "$model")"
@@ -189,17 +193,17 @@ render_json() {
     [[ $reachable == yes ]] && reach=true
     hint_json=""
     if [[ -n $hint ]]; then hint_json=$(printf ',"hint":%s' "$(json_str "$hint")"); fi
-    out=${out}${out:+,}$(printf '{"url":%s,"container_url":%s,"kind":%s,"reachable":%s,"models":%s,"listen":%s%s}' \
+    out=${out}${out:+,}$(printf '{"url":%s,"container_url":%s,"kind":%s,"reachable":%s,"models":%s,"listen":%s,"scope":%s%s}' \
       "$(json_str "$url")" "$(json_str "$container")" "$(json_str "$kind")" "$reach" \
-      "$models_json" "$(json_str "$listen")" "$hint_json")
+      "$models_json" "$(json_str "$listen")" "$(json_str "$scope")" "$hint_json")
   done <"$RECORD_FILE"
   printf '{"servers":[%s]}\n' "$out"
 }
 
 render_tsv() {
-  local url container kind reachable models listen hint
-  while IFS=$'\t' read -r url container kind reachable models listen hint; do
-    printf '%s\t%s\t%s\t%s\t%s\n' "$url" "$container" "$kind" "$reachable" "$models"
+  local url container kind reachable models listen scope hint
+  while IFS=$'\t' read -r url container kind reachable models listen scope hint; do
+    printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$url" "$container" "$kind" "$reachable" "$models" "$scope"
   done <"$RECORD_FILE"
 }
 
@@ -207,17 +211,20 @@ usage() {
   cat <<'EOF'
 Usage: scripts/find-llm.sh [options]
 
-Looks for OpenAI-compatible model servers on this machine and in the local /24.
-A server is found when GET /v1/models answers 200 with models (Ollama may answer
-GET /api/tags instead). The output names both the address a person uses and the
-address a container can use.
+Looks for OpenAI-compatible model servers. Only this machine is probed unless
+--network asks for the local /24 sweep. A server is found when GET /v1/models
+answers 200 with models (Ollama may answer GET /api/tags instead). The output
+names both the address a person uses and the address a container can use.
 
-  --local-only     only this machine, no network sweep
+  --network        also sweep the local /24 (alias: --lan); slow, ~20s per scan
+  --local-only     probe this machine only; the default, kept for compatibility
   --ports LIST     ports to probe (default: 11434 1234 8000 8080)
   --timeout SEC    per-request timeout (default: 1)
-  --tsv            url, container_url, kind, reachable, models
-  --json           {"servers":[{"url","container_url","kind","reachable","models","listen"}]}
+  --tsv            url, container_url, kind, reachable, models, scope
+  --json           {"servers":[{"url","container_url","kind","reachable","models","listen","scope"}]}
   -h, --help       this text
+
+scope is local for a server on this machine and network for one found by the sweep.
 
 Exit codes: 0 servers found, 1 none, 2 error or curl missing.
 EOF
@@ -226,7 +233,8 @@ EOF
 main() {
   while (($#)); do
     case $1 in
-      --local-only) LOCAL_ONLY=1; shift ;;
+      --network | --lan) NETWORK=1; shift ;;
+      --local-only) shift ;;
       --ports)
         [[ $# -ge 2 ]] || die 2 "--ports needs a value"
         PORTS=${2//,/ }
@@ -264,12 +272,14 @@ main() {
   mapfile -t LAN_ADDRS < <(lan_addrs)
   probe_local
 
-  if ((!LOCAL_ONLY)); then
+  if ((NETWORK)); then
     if prefix=$(scan_prefix); then
       probe_network "$prefix"
     else
       say "no LAN address on this machine: only 127.0.0.1 was probed"
     fi
+  else
+    say "this machine only; add --network to sweep the local /24"
   fi
 
   case $FORMAT in

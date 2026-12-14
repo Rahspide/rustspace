@@ -33,21 +33,25 @@ The service runs in a container, where `127.0.0.1` is the container itself. An a
 
 ## Find a local model server
 
-Menu item `0` runs `scripts/find-llm.sh` and offers the servers it finds. The script probes `GET /v1/models` on this machine and in the local `/24` (Ollama may answer `GET /api/tags`) and names each one by port: 11434 Ollama, 1234 LM Studio, 8000 vLLM, 8080 llama.cpp. It needs `curl`, `ip` and `xargs`.
+Menu item `0` runs `scripts/find-llm.sh` and offers the servers it finds. The script probes `GET /v1/models` on this machine (Ollama may answer `GET /api/tags`) and names each one by port: 11434 Ollama, 1234 LM Studio, 8000 vLLM, 8080 llama.cpp. It needs `curl`, `ip` and `xargs`.
+
+Only this machine is probed by default. `--network` (alias `--lan`) sweeps the local `/24`, which takes about twenty seconds; the menu offers the same sweep as `n` in the server list, and `--llm-scan-network` does it for `--llm-provider auto`.
 
 ```sh
-./scripts/find-llm.sh              # table: your address, the container address, kind, reachable
-./scripts/find-llm.sh --tsv        # url, container_url, kind, reachable, models
-./scripts/find-llm.sh --json       # {"servers":[{"url","container_url","kind","reachable","models","listen"}]}
-./scripts/find-llm.sh --local-only # this machine only, no network sweep
+./scripts/find-llm.sh               # table: your address, the container address, kind, reachable, scope
+./scripts/find-llm.sh --tsv         # url, container_url, kind, reachable, models, scope
+./scripts/find-llm.sh --json        # {"servers":[{"url","container_url","kind","reachable","models","listen","scope"}]}
+./scripts/find-llm.sh --network     # add the local /24 sweep
 ./scripts/find-llm.sh --ports 11434 --timeout 2
 ```
 
-`url` is the address you recognise (`127.0.0.1` here, the host's address on the network); `container_url` is the one the service uses. `reachable` is false when the server answers only on loopback, and such a server cannot be selected in the menu. Exit codes: `0` servers found, `1` none, `2` error or `curl` missing.
+`url` is the address you recognise (`127.0.0.1` here, the host's address on the network); `container_url` is the one the service uses; `scope` says whether the server was found on this machine (`local`) or by the sweep (`network`). `reachable` is false when the server answers only on loopback, and such a server cannot be selected in the menu. Exit codes: `0` servers found, `1` none, `2` error or `curl` missing.
 
-Without a terminal, `--llm-provider auto` scans the same way and takes the first server the container can reach: this machine first, then the network, and on one address Ollama, LM Studio, vLLM, llama.cpp, then anything OpenAI-compatible. `--llm-model` overrides the model it picks, and `--llm-url` skips the scan entirely. When nothing answers, it exits `1` and asks for `--llm-url`.
+Without a terminal, `--llm-provider auto` runs the same scan, this machine only, and takes the first server the container can reach: Ollama, LM Studio, vLLM, llama.cpp, then anything OpenAI-compatible. `--llm-scan-network` adds the `/24` sweep and puts servers on the network after the local ones. `--llm-model` overrides the model it picks, and `--llm-url` skips the scan entirely. When nothing answers, it exits `1` and asks for `--llm-url`.
 
 `--llm-url` works with every preset and replaces the preset's address, and the `127.0.0.1` rewrite above applies to it too. A local provider also needs `--llm-model`, the name of the loaded model.
+
+Pass the model key in the environment: `RUSTSPACE_LLM_KEY=... ./scripts/install.sh --llm-provider openai --llm-model ...`. The installer reads `RUSTSPACE_LLM_KEY` when `--llm-key` is absent, writes it to `.env` with mode `600`, and never prints it. `--llm-key` still works but warns, because a command-line key is visible in `ps` and the shell history; the flag wins when both are set.
 
 
 ## Options and exit codes
@@ -62,6 +66,8 @@ Without a terminal, `--llm-provider auto` scans the same way and takes the first
 | `--no-start` | Do not start services |
 | `--llm-provider NAME` | Provider preset, `custom`, `auto` (find a local server) or `none`; the local presets take `--llm-url` and need `--llm-model` |
 | `--llm-url URL` | Any `--llm-provider`: replaces the preset address and skips the `auto` scan; a loopback address is written as `http://host.docker.internal:<port>` |
+| `--llm-key KEY` | Key for `--llm-provider`; prefer the `RUSTSPACE_LLM_KEY` environment variable, which wins when the flag is absent, because a flag is visible in `ps` |
+| `--llm-scan-network` | `--llm-provider auto` and menu item `0` also sweep the local `/24` |
 | `--json` | Emit one JSON object instead of a human-readable summary |
 | `--dry-run` | Show planned actions without applying them |
 | `-h`, `--help` | Show help |

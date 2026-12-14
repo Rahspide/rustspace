@@ -135,6 +135,8 @@ EMBEDDING_API_KEY=replace-with-a-private-key
 
 Store credentials in an environment file excluded from version control or in a secret manager. Configure authentication and network controls for the interface you choose.
 
+To hand the chat key to the installer without putting it on a command line, export it first: `RUSTSPACE_LLM_KEY=... ./scripts/install.sh --llm-provider openai --llm-model <name>`. The installer reads `RUSTSPACE_LLM_KEY` when `--llm-key` is absent, writes the value to `.env` with mode `600`, and never prints it. `--llm-key` remains available and wins over the variable, but a flag is visible in `ps` and in the shell history.
+
 ## Startup and precedence details
 
 The command reads configuration before dispatching its subcommand. `RUST_LOG` configures the tracing subscriber; an invalid tracing filter falls back to `info`. The service commands provision the legacy and evidence schemas on a best-effort basis, while commands that write evolution data require the stores to initialize successfully.

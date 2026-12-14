@@ -22,12 +22,14 @@ CONFIGURE=0
 CONFIGURED=()
 LLM_PROVIDER=""
 LLM_KEY_ARG=""
+LLM_KEY_FLAG=0
 LLM_MODEL_ARG=""
 LLM_URL_ARG=""
 LLM_PROTOCOL_ARG=""
 LLM_PROTOCOL=""
 LLM_URL=""
 LLM_MODEL=""
+LLM_SCAN_NETWORK=0
 
 # Provider presets in menu order: name, label, protocol, address, default model.
 # A local address is only the proposed default: the server may run on this host
@@ -65,12 +67,17 @@ Usage: scripts/install.sh [options]
                       xai, together, fireworks, ollama, lmstudio, vllm,
                       llamacpp, custom, auto or none; the address, protocol
                       and default model come from the preset, none removes
-                      the LLM settings. auto scans this machine and the LAN
-                      (scripts/find-llm.sh) and takes the first server the
-                      container can reach: Ollama, LM Studio, vLLM, llama.cpp,
-                      then anything OpenAI-compatible. Works with --llm-key,
-                      --llm-model and --llm-url.
-  --llm-key KEY       key for --llm-provider (local servers need none)
+                      the LLM settings. auto scans this machine for a server
+                      the container can reach (scripts/find-llm.sh; add
+                      --llm-scan-network for the local /24) and takes the
+                      first: Ollama, LM Studio, vLLM, llama.cpp, then anything
+                      OpenAI-compatible. Works with --llm-key, --llm-model and
+                      --llm-url.
+  --llm-key KEY       key for --llm-provider (local servers need none). A flag
+                      shows up in ps and shell history: prefer the
+                      RUSTSPACE_LLM_KEY environment variable, which this
+                      script accepts when the flag is absent. The value is
+                      never printed.
   --llm-model NAME    model for --llm-provider (default: the preset's, or the
                       first the server reports; required for a local server
                       and for auto)
@@ -81,6 +88,8 @@ Usage: scripts/install.sh [options]
                       service as http://host.docker.internal:<port>, because
                       inside the container 127.0.0.1 is the container.
   --llm-protocol P    openai or anthropic, only with --llm-provider custom
+  --llm-scan-network  let --llm-provider auto and menu item 0 sweep the local
+                      /24 as well; without it only this machine is probed
   --rotate-token      generate a new token instead of keeping the one in the file
   --no-start          prepare and index, but do not start the service
   --json              print exactly one JSON object on stdout
@@ -130,10 +139,11 @@ parse_args() {
       --rotate-token) ROTATE=1; shift ;;
       --configure) CONFIGURE=1; shift ;;
       --llm-provider) [[ $# -ge 2 ]] || die 1 "--llm-provider needs a value"; LLM_PROVIDER=$2; shift 2 ;;
-      --llm-key) [[ $# -ge 2 ]] || die 1 "--llm-key needs a value"; LLM_KEY_ARG=$2; shift 2 ;;
+      --llm-key) [[ $# -ge 2 ]] || die 1 "--llm-key needs a value"; LLM_KEY_ARG=$2; LLM_KEY_FLAG=1; shift 2 ;;
       --llm-model) [[ $# -ge 2 ]] || die 1 "--llm-model needs a value"; LLM_MODEL_ARG=$2; shift 2 ;;
       --llm-url) [[ $# -ge 2 ]] || die 1 "--llm-url needs a value"; LLM_URL_ARG=$2; shift 2 ;;
       --llm-protocol) [[ $# -ge 2 ]] || die 1 "--llm-protocol needs a value"; LLM_PROTOCOL_ARG=$2; shift 2 ;;
+      --llm-scan-network) LLM_SCAN_NETWORK=1; shift ;;
       --no-start) START=0; shift ;;
       --json) JSON=1; shift ;;
       --dry-run) DRY=1; shift ;;
@@ -380,12 +390,21 @@ llm_warn_loopback() {
   say "  start the server on 0.0.0.0 (for Ollama OLLAMA_HOST=0.0.0.0) or point at a server on the network"
 }
 
-# llm_scan fills LLM_SCAN with the servers find-llm.sh found, one record per
-# entry: url, container_url, kind, reachable, models.
+# llm_scan [network] fills LLM_SCAN with the servers find-llm.sh found, one
+# record per entry: url, container_url, kind, reachable, models, scope. This
+# machine only unless the argument is network or --llm-scan-network was given.
 llm_scan() {
-  local out line
+  local mode=${1:-} out line
+  if [[ -z $mode ]]; then
+    mode=local
+    [[ $LLM_SCAN_NETWORK == 1 ]] && mode=network
+  fi
   LLM_SCAN=()
-  out=$(bash "$ROOT/scripts/find-llm.sh" --tsv) || true
+  if [[ $mode == network ]]; then
+    out=$(bash "$ROOT/scripts/find-llm.sh" --tsv --network) || true
+  else
+    out=$(bash "$ROOT/scripts/find-llm.sh" --tsv --local-only) || true
+  fi
   while IFS= read -r line; do
     [[ -n $line ]] || continue
     LLM_SCAN+=("$line")
@@ -396,13 +415,15 @@ llm_scan() {
 # llm_auto_pick prints "url<TAB>model" of the best reachable server: this
 # machine first, then the LAN by address, and on one address by kind.
 llm_auto_pick() {
-  bash "$ROOT/scripts/find-llm.sh" --tsv | awk -F'\t' '
+  local scan=--local-only
+  [[ $LLM_SCAN_NETWORK == 1 ]] && scan=--network
+  bash "$ROOT/scripts/find-llm.sh" --tsv "$scan" | awk -F'\t' '
     $4 != "yes" { next }
     {
       host = $1
       sub(/^[a-zA-Z]+:\/\//, "", host)
       sub(/[:/].*/, "", host)
-      origin = (host == "127.0.0.1") ? 0 : 1
+      origin = ($6 == "local") ? 0 : 1
       split(host, oct, ".")
       ip = sprintf("%03d%03d%03d%03d", oct[1], oct[2], oct[3], oct[4])
       if (origin == 0) ip = "000000000000"
@@ -434,7 +455,7 @@ valid_llm_name() {
 
 llm_menu() {
   local i n name proto url model
-  say "  0) Find local model servers — scans this machine and the LAN"
+  say "  0) Find local model servers — probes this machine"
   for i in "${!LLM_PRESETS[@]}"; do
     n=$((i + 1))
     name=${LLM_PRESETS[$i]}
@@ -490,26 +511,35 @@ llm_clear() {
 # choose_scan_llm offers the servers find-llm.sh reported. A server the
 # container cannot reach is listed but not selectable. Returns 1 to go back.
 choose_scan_llm() {
-  local i pick url container_url kind reachable models model first
+  local i pick url container_url kind reachable models scope model first
   if ! llm_scan; then
-    say "no local model server answered on this machine or the LAN"
-    say "  start one (Ollama, LM Studio, vLLM, llama.cpp) or enter its address with m"
-    return 1
+    say "no model server answered on this machine: start one (Ollama, LM Studio,"
+    say "vLLM, llama.cpp), type its address with m, or scan the local network with n"
   fi
   while :; do
-    say "model servers found:"
-    for i in "${!LLM_SCAN[@]}"; do
-      IFS=$'\t' read -r url container_url kind reachable models <<<"${LLM_SCAN[$i]}"
-      if [[ $reachable == yes ]]; then
-        say "  $((i + 1))) $url ($kind) — models: ${models:-none named}"
-      else
-        say "  $((i + 1))) $url ($kind) — models: ${models:-none named} — the container cannot reach it"
-      fi
-    done
-    say "  m) type an address, 0) back to the provider list"
-    ask "Server (number, m, or 0)" ""
+    if ((${#LLM_SCAN[@]} > 0)); then
+      say "model servers found:"
+      for i in "${!LLM_SCAN[@]}"; do
+        IFS=$'\t' read -r url container_url kind reachable models scope <<<"${LLM_SCAN[$i]}"
+        if [[ $reachable == yes ]]; then
+          say "  $((i + 1))) $url ($kind) — models: ${models:-none named}"
+        else
+          say "  $((i + 1))) $url ($kind) — models: ${models:-none named} — the container cannot reach it"
+        fi
+      done
+    fi
+    say "  m) type an address, n) scan the local network, 0) back to the provider list"
+    ask "Server (number, m, n, or 0)" ""
     case $ANSWER in
       '' | 0) return 1 ;;
+      n | N)
+        say "scanning the local network: this takes up to half a minute"
+        if ! llm_scan network; then
+          say "no model server answered on the network"
+          llm_scan local || true
+        fi
+        continue
+        ;;
       m | M)
         while :; do
           ask "LLM URL" ""
@@ -524,7 +554,7 @@ choose_scan_llm() {
     esac
     if [[ $ANSWER =~ ^[0-9]+$ ]] && ((ANSWER >= 1 && ANSWER <= ${#LLM_SCAN[@]})); then
       pick=${LLM_SCAN[$((ANSWER - 1))]}
-      IFS=$'\t' read -r url container_url kind reachable models <<<"$pick"
+      IFS=$'\t' read -r url container_url kind reachable models scope <<<"$pick"
       if [[ $reachable != yes ]]; then
         say "$url answers on loopback only, so the container cannot reach it:"
         say "  start the server on 0.0.0.0 (for Ollama OLLAMA_HOST=0.0.0.0), pick a server on the network, or use m"
@@ -532,7 +562,7 @@ choose_scan_llm() {
       fi
       break
     fi
-    say "expected a server number, m, or 0"
+    say "expected a server number, m, n, or 0"
   done
   first=${models%%,*}
   while :; do
@@ -641,7 +671,7 @@ llm_resolve() {
     local picked
     picked=$(llm_auto_pick) || picked=""
     [[ -n $picked ]] ||
-      die 1 "no local model server answered on this machine or the LAN; pass --llm-url and --llm-model to name the endpoint"
+      die 1 "no local model server answered on this machine; add --llm-scan-network to sweep the LAN, or pass --llm-url and --llm-model to name the endpoint"
     LLM_URL=${picked%%$'\t'*}
     picked=${picked#*$'\t'}
     LLM_MODEL=${LLM_MODEL_ARG:-${picked%%,*}}
@@ -837,6 +867,12 @@ plan() {
       service_url=$(llm_service_url "$LLM_URL")
       echo "  llm:             protocol $LLM_PROTOCOL, url $LLM_URL,"
       echo "                   model ${LLM_MODEL:-unset} ($key_state)"
+      if [[ $LLM_PROVIDER == auto ]]; then
+        local scan_state=local
+        ((LLM_SCAN_NETWORK)) && scan_state=network
+        echo "                   scan: $scan_state (auto takes the first reachable server;"
+        echo "                   --llm-scan-network adds the local /24)"
+      fi
       if [[ $service_url != "$LLM_URL" ]]; then
         echo "                   the container gets $service_url"
         echo "                   (127.0.0.1 in a container is the container itself)"
@@ -876,10 +912,16 @@ plan() {
       local key_set=false key_required
       if [[ -n $LLM_KEY_ARG ]]; then key_set=true; fi
       if llm_local "$LLM_PROVIDER"; then key_required=false; else key_required=true; fi
-      llm_json=$(printf '{"provider":%s,"protocol":%s,"url":%s,"container_url":%s,"model":%s,"key_required":%s,"key_set":%s}' \
+      local scan_json=""
+      if [[ $LLM_PROVIDER == auto ]]; then
+        local scan_state=local
+        ((LLM_SCAN_NETWORK)) && scan_state=network
+        scan_json=$(printf ',"scan":%s' "$(json_str "$scan_state")")
+      fi
+      llm_json=$(printf '{"provider":%s,"protocol":%s,"url":%s,"container_url":%s,"model":%s,"key_required":%s,"key_set":%s%s}' \
         "$(json_str "$LLM_PROVIDER")" "$(json_str "$LLM_PROTOCOL")" \
         "$(json_str "$LLM_URL")" "$(json_str "$(llm_service_url "$LLM_URL")")" \
-        "$(json_str "$LLM_MODEL")" "$key_required" "$key_set")
+        "$(json_str "$LLM_MODEL")" "$key_required" "$key_set" "$scan_json")
     fi
     printf '{"ok":true,"dry_run":true,"mcp_url":%s,"dashboard_url":%s,"token_file":%s,"token_env":"RUSTSPACE_MCP_TOKEN","skills_dirs":%s,"compose_project":%s,"llm":%s,"plan":[%s]}\n' \
       "$(json_str "http://127.0.0.1:$MCP_PORT/mcp")" \
@@ -1037,8 +1079,13 @@ main() {
   if ((CONFIGURE)) && [[ ! -t 0 ]]; then
     die 2 "--configure needs an interactive terminal: stdin is not a TTY. Set the values in $TOKEN_FILE or pass flags instead; nothing was changed."
   fi
+  if ((LLM_KEY_FLAG)); then
+    say "warning: --llm-key puts the key in ps and shell history; RUSTSPACE_LLM_KEY in the environment is safer"
+  fi
   if [[ -n $LLM_PROVIDER ]]; then
     valid_llm_name "$LLM_PROVIDER" || die 1 "unknown --llm-provider '$LLM_PROVIDER'; expected one of: ${LLM_PRESETS[*]} auto"
+    # The environment beats a flag only because a flag is not given here.
+    [[ -n $LLM_KEY_ARG ]] || LLM_KEY_ARG=${RUSTSPACE_LLM_KEY:-}
   elif [[ -n $LLM_URL_ARG$LLM_PROTOCOL_ARG$LLM_KEY_ARG$LLM_MODEL_ARG ]]; then
     die 1 "--llm-key, --llm-model, --llm-url and --llm-protocol need --llm-provider"
   fi
