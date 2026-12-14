@@ -326,7 +326,7 @@ pub async fn fix_skill(cfg: &Config, db_path: &Path, args: &JsonObject) -> Strin
         Err(e) => return status_error(&e),
     };
     let task_id = trajectory::new_task_id(&target.skill.name);
-    let store = Store::new(cfg.legacy_store.clone());
+    let store = Store::new(cfg.legacy_store.clone()).with_index(cfg.index_db.clone());
     let original = match std::fs::read_to_string(&target.file) {
         Ok(text) => text,
         Err(e) => {

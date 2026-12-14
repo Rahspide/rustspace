@@ -80,11 +80,22 @@ pub fn open_rw(path: &Path) -> Result<Connection, EngineError> {
 /// store: the crate then runs without trajectory recording, not in error.
 pub struct Store {
     path: Option<PathBuf>,
+    index: Option<PathBuf>,
 }
 
 impl Store {
     pub fn new(path: Option<PathBuf>) -> Self {
-        Self { path }
+        Self { path, index: None }
+    }
+
+    /// The index that knows where each skill file lives on this host.
+    pub fn with_index(mut self, index: PathBuf) -> Self {
+        self.index = Some(index);
+        self
+    }
+
+    pub fn index(&self) -> Option<&Path> {
+        self.index.as_deref()
     }
 
     pub fn path(&self) -> Option<&Path> {

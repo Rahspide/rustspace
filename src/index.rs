@@ -72,6 +72,50 @@ pub fn open(db_path: &Path) -> Result<rusqlite::Connection> {
     Ok(conn)
 }
 
+/// The file a skill actually lives in. The registry row is written by whatever
+/// host imported the skill and may name a tree this one does not have
+/// (`/home/opencode/optional-skills/...` vs `.local/optional-skills/...`), so
+/// the recorded path is used only when it reads; the index records what the
+/// sweep found, tried by id first and by name second.
+pub fn skill_file(
+    index_db: Option<&Path>,
+    skill_id: &str,
+    name: &str,
+    recorded: &str,
+) -> Option<PathBuf> {
+    let recorded = skill_md(recorded);
+    if recorded.is_file() {
+        return Some(recorded);
+    }
+    let index_db = index_db.filter(|path| path.is_file())?;
+    let conn = open(index_db).ok()?;
+    let path: String = conn
+        .query_row(
+            "SELECT path FROM docs WHERE skill_id = ?1 OR name = ?2
+              ORDER BY (skill_id = ?1) DESC LIMIT 1",
+            params![skill_id, name],
+            |r| r.get(0),
+        )
+        .optional()
+        .ok()
+        .flatten()?;
+    let live = skill_md(&path);
+    live.is_file().then_some(live)
+}
+
+/// A registry path is either the file or the skill directory it sits in.
+fn skill_md(path: &str) -> PathBuf {
+    let path = Path::new(path);
+    if path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
+    {
+        path.to_path_buf()
+    } else {
+        path.join("SKILL.md")
+    }
+}
+
 /// Self-healing FTS schema: an index built by an older binary keeps its rows in
 /// `docs`, so a shape mismatch only means drop, recreate and repopulate. No
 /// re-embedding — the vectors are untouched.
@@ -1336,6 +1380,84 @@ fn dechunk(mut data: &[u8]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A temp tree plus a throwaway index row: the registry path is the stale
+    /// one, the index remembers where the sweep found the file.
+    fn skill_fixture(name: &str) -> (PathBuf, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("ss-skill-file-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("skills/alpha")).unwrap();
+        std::fs::write(dir.join("skills/alpha/SKILL.md"), "# alpha\n").unwrap();
+        let index_db = dir.join("index.db");
+        let conn = open(&index_db).unwrap();
+        conn.execute(
+            "INSERT INTO docs (skill_id, name, description, path, content_hash, body)
+             VALUES ('alpha', 'alpha', '', ?1, 'x', '# alpha')",
+            [dir.join("skills/alpha/SKILL.md").to_str().unwrap()],
+        )
+        .unwrap();
+        (dir, index_db)
+    }
+
+    #[test]
+    fn the_recorded_path_wins_when_it_reads() {
+        let (dir, index_db) = skill_fixture("recorded");
+        let recorded = dir.join("skills/alpha/SKILL.md");
+        assert_eq!(
+            skill_file(
+                Some(&index_db),
+                "alpha__imp_1",
+                "alpha",
+                recorded.to_str().unwrap()
+            ),
+            Some(recorded.clone())
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn an_unreadable_recorded_path_falls_back_to_the_index() {
+        let (dir, index_db) = skill_fixture("indexed");
+        assert_eq!(
+            skill_file(
+                Some(&index_db),
+                "alpha__imp_1",
+                "alpha",
+                "/nonexistent/optional-skills/alpha/SKILL.md"
+            ),
+            Some(dir.join("skills/alpha/SKILL.md"))
+        );
+        // A directory is enough: the file is `SKILL.md` inside it.
+        assert_eq!(
+            skill_file(
+                Some(&index_db),
+                "alpha__imp_1",
+                "alpha",
+                "/nonexistent/optional-skills/alpha"
+            ),
+            Some(dir.join("skills/alpha/SKILL.md"))
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn neither_path_reading_gives_no_file() {
+        let (dir, index_db) = skill_fixture("missing");
+        assert_eq!(
+            skill_file(
+                Some(&index_db),
+                "ghost__imp_1",
+                "ghost",
+                "/nonexistent/optional-skills/ghost/SKILL.md"
+            ),
+            None
+        );
+        assert_eq!(
+            skill_file(None, "alpha__imp_1", "alpha", "/nope/x.md"),
+            None
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn path_key_cuts_every_marker_to_the_tail() {

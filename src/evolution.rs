@@ -22,6 +22,7 @@ use crate::config::env_var;
 use crate::store::{Store, sha256_hex, stamp_iso};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::HashSet;
+use std::path::Path;
 
 /// Packet profile the ANALYSIS trigger uses (`policies.py`).
 pub const PROFILE: &str = "analysis_current_task";
@@ -390,7 +391,7 @@ fn intake(
     // transaction; everything below reads through `tx`, because a second
     // connection would not see the rows this transaction writes.
     let frozen = freeze(engine, analysis);
-    let refs = build_refs(analysis, &frozen);
+    let refs = build_refs(analysis, &frozen, engine.index());
     let ref_ids: Vec<&str> = refs.iter().map(|r| r.ref_id.as_str()).collect();
     let (packet, packet_id) = packet_of(analysis, session, &ref_ids, &frozen);
     job.insert(&tx, packet["scope"].clone())?;
@@ -610,9 +611,9 @@ struct Ref {
 
 /// What the packet freezes from `skillrouter.db`, read before the evidence
 /// transaction opens.
-fn build_refs(analysis: &Analysis, frozen: &Frozen) -> Vec<Ref> {
+fn build_refs(analysis: &Analysis, frozen: &Frozen, index: Option<&Path>) -> Vec<Ref> {
     let mut refs = analysis_refs(analysis);
-    refs.extend(skill_refs(&frozen.skills));
+    refs.extend(skill_refs(&frozen.skills, index));
     refs.extend(event_refs(&frozen.events));
     refs
 }
@@ -653,21 +654,32 @@ fn analysis_refs(analysis: &Analysis) -> Vec<Ref> {
     ]
 }
 
-fn skill_refs(skills: &[(String, String, String)]) -> Vec<Ref> {
+/// The skill file the packet freezes: the registry path when it reads, the
+/// index's own when it does not. An unresolvable file keeps an empty hash
+/// instead of a ref that pretends to have content.
+fn skill_refs(skills: &[(String, String, String)], index: Option<&Path>) -> Vec<Ref> {
     skills
         .iter()
-        .map(|(skill_id, path, _)| {
-            let (hash, preview) = file_digest(path);
+        .map(|(skill_id, path, name)| {
+            let file = crate::index::skill_file(index, skill_id, name, path);
+            let (hash, preview) = file
+                .as_deref()
+                .map(file_digest)
+                .unwrap_or((String::new(), String::new()));
+            let uri = file
+                .as_deref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|| path.clone());
             Ref {
                 ref_id: format!("skill_file:{skill_id}:{hash}"),
                 ref_type: "skill_file",
-                uri: Some(path.clone()),
+                uri: Some(uri.clone()),
                 producer: "skill_store",
                 reliability: "persisted",
                 role: "supporting",
                 content_hash: Some(hash),
                 preview,
-                metadata: json!({ "skill_id": skill_id, "path": path }),
+                metadata: json!({ "skill_id": skill_id, "path": uri }),
             }
         })
         .collect()
@@ -695,7 +707,7 @@ fn event_refs(events: &[(i64, String, String)]) -> Vec<Ref> {
         .collect()
 }
 
-fn file_digest(path: &str) -> (String, String) {
+fn file_digest(path: &Path) -> (String, String) {
     match std::fs::read_to_string(path) {
         Ok(body) => {
             let preview = body.chars().take(200).collect();

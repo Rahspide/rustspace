@@ -265,26 +265,8 @@ pub struct Target {
     pub base_sha256: String,
 }
 
-/// The `docs.path` the index sweep wrote for this skill, when the index has it.
-/// The index ids are the bare directory names (`release-review-example`), the
-/// legacy store mints lineage ids (`release-review-example__imp_8ba3548b`), so the
-/// exact id is tried first and the skill name second.
-fn live_path(cfg: &Config, skill_id: &str, name: &str) -> Option<String> {
-    if !cfg.index_db.is_file() {
-        return None;
-    }
-    let conn = crate::index::open(&cfg.index_db).ok()?;
-    conn.query_row(
-        "SELECT path FROM docs WHERE skill_id = ?1 OR name = ?2
-          ORDER BY (skill_id = ?1) DESC LIMIT 1",
-        rusqlite::params![skill_id, name],
-        |r| r.get(0),
-    )
-    .optional()
-    .ok()
-    .flatten()
-}
-
+/// The active file of one skill: the registry row's path when it reads, the
+/// index's own otherwise.
 fn target_of(cfg: &Config, engine: &Store, skill_id: &str) -> Result<Target, String> {
     let conn = engine.connect().map_err(|e| e.to_string())?;
     let (path, name): (String, String) = conn
@@ -297,15 +279,10 @@ fn target_of(cfg: &Config, engine: &Store, skill_id: &str) -> Result<Target, Str
         .map_err(|e| e.to_string())?
         .ok_or_else(|| format!("unknown_target_skill:{skill_id}"))?;
     // The legacy store was written inside the OpenSpace container, where this
-    // tree sat at `/legacy/skills`; those paths do not exist
-    // here. The index records what the sweep actually found, so it
-    // wins; a skill the sweep has not seen falls back to the legacy row.
-    let path = live_path(cfg, skill_id, &name).unwrap_or(path);
-    let file = if path.ends_with(".md") {
-        PathBuf::from(&path)
-    } else {
-        PathBuf::from(&path).join("SKILL.md")
-    };
+    // tree sat at `/legacy/skills`; those paths do not exist here, so the
+    // index's own path wins when the recorded one does not read.
+    let file = crate::index::skill_file(Some(&cfg.index_db), skill_id, &name, &path)
+        .ok_or_else(|| format!("no readable SKILL.md for {skill_id} ({path})"))?;
     let file = inside_roots(cfg, &file)?;
     let base =
         std::fs::read_to_string(&file).map_err(|e| format!("read {}: {e}", file.display()))?;

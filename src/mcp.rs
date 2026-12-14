@@ -492,7 +492,7 @@ fn record_report(
     summary: &str,
     details: Option<&str>,
 ) -> String {
-    let store = Store::new(cfg.legacy_store.clone());
+    let store = Store::new(cfg.legacy_store.clone()).with_index(cfg.index_db.clone());
 
     #[derive(serde::Serialize)]
     struct Recorded<'a> {

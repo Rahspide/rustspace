@@ -461,6 +461,64 @@ fn a_phase_failed_ghost_skill_is_still_rejected() {
 }
 
 #[test]
+fn a_skill_file_ref_hashes_the_file_the_index_found() {
+    let mut fixture = fixture("skill-file-index");
+    // The registry row was written on a host with a different tree, so its path
+    // is dead here; the index records where the sweep found the same skill.
+    fixture
+        .engine
+        .connect()
+        .unwrap()
+        .execute(
+            "UPDATE skill_records SET path = '/nonexistent/optional-skills/alpha/SKILL.md'
+              WHERE skill_id = 'alpha__imp_1'",
+            [],
+        )
+        .unwrap();
+    let index_db = fixture.dir.join("index.db");
+    rustspace::index::open(&index_db)
+        .unwrap()
+        .execute(
+            "INSERT INTO docs (skill_id, name, description, path, content_hash, body)
+             VALUES ('alpha', 'alpha', '', ?1, 'x', '# alpha')",
+            [fixture.dir.join("skills/alpha/SKILL.md").to_str().unwrap()],
+        )
+        .unwrap();
+    let engine = std::mem::replace(&mut fixture.engine, Store::new(None));
+    fixture.engine = engine.with_index(index_db);
+
+    analysis(&fixture, fix("alpha__imp_1", "stop passing --force"));
+    let report = drain_task(&fixture.engine, &fixture.evidence, "task_1");
+    assert_eq!(report.candidates, 1);
+
+    let (hash, preview, uri): (String, String, String) = fixture
+        .evidence
+        .connect()
+        .unwrap()
+        .query_row(
+            "SELECT content_hash, preview, uri FROM resource_refs
+              WHERE ref_type = 'skill_file'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(hash.len(), 16, "sha256 prefix of the file body");
+    assert!(preview.contains("# alpha"), "{preview}");
+    assert_eq!(
+        uri,
+        fixture.dir.join("skills/alpha/SKILL.md").to_str().unwrap()
+    );
+    assert_eq!(
+        count(
+            &fixture,
+            "SELECT count(*) FROM resource_refs WHERE ref_type = 'skill_file'
+              AND content_hash IS NOT NULL AND content_hash != ''"
+        ),
+        1
+    );
+}
+
+#[test]
 fn a_derived_suggestion_waits_as_a_candidate() {
     let fixture = fixture("derived");
     analysis(

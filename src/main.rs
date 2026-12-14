@@ -507,7 +507,7 @@ fn engine_stores(cfg: &Config) -> Result<(Store, Store)> {
     schema::init_evidence(&cfg.evidence_db)
         .with_context(|| format!("create evidence schema in {}", cfg.evidence_db.display()))?;
     Ok((
-        Store::new(Some(store)),
+        Store::new(Some(store)).with_index(cfg.index_db.clone()),
         Store::new(Some(cfg.evidence_db.clone())),
     ))
 }
