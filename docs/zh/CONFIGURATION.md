@@ -51,7 +51,7 @@ MCP 令牌保护主 `/mcp` 路由。内部监听器不会接收令牌，因此�
 | `RUSTSPACE_LLM_URL` | `SKILLROUTER_LLM_URL` | 空 | 兼容 OpenAI 的聊天补全端点的基础 URL。客户端会追加 `/chat/completions`。 | `src/config.rs:135-138`；由 `src/llm.rs:37-65` 使用 |
 | `RUSTSPACE_LLM_PROTOCOL` | `SKILLROUTER_LLM_PROTOCOL` | `openai` | `RUSTSPACE_LLM_URL` 使用的协议格式：`openai` 或 `anthropic`。去除空白后不区分大小写；空值和未知值均使用 `openai`，未知值会记录警告。 | `src/config.rs:99-155,271`；`src/llm.rs:64-105` |
 | `RUSTSPACE_LLM_MODEL` | `SKILLROUTER_LLM_MODEL` | 空 | 在补全请求中发送的聊天模型名称。 | `src/config.rs:139`；`src/llm.rs:39-46` |
-| `RUSTSPACE_LLM_KEY` | `SKILLROUTER_LLM_KEY` | 空 | 聊天请求的 Bearer 凭据。空值视为未设置。 | `src/config.rs:140`；`src/llm.rs:57-65` |
+| `RUSTSPACE_LLM_KEY` | `SKILLROUTER_LLM_KEY` | 空 | 聊天密钥：`openai` 使用 `Authorization: Bearer`，`anthropic` 使用 `x-api-key`。空值视为未设置。 | `src/config.rs:270`；`src/llm.rs:64-105` |
 | `EMBEDDING_BASE_URL` | 无 | 空 | 兼容 OpenAI 的向量嵌入端点基础 URL；末尾斜杠会被移除。 | `src/config.rs:146-149`；`src/index.rs` |
 | `EMBEDDING_MODEL` | 无 | 空 | 向量嵌入模型名称。 | `src/config.rs:150`；`src/index.rs` |
 | `EMBEDDING_API_KEY` | 无 | 空 | 向量嵌入请求的 Bearer 凭据。 | `src/config.rs:151`；`src/index.rs` |
@@ -60,7 +60,7 @@ MCP 令牌保护主 `/mcp` 路由。内部监听器不会接收令牌，因此�
 
 `EMBEDDING_*` 名称没有前缀。聊天设置用于任务执行、`fix_skill` 和演进内容编写。向量嵌入设置用于索引期间生成向量和进行语义搜索。未设置聊天 URL 时，需要聊天的模型操作会返回配置错误。未配置向量嵌入端点时，索引仍会维护词法数据，但无法通过该端点创建向量。
 
-请勿将模型凭据纳入源代码管理。聊天客户端会将密钥放入 Authorization 标头。请选择受信任的端点，因为请求会向配置的端点发送任务或技能内容。
+请勿将模型凭据纳入源代码管理。若要在不把聊天密钥放入命令行的情况下交给安装程序，可先设置环境变量：`RUSTSPACE_LLM_KEY=... ./scripts/install.sh --llm-provider openai --llm-model <名称>`。未指定 `--llm-key` 时，安装程序会读取 `RUSTSPACE_LLM_KEY`，以 `600` 权限写入 `.env`，且不会输出密钥。`--llm-key` 仍可使用，并且优先级高于环境变量；但命令行参数会暴露在 `ps` 和 shell 历史记录中。聊天客户端会将密钥放入 `Authorization: Bearer` 标头；使用 `anthropic` 协议时则放入 `x-api-key`。请选择受信任的端点，因为请求会向配置的端点发送任务或技能内容。
 
 ## 数据路径和技能根目录
 
