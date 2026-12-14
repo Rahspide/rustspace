@@ -253,8 +253,12 @@ fn fixture(name: &str) -> Fixture {
         .execute_batch(EVIDENCE)
         .unwrap();
 
+    let evolved_dir = dir.join("evolved-skills");
     let cfg = Config {
-        skill_dirs: vec![skills.clone()],
+        // Production appends the evolved tree to the configured roots; the
+        // fixture does the same so a created skill is indexed like a curated one.
+        skill_dirs: vec![skills.clone(), evolved_dir.clone()],
+        evolved_dir,
         index_db: dir.join("index.db"),
         embed_url: "http://127.0.0.1:1/v1".into(),
         embed_model: "none".into(),
@@ -356,9 +360,11 @@ fn row(fixture: &Fixture, sql: &str) -> String {
 }
 
 fn staged_dir(fixture: &Fixture) -> PathBuf {
+    // A refused apply leaves the row `failed` with the artifacts still on disk.
     PathBuf::from(row(
         fixture,
-        "SELECT staging_dir FROM evolution_actions WHERE commit_status = 'staged'",
+        "SELECT staging_dir FROM evolution_actions
+          WHERE commit_status IN ('staged', 'failed') ORDER BY created_at DESC",
     ))
 }
 
@@ -601,11 +607,14 @@ fn apply_refuses_when_the_active_file_changed_after_staging() {
         std::fs::read_to_string(&fixture.skill_file).unwrap(),
         edited
     );
+    // A refusal is recorded and stays retryable: the file is untouched, the
+    // reason is on the row, and `--apply` takes it again.
     assert_eq!(
         row(&fixture, "SELECT commit_status FROM evolution_actions"),
-        "staged",
-        "a refusal changes nothing"
+        "failed"
     );
+    let reason = row(&fixture, "SELECT failure_reason FROM evolution_actions");
+    assert!(reason.contains("refused: base sha256"), "{reason}");
 }
 
 #[test]
@@ -995,8 +1004,148 @@ fn a_create_refuses_a_target_that_already_exists() {
     );
     assert_eq!(
         row(&fixture, "SELECT commit_status FROM evolution_actions"),
-        "staged"
+        "failed"
     );
+    let reason = row(&fixture, "SELECT failure_reason FROM evolution_actions");
+    assert!(reason.contains("already exists"), "{reason}");
+}
+
+/// A curated root in deployment is mounted read-only; the worst the test can do
+/// is take the write bit away, which the probe sees the same way.
+fn read_only(dir: &std::path::Path) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+}
+
+fn writable(dir: &std::path::Path) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[test]
+fn a_derived_skill_lands_in_the_evolved_tree_beside_a_read_only_parent() {
+    let fixture = fixture("derived-evolved");
+    candidate(&fixture, "DERIVED");
+    let chat = Scripted::new(vec![derived_edit("alpha-variant")]);
+    evolution_authoring::drain(&fixture.cfg, &chat, &fixture.engine, &fixture.evidence, 10);
+
+    let parent_root = fixture.cfg.skill_dirs[0].clone();
+    let parent_dir = fixture.skill_file.parent().unwrap().to_path_buf();
+    read_only(&parent_dir);
+    read_only(&parent_root);
+
+    let action_id = row(&fixture, "SELECT action_id FROM evolution_actions");
+    let applied =
+        evolution_authoring::apply(&fixture.cfg, &fixture.engine, &fixture.evidence, &action_id)
+            .expect("a create writes into the evolved tree");
+    writable(&parent_root);
+    writable(&parent_dir);
+
+    assert!(
+        applied.active_path.starts_with(&fixture.cfg.evolved_dir),
+        "{}",
+        applied.active_path.display()
+    );
+    assert!(applied.active_path.is_file());
+    assert_eq!(
+        row(&fixture, "SELECT commit_status FROM evolution_actions"),
+        "committed"
+    );
+    assert_eq!(
+        row(
+            &fixture,
+            "SELECT COALESCE(failure_reason, '') FROM evolution_actions"
+        ),
+        "",
+        "a clean apply leaves no failure behind"
+    );
+
+    // Ownership: the directory and the file belong to the process that created
+    // them, so the service can rewrite what it wrote.
+    use std::os::unix::fs::MetadataExt;
+    let owner = std::fs::metadata(&fixture.skill_file).unwrap().uid();
+    assert_eq!(
+        std::fs::metadata(applied.active_path.parent().unwrap())
+            .unwrap()
+            .uid(),
+        owner
+    );
+    assert_eq!(
+        std::fs::metadata(&applied.active_path).unwrap().uid(),
+        owner
+    );
+}
+
+#[test]
+fn a_fix_in_a_read_only_root_says_so_and_retries_after_the_cause_is_gone() {
+    let fixture = fixture("fix-read-only");
+    candidate(&fixture, "FIX");
+    let chat = Scripted::new(vec![staged_edit("2. Never pass --force.")]);
+    evolution_authoring::drain(&fixture.cfg, &chat, &fixture.engine, &fixture.evidence, 10);
+    let action_id = row(&fixture, "SELECT action_id FROM evolution_actions");
+    let skill_dir = fixture.skill_file.parent().unwrap().to_path_buf();
+
+    read_only(&skill_dir);
+    let error =
+        evolution_authoring::apply(&fixture.cfg, &fixture.engine, &fixture.evidence, &action_id)
+            .expect_err("a read-only root cannot be rewritten");
+    assert!(error.contains("read-only"), "{error}");
+    assert!(
+        error.contains(&skill_dir.display().to_string()),
+        "the error names the path: {error}"
+    );
+    assert_eq!(
+        row(&fixture, "SELECT commit_status FROM evolution_actions"),
+        "failed"
+    );
+    assert!(
+        row(
+            &fixture,
+            "SELECT COALESCE(failure_reason, '') FROM evolution_actions"
+        )
+        .contains("read-only")
+    );
+    assert_eq!(std::fs::read_to_string(&fixture.skill_file).unwrap(), BASE);
+
+    // The same action applies once the cause is gone: `failed` is retryable.
+    writable(&skill_dir);
+    let applied =
+        evolution_authoring::apply(&fixture.cfg, &fixture.engine, &fixture.evidence, &action_id)
+            .expect("a failed action is retried");
+    assert!(
+        std::fs::read_to_string(&fixture.skill_file)
+            .unwrap()
+            .contains("without `--force`")
+    );
+    assert_eq!(applied.generation, 1);
+    assert_eq!(
+        row(&fixture, "SELECT commit_status FROM evolution_actions"),
+        "committed"
+    );
+}
+
+#[test]
+fn the_index_sweeps_a_skill_evolution_created() {
+    let fixture = fixture("derived-indexed");
+    candidate(&fixture, "DERIVED");
+    let chat = Scripted::new(vec![derived_edit("alpha-variant")]);
+    evolution_authoring::drain(&fixture.cfg, &chat, &fixture.engine, &fixture.evidence, 10);
+    let action_id = row(&fixture, "SELECT action_id FROM evolution_actions");
+    let applied =
+        evolution_authoring::apply(&fixture.cfg, &fixture.engine, &fixture.evidence, &action_id)
+            .expect("create");
+
+    let mut conn = rustspace::index::open(&fixture.cfg.index_db).unwrap();
+    rustspace::index::rebuild(&fixture.cfg, &mut conn).unwrap();
+    let (indexed_id, indexed_name): (String, String) = conn
+        .query_row(
+            "SELECT skill_id, name FROM docs WHERE path = ?1",
+            [applied.active_path.to_str().unwrap()],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .expect("the evolved tree is one of the swept roots");
+    assert!(!indexed_id.is_empty());
+    assert_eq!(indexed_name, "alpha-variant");
 }
 
 #[test]

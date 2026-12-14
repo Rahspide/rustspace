@@ -21,7 +21,8 @@ services:
       - rustspace-data:/data
       # Built SPA from the retired Python repo; the Rust dashboard serves it as-is.
       - ./dashboard/dist:/dashboard:ro
-      # Host skill roots are read-only. Point this at a directory of skills.
+      # Host skill roots are read-only: curation is a human decision. Skills
+      # created by evolution go to /data/evolved-skills in the data volume.
       - ${SKILLS_DIR:-./fixtures/demo-skills}:/skills:ro
     # Optional host-local .env with RUSTSPACE_LLM_KEY and RUSTSPACE_MCP_TOKEN.
     # Never commit it. The MCP token is deliberately not set below: an empty
@@ -35,6 +36,8 @@ services:
       RUSTSPACE_LEGACY_STORE: /data/skillrouter.db
       RUSTSPACE_WORKFLOW_ROOTS: /data/recordings
       RUSTSPACE_EVOLUTION_EVIDENCE_DB_PATH: /data/evidence.db
+      # Written by `evolve --apply`; swept with RUSTSPACE_DIRS automatically.
+      RUSTSPACE_EVOLVED_DIR: /data/evolved-skills
       RUSTSPACE_MCP_ADDR: 0.0.0.0:8081
       # RUSTSPACE_MCP_TOKEN comes from the optional host-local .env above.
       # rmcp rejects unknown Host headers; these are the local names.

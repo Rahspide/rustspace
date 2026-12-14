@@ -56,6 +56,7 @@ Keep model credentials outside source control. The chat client places its key in
 | `RUSTSPACE_LEGACY_STORE` | `SKILLROUTER_LEGACY_STORE` | `$XDG_DATA_HOME/rustspace/skillrouter.db` | OpenSpace-compatible registry and trajectory store. Point it at `openspace.db` to share the store with the Python client. | `src/config.rs` |
 | `RUSTSPACE_EVOLUTION_EVIDENCE_DB_PATH` | `SKILLROUTER_EVOLUTION_EVIDENCE_DB_PATH` | `evidence.db` beside the legacy store | Evidence and evolution database path. | `src/config.rs`; `src/dashboard.rs` |
 | `RUSTSPACE_EVOLUTION_STORAGE_ROOT` | `SKILLROUTER_EVOLUTION_STORAGE_ROOT` | `evolution` beside the legacy store | Base directory; RustSpace appends `.openspace/evolution` to an explicit root. | `src/config.rs` |
+| `RUSTSPACE_EVOLVED_DIR` | `SKILLROUTER_EVOLVED_DIR` | `evolved-skills` beside the legacy store | Where evolution writes the skills it creates. Always swept with the skill roots, so a new skill is searchable once indexed; created on the first apply. Curated roots can stay read-only. | `src/config.rs`; `src/evolution_authoring.rs` |
 | `RUSTSPACE_WORKFLOW_ROOTS` | `SKILLROUTER_WORKFLOW_ROOTS` | Same root the recorder writes to: `RUSTSPACE_RECORDINGS_DIR`, else `recordings` beside the legacy store | Comma-separated roots used to discover workflow recordings in dashboard views. An explicit value replaces the default root entirely. | `src/dashboard.rs` |
 | `RUSTSPACE_RECORDINGS_DIR` | `SKILLROUTER_RECORDINGS_DIR` | `recordings` beside the legacy store | Task recording output directory. | `src/recording.rs` |
 | `RUSTSPACE_EVOLUTION_ALLOWED_READ_ROOTS` | `SKILLROUTER_EVOLUTION_ALLOWED_READ_ROOTS` | Unset | Colon-separated extra roots permitted for evidence previews. | `src/dashboard.rs` |
@@ -132,7 +133,7 @@ For path overrides, surrounding whitespace is trimmed and a blank value is ignor
 
 ## Container configuration
 
-The checked-in Compose service overrides the listener and data paths for its container. It sets `RUSTSPACE_DIRS=/skills`, `RUSTSPACE_DB=/data/index.db`, `RUSTSPACE_LEGACY_STORE=/data/skillrouter.db`, and `RUSTSPACE_EVOLUTION_EVIDENCE_DB_PATH=/data/evidence.db`. It mounts persistent volume storage at `/data` and a host skills directory read-only at `/skills`.
+The checked-in Compose service overrides the listener and data paths for its container. It sets `RUSTSPACE_DIRS=/skills`, `RUSTSPACE_DB=/data/index.db`, `RUSTSPACE_LEGACY_STORE=/data/skillrouter.db`, `RUSTSPACE_EVOLUTION_EVIDENCE_DB_PATH=/data/evidence.db`, and `RUSTSPACE_EVOLVED_DIR=/data/evolved-skills`. It mounts persistent volume storage at `/data` and a host skills directory read-only at `/skills`: the curated root stays read-only, while evolution writes into the writable data volume.
 
 Compose sets `RUSTSPACE_MCP_ADDR=0.0.0.0:8081` and `RUSTSPACE_DASHBOARD_ADDR=0.0.0.0:7788` inside the container. Host port publication remains `127.0.0.1:8081:8081` and `127.0.0.1:7788:7788`. These settings describe separate network layers: the container listens on its interfaces, while the host exposes the published ports only on loopback.
 
@@ -143,6 +144,8 @@ The Compose environment obtains model URLs and model names from host variables a
 `XDG_DATA_HOME` defaults to `$HOME/.local/share`; when `HOME` is also unset, the code uses `.` as the home fallback. The three standard skill roots are formed by joining that home value with `.agents/skills`, `.claude/skills`, and `.local/optional-skills`.
 
 The legacy database defaults to `rustspace/skillrouter.db` beneath the data home. Unless explicitly overridden, the evidence database is `evidence.db` beside the legacy database. Unless explicitly overridden, the evolution directory is `evolution` beside that database. An explicit `RUSTSPACE_EVOLUTION_STORAGE_ROOT` is treated as a base to which RustSpace appends `.openspace/evolution`.
+
+The evolved skills directory defaults to `evolved-skills` beside the legacy store (for the Compose layout, `/data/evolved-skills`). It is appended to the configured skill roots, so it is indexed without a second setting, and it is created on the first `evolve --apply`.
 
 The index database defaults to `rustspace/index.db` beneath the data home. It remains distinct from the legacy database. Set both paths intentionally if moving data; changing the index path does not migrate existing database files.
 

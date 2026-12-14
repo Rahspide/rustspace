@@ -25,6 +25,9 @@ pub struct Config {
     pub evidence_db: PathBuf,
     /// Root that holds `staging/` and the evolution artifacts.
     pub evolution_root: PathBuf,
+    /// Where evolution writes the skills it creates. The curated roots stay
+    /// read-only in deployment, so a new skill never lands in one of them.
+    pub evolved_dir: PathBuf,
     /// Chat endpoint for `fix_skill` and the evolution authoring path. Empty
     /// when not configured. `llm_protocol` says how it is spoken to.
     pub llm_url: String,
@@ -182,6 +185,20 @@ impl Config {
                     .map(|dir| dir.join("evidence.db"))
             })
             .unwrap_or_else(|| data_home.join("evidence.db"));
+        // Evolution's own skill tree: inside the data directory, writable by
+        // the service, and swept with `skill_dirs` so a new skill is searchable
+        // as soon as it lands.
+        let evolved_dir = env_path("EVOLVED_DIR").unwrap_or_else(|| {
+            legacy_store
+                .as_deref()
+                .and_then(std::path::Path::parent)
+                .unwrap_or(&data_home)
+                .join("evolved-skills")
+        });
+        let mut skill_dirs = skill_dirs;
+        if !skill_dirs.contains(&evolved_dir) {
+            skill_dirs.push(evolved_dir.clone());
+        }
         let evolution_root = env_path("EVOLUTION_STORAGE_ROOT")
             .map(|root| root.join(".openspace/evolution"))
             .or_else(|| {
@@ -207,6 +224,7 @@ impl Config {
             legacy_store,
             evidence_db,
             evolution_root,
+            evolved_dir,
             llm_url: env_var("LLM_URL")
                 .unwrap_or_default()
                 .trim_end_matches('/')
@@ -267,7 +285,7 @@ mod tests {
     /// tests write `XDG_DATA_HOME` and the path variables.
     static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-    const PATH_VARS: [&str; 8] = [
+    const PATH_VARS: [&str; 10] = [
         "RUSTSPACE_DB",
         "SKILLROUTER_DB",
         "RUSTSPACE_LEGACY_STORE",
@@ -276,6 +294,8 @@ mod tests {
         "SKILLROUTER_EVOLUTION_EVIDENCE_DB_PATH",
         "RUSTSPACE_EVOLUTION_STORAGE_ROOT",
         "SKILLROUTER_EVOLUTION_STORAGE_ROOT",
+        "RUSTSPACE_EVOLVED_DIR",
+        "SKILLROUTER_EVOLVED_DIR",
     ];
 
     /// Runs `f` with `XDG_DATA_HOME` on a fresh directory and every path
@@ -314,6 +334,29 @@ mod tests {
             assert_eq!(cfg.legacy_store, Some(dir.join("rustspace/skillrouter.db")));
             assert_eq!(cfg.evidence_db, dir.join("rustspace/evidence.db"));
             assert_eq!(cfg.evolution_root, dir.join("rustspace/evolution"));
+            // Created skills live beside the store, not inside a curated root.
+            assert_eq!(cfg.evolved_dir, dir.join("rustspace/evolved-skills"));
+            assert!(cfg.skill_dirs.contains(&cfg.evolved_dir));
+        });
+    }
+
+    #[test]
+    fn the_evolved_directory_is_configurable_and_always_swept() {
+        under_data_home("evolved-env", |dir| {
+            let evolved = dir.join("custom-evolved");
+            let curated = dir.join("curated");
+            // SAFETY: `ENV_LOCK` makes this test the only writer of these names.
+            unsafe {
+                std::env::set_var("RUSTSPACE_EVOLVED_DIR", &evolved);
+                std::env::set_var("RUSTSPACE_DIRS", &curated);
+            }
+            let cfg = Config::from_env();
+            unsafe {
+                std::env::remove_var("RUSTSPACE_EVOLVED_DIR");
+                std::env::remove_var("RUSTSPACE_DIRS");
+            }
+            assert_eq!(cfg.evolved_dir, evolved);
+            assert_eq!(cfg.skill_dirs, vec![curated, cfg.evolved_dir.clone()]);
         });
     }
 

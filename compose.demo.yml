@@ -12,9 +12,11 @@ services:
       - "127.0.0.1:7788:7788"
     volumes:
       - rustspace-demo-data:/data
+      # Curated roots stay read-only; evolution writes beside the data below.
       - ./fixtures/demo-skills:/demo-skills:ro
     environment:
       RUSTSPACE_DIRS: /demo-skills
+      RUSTSPACE_EVOLVED_DIR: /data/evolved-skills
       RUSTSPACE_LLM_URL: ${RUSTSPACE_LLM_URL:-}
       RUSTSPACE_LLM_KEY: ${RUSTSPACE_LLM_KEY:-}
       RUSTSPACE_LLM_MODEL: ${RUSTSPACE_LLM_MODEL:-}

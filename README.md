@@ -46,7 +46,7 @@ The non-interactive script creates a token, starts the service, indexes skills, 
 
 <details><summary>Manual setup</summary>
 
-The Compose file publishes MCP on `127.0.0.1:8081` and the dashboard on `127.0.0.1:7788`. Open `http://127.0.0.1:7788/` to view the dashboard. Set `SKILLS_DIR` in `.env` to scan another skill directory; the default is `./fixtures/demo-skills`.
+The Compose file publishes MCP on `127.0.0.1:8081` and the dashboard on `127.0.0.1:7788`. Open `http://127.0.0.1:7788/` to view the dashboard. Set `SKILLS_DIR` in `.env` to scan another skill directory; the default is `./fixtures/demo-skills`. That mount is read-only: skills created by evolution are written to `/data/evolved-skills` (override with `RUSTSPACE_EVOLVED_DIR`), which is indexed with the curated roots.
 
 The MCP listener rejects requests without a valid bearer token when `RUSTSPACE_MCP_TOKEN` is configured. An unset token disables authentication, so configure a non-empty token before exposing MCP beyond a trusted local environment. `RUSTSPACE_MCP_ALLOWED_HOSTS` adds accepted Host values; Compose allows `localhost:8081` and `127.0.0.1:8081`. The optional `RUSTSPACE_MCP_INTERNAL_ADDR` starts a separate listener without token authentication; bind it only to a trusted interface.
 

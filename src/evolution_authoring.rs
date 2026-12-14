@@ -593,20 +593,13 @@ fn author_derived(
     )? {
         return Ok(stage);
     }
-    let root = match root_of(cfg, Some(&parent.file)) {
-        Ok(root) => root,
-        Err(error) => {
-            fail_candidate(evidence, &candidate.id, &error);
-            return Ok(Stage::Failed);
-        }
-    };
     let create = Create {
         action: ActionType::Derived,
         skill_id,
         name,
         description: author_description(&authored.content),
         generation,
-        root,
+        root: create_root(cfg),
         parent: Some(parent),
     };
     stage_create(cfg, evidence, candidate, &create, &authored, "approve", &[])
@@ -677,20 +670,13 @@ fn author_captured(
         }
         Review::Unavailable(error) => {
             // Staged, not approved: `apply` refuses until a reviewer approves.
-            let root = match root_of(cfg, None) {
-                Ok(root) => root,
-                Err(error) => {
-                    fail_candidate(evidence, &candidate.id, &error);
-                    return Ok(Stage::Failed);
-                }
-            };
             let create = Create {
                 action: ActionType::Captured,
                 skill_id,
                 name,
                 description: author_description(&authored.content),
                 generation: 0,
-                root,
+                root: create_root(cfg),
                 parent: None,
             };
             return stage_create(
@@ -705,20 +691,13 @@ fn author_captured(
         }
         Review::Approved => {}
     }
-    let root = match root_of(cfg, None) {
-        Ok(root) => root,
-        Err(error) => {
-            fail_candidate(evidence, &candidate.id, &error);
-            return Ok(Stage::Failed);
-        }
-    };
     let create = Create {
         action: ActionType::Captured,
         skill_id,
         name,
         description: author_description(&authored.content),
         generation: 0,
-        root,
+        root: create_root(cfg),
         parent: None,
     };
     stage_create(
@@ -1148,36 +1127,10 @@ pub fn duplicate(cfg: &Config, engine: &Store, skill_id: &str, name: &str) -> Ve
 
 /// The configured root a new directory belongs in: the one holding the parent
 /// file (DERIVED), else the first existing root (CAPTURED).
-fn root_of(cfg: &Config, parent_file: Option<&Path>) -> Result<PathBuf, String> {
-    let roots: Vec<PathBuf> = cfg
-        .skill_dirs
-        .iter()
-        .filter_map(|root| root.canonicalize().ok())
-        .collect();
-    if let Some(file) = parent_file
-        && let Some(root) = roots.iter().find(|root| file.starts_with(root))
-    {
-        return Ok(root.clone());
-    }
-    roots
-        .into_iter()
-        .next()
-        .ok_or_else(|| "no existing skill root (RUSTSPACE_DIRS)".to_string())
-}
-
-/// The root recorded in `meta.json` must still be one of the configured roots.
-fn existing_root(cfg: &Config, raw: &str) -> Result<PathBuf, String> {
-    let want = canonical(Path::new(raw))?;
-    cfg.skill_dirs
-        .iter()
-        .filter_map(|root| root.canonicalize().ok())
-        .find(|root| *root == want)
-        .ok_or_else(|| {
-            format!(
-                "refused: target root {} is not a configured skill root",
-                want.display()
-            )
-        })
+/// Every skill evolution creates lands in its own tree: the curated roots are
+/// mounted read-only, so a new skill never goes beside its parent.
+fn create_root(cfg: &Config) -> PathBuf {
+    cfg.evolved_dir.clone()
 }
 
 fn parent_generation(engine: &Store, skill_id: &str) -> i64 {
@@ -1878,7 +1831,9 @@ pub fn staged_actions(evidence: &Store) -> Result<Vec<String>, String> {
 }
 
 /// Apply one staged action. FIX rewrites an active file; DERIVED and CAPTURED
-/// create a new directory. Never runs on its own.
+/// create a new directory in `RUSTSPACE_EVOLVED_DIR`. Never runs on its own.
+/// A `failed` action is retried: the error that stopped it is kept in
+/// `failure_reason` and nothing was left half-written.
 pub fn apply(
     cfg: &Config,
     engine: &Store,
@@ -1886,9 +1841,9 @@ pub fn apply(
     action_id: &str,
 ) -> Result<Applied, String> {
     let action = action_of(evidence, action_id)?;
-    if action.commit_status != "staged" {
+    if !matches!(action.commit_status.as_str(), "staged" | "failed") {
         return Err(format!(
-            "refused: action {} is {}, not staged",
+            "refused: action {} is {}, not staged or failed",
             action.action_id, action.commit_status
         ));
     }
@@ -1906,11 +1861,36 @@ pub fn apply(
             .map_err(|e| format!("read meta.json: {e}"))?,
     )
     .map_err(|e| format!("meta.json: {e}"))?;
-    match action.action_type.as_str() {
+    let applied = match action.action_type.as_str() {
         "FIX" => apply_rewrite(cfg, engine, evidence, &action, &meta, &staging),
         "DERIVED" | "CAPTURED" => apply_create(cfg, engine, evidence, &action, &meta, &staging),
         other => Err(format!("refused: unknown action_type {other}")),
+    };
+    if let Err(error) = &applied
+        && let Err(write) = record_failure(evidence, &action.action_id, error)
+    {
+        tracing::warn!(
+            "evolution apply {}: cannot record the failure: {write}",
+            action.action_id
+        );
     }
+    applied
+}
+
+/// A refused or broken apply stays retryable: the reason is on the row, so the
+/// operator sees what stopped it without reading the log.
+fn record_failure(evidence: &Store, action_id: &str, reason: &str) -> Result<(), String> {
+    evidence
+        .connect()
+        .map_err(|e| e.to_string())?
+        .execute(
+            "UPDATE evolution_actions
+                SET commit_status = 'failed', failure_reason = ?2
+              WHERE action_id = ?1",
+            params![action_id, reason.chars().take(1000).collect::<String>()],
+        )
+        .map(|_| ())
+        .map_err(|e| e.to_string())
 }
 
 /// FIX: base-sha gate, backup, atomic write, lineage bump.
@@ -1927,6 +1907,9 @@ fn apply_rewrite(
     let staged_sha = sha256_hex(&staged);
 
     let active_dir = inside_roots(cfg, &action.active_dir)?;
+    // A curated root is mounted read-only: say so with the path, before the
+    // sha gates send the operator looking for a stale base instead.
+    writable_dir(&active_dir)?;
     let active = active_dir.join("SKILL.md");
     let current = std::fs::read_to_string(&active)
         .map_err(|e| format!("read active {}: {e}", active.display()))?;
@@ -2012,7 +1995,17 @@ fn apply_create(
     if action.action_type == "CAPTURED" {
         capture_approved(evidence, &action.authoring_id)?;
     }
-    let root = existing_root(cfg, meta.get("root").and_then(Value::as_str).unwrap_or(""))?;
+    if let Some(declared) = meta.get("root").and_then(Value::as_str) {
+        // `meta.root` is provenance: a create always lands in the evolved tree.
+        tracing::debug!(
+            "evolution apply {}: staged root {declared} ignored, writing to {}",
+            action.action_id,
+            cfg.evolved_dir.display()
+        );
+    }
+    let root = cfg.evolved_dir.clone();
+    std::fs::create_dir_all(&root)
+        .map_err(|e| format!("create evolved dir {}: {e}", root.display()))?;
     let target = root.join(&action.skill_id);
     if target.exists() {
         return Err(format!(
@@ -2277,7 +2270,7 @@ fn finish(
     tx.execute(
         "UPDATE evolution_actions
             SET commit_status = 'committed', committed_at = ?2, backup_dir = ?3,
-                changed_files_json = '[\"SKILL.md\"]'
+                changed_files_json = '[\"SKILL.md\"]', failure_reason = NULL
           WHERE action_id = ?1",
         params![
             action.action_id,
@@ -2384,6 +2377,23 @@ fn set_status(evidence: &Store, action_id: &str, status: &str) -> Result<(), Str
         )
         .map(|_| ())
         .map_err(|e| e.to_string())
+}
+
+/// A read-only mount keeps the directory mode at 0755, so the mode says nothing
+/// and the only honest test is a write. The probe file is removed again.
+fn writable_dir(dir: &Path) -> Result<(), String> {
+    let probe = dir.join(format!(".ss-evolve-probe-{}", stamp_utc()));
+    match std::fs::write(&probe, b"") {
+        Ok(()) => {
+            let _ = std::fs::remove_file(&probe);
+            Ok(())
+        }
+        Err(error) => Err(format!(
+            "refused: {} is read-only ({error}); curated skill roots stay read-only, \
+             so a FIX cannot rewrite the skill in place",
+            dir.display()
+        )),
+    }
 }
 
 fn canonical(path: &Path) -> Result<PathBuf, String> {
