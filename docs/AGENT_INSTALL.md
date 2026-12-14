@@ -27,7 +27,7 @@ Run `./scripts/install.sh --configure` to configure skill directories, ports, to
 
 ## LLM provider presets
 
-The wizard offers presets for the chat endpoint. The four local ones (Ollama, LM Studio, vLLM, llama.cpp server) ask for the server address and propose `http://127.0.0.1:<port>/v1`: the address you would open yourself. Press Enter to accept it or type your own, for example `http://server.local:11434/v1` for a machine on the network. An address must start with `http://` or `https://` and name a host; a trailing `/` is dropped.
+The wizard offers 16 presets for the chat endpoint. The four local ones (Ollama, LM Studio, vLLM, llama.cpp server) ask for the server address and propose `http://127.0.0.1:<port>/v1`: the address you would open yourself. Press Enter to accept it or type your own, for example `http://server.local:11434/v1` for a machine on the network. An address must start with `http://` or `https://` and name a host; a trailing `/` is dropped.
 
 The service runs in a container, where `127.0.0.1` is the container itself. An address you enter as `127.0.0.1` or `localhost` is therefore written to `.env` as `http://host.docker.internal:<port>/v1`, and `--dry-run` shows both (`llm.url` and `llm.container_url`). The server has to accept connections from outside loopback, otherwise the container cannot reach it: start it on `0.0.0.0` (for Ollama `OLLAMA_HOST=0.0.0.0`) or point at a server on the network. The installer warns about a loopback-only server but does not stop.
 
