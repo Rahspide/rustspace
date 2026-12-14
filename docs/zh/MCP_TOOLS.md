@@ -264,17 +264,17 @@ claude mcp add --transport http rustspace http://127.0.0.1:8081/mcp
 
 ## 云端兼容工具
 
-云端设置包括 `RUSTSPACE_CLOUD_URL`（地址）、`RUSTSPACE_CLOUD_API_KEY`（可选）、`RUSTSPACE_CLOUD_AGENT_NAME` 和 `RUSTSPACE_CLOUD_MODE`。地址不内置，也不暗示任何服务：服务器由你运行，名称由你给出。线上协议兼容 OpenSpace cloud API v2——原项目的服务只是协议来源，此构建中的任何内容都不指向它。本次移植十一项操作：密钥校验、包召回与拉取（`recall` 和 `pull_projection`）、浏览包树（`package_root`、`package_children`、`domain_index`）、技能搜索、技能详情、技能包与包树导入、技能上传。`cloud_auth_flow` 的 `status` 操作会报告模式和缺少的设置。
+云端设置包括 `RUSTSPACE_CLOUD_URL`（地址）、`RUSTSPACE_CLOUD_API_KEY`（可选）、`RUSTSPACE_CLOUD_AGENT_NAME` 和 `RUSTSPACE_CLOUD_MODE`。地址不内置，也不暗示任何服务：服务器由你运行，名称由你给出。协议兼容 OpenSpace cloud API——原项目的服务只是协议来源，此构建中的任何内容都不指向它。本次移植十八项操作：账户与智能体密钥相关调用（`register_user`、`login_user`、智能体密钥引导创建、`list_agents`、`create_agent`、`rotate_agent_key`、`auth_me`）、密钥校验、包召回与拉取（`recall` 和 `pull_projection`）、浏览包树（`package_root`、`package_children`、`domain_index`）、技能搜索、技能详情、技能包与包树导入、技能上传。遥测是唯一未移植的功能块。`cloud_auth_flow` 的 `status` 操作会报告模式和缺少的设置。
 
-任何调用都需要 `RUSTSPACE_CLOUD_URL`，而 API 密钥不需要：自建服务器可能不要求凭据。模式为 `off` 或没有地址时，所有云端操作都停在 `cloud is not configured: set RUSTSPACE_CLOUD_URL and RUSTSPACE_CLOUD_MODE=live (see docs/CONFIGURATION.md); the API key is optional and the address is yours to choose`（只列出真正缺少的设置），不会有任何请求离开进程。
+所有调用都需要 `RUSTSPACE_CLOUD_URL`，但 API 密钥不是必需项：自建服务器可能不要求凭据。模式为 `off` 或没有地址时，所有云端操作都停在 `cloud is not configured: set RUSTSPACE_CLOUD_URL and RUSTSPACE_CLOUD_MODE=live (see docs/CONFIGURATION.md); the API key is optional and the address is yours to choose`（只列出真正缺少的设置），不会有任何请求离开进程。
 
-基地址可以是 `http://` 或 `https://`；客户端会追加 `/api/v2`。使用 HTTPS 时按主机名发送 SNI（IP 字面量不发送），并按编译进二进制的 Mozilla 根证书（`webpki-roots`）校验证书链，校验不通过时停止并说明 TLS 失败原因：
+基地址可以是 `http://` 或 `https://`；读取和登录端点使用 `/api/v2`，智能体调用使用 `/api/v1`。使用 HTTPS 时按主机名发送 SNI（IP 字面量不发送），并按编译进二进制的 Mozilla 根证书（`webpki-roots`）校验证书链，校验不通过时停止并说明 TLS 失败原因：
 
 ```json
 {"status":"error","code":"CLOUD_UNAVAILABLE","message":"TLS refused by cloud.example:443: invalid peer certificate: UnknownIssuer","retryable":true}
 ```
 
-每个调用都携带 `User-Agent: RustSpace-Client/0.1` 和 `Accept: application/json`；`X-API-Key: <RUSTSPACE_CLOUD_API_KEY>` 仅在设置了密钥时发送，没有密钥的调用完全不带授权头。JSON 请求体另外加上 `Content-Type: application/json`。密钥从不写入日志、不回显也不出现在响应中：只有 `api_key_configured` 和 `key_configured` 报告它是否存在。JSON 调用在 30 秒后超时。
+每个调用都携带 `User-Agent: RustSpace-Client/0.1` 和 `Accept: application/json`；仅在设置了密钥时才发送 `X-API-Key: <RUSTSPACE_CLOUD_API_KEY>`，未设置时不发送授权头。三个登录端点例外：它们不发送任何凭据，即使已配置 API 密钥也一样。智能体调用使用 `login_user` 返回的 `access_token` 发送 `Authorization: Bearer <access_token>`；`auth_me` 则使用 `X-API-Key: <api_key>`。JSON 请求体另外加上 `Content-Type: application/json`。密钥和密码不会写入日志或回显；只有 `api_key_configured` 和 `key_configured` 会报告密钥是否已设置，错误响应中回显的密码会替换为 `<redacted>`。JSON 调用在 30 秒后超时。
 
 服务器错误保留自己的形状：`status: "error"`、`status_code`，以及响应体或响应头中带有的 `code`（`code`、`error_code`、`error`、`type`）、`message`（`message` 或 `detail`）、`retryable`、`field_errors`、`suggested_action`、`request_id`（`request_id`、`trace_id` 或 `X-Request-ID` 头）。5xx 的 `retryable` 默认为 `true`。本地失败（连接被拒绝、超时、非 JSON 响应体）以 `CLOUD_UNAVAILABLE` 或 `CLOUD_NON_JSON_RESPONSE` 报告，并在消息中说明原因。
 
@@ -291,7 +291,39 @@ claude mcp add --transport http rustspace http://127.0.0.1:8081/mcp
 | `persist` | boolean | 否 | `true` |
 | `credentials_path` | string 或 null | 否 | `null` |
 
-有效操作：`status`、`verify_agent_key`、`bootstrap_agent_key`、`list_agents`、`login_user`、`register_user`、`rotate_agent_key`。`status` 报告模式、是否设置了地址、是否设置了密钥、智能体名称、`live` 仍缺少的设置（先 `RUSTSPACE_CLOUD_URL`，后 `RUSTSPACE_CLOUD_MODE=live`），以及此构建移植了哪些云端操作。其余操作中只有 `verify_agent_key` 会访问网络：它向指定地址发送 `GET /api/v2/smoke`，仅在设置了密钥时携带密钥，并且不需要 `email`。
+有效操作：`status`、`verify_agent_key`、`bootstrap_agent_key`、`list_agents`、`login_user`、`register_user`、`rotate_agent_key`。`status` 报告模式、是否设置了地址、是否设置了密钥、智能体名称、`live` 仍缺少的设置（先 `RUSTSPACE_CLOUD_URL`，后 `RUSTSPACE_CLOUD_MODE=live`），以及此构建移植了哪些云端操作。
+
+#### 账户与智能体密钥
+
+七项操作会各自向账户 API 发出一个请求。前三项使用 `/api/v2/auth/*`，不发送凭据；其余四项使用 `/api/v1`，并携带 `login_user` 返回的用户 bearer 令牌。由于捕获的 schema 未提供相应字段，此处额外接受两个参数：`access_token`（`login_user` 返回的访问令牌）和 `api_key`（智能体密钥，仅供 `auth_me` 使用）。
+
+| 操作 | 请求 | 返回内容 |
+|---|---|---|
+| `register_user` | `POST /api/v2/auth/users/register`，请求体为 `{email,password}` | 新建的账户；schema 接受 `name`，但与原实现一致，不会发送。 |
+| `login_user` | `POST /api/v2/auth/users/login`，请求体为 `{email,password}` | 一对令牌和账户信息；返回的 `access_token` 用于后续四项智能体操作。 |
+| `bootstrap_agent_key` | `POST /api/v2/auth/agent-bootstrap`，请求体为 `{email,password,agent_name}` | 账户所有者、新建的智能体及一次性 `api_key`。 |
+| `list_agents` | `GET /api/v1/agents`，使用 bearer 令牌 | 所有者的智能体列表。 |
+| `create_agent` | `POST /api/v1/agents`，请求体为 `{name}`，使用 bearer 令牌 | 新智能体及一次性 `api_key`。 |
+| `rotate_agent_key` | `POST /api/v1/agents/{agent_id}/rotate-key`，使用 bearer 令牌 | 替换用的一次性 `api_key`；旧密钥随即失效。 |
+| `auth_me` | `GET /api/v1/auth/me`，使用 bearer 令牌或 `X-API-Key` | 凭据所属的 principal。 |
+
+```json
+{"action":"bootstrap_agent_key","email":"a@b.c","password":"correct horse","agent_name":"my-agent"}
+```
+
+bootstrap、create 或 rotate 响应中的 `api_key` 是唯一副本：服务器只展示一次，此构建不会保存。若要让云端调用使用该密钥，请自行将其设置为 `RUSTSPACE_CLOUD_API_KEY`。bootstrap 响应会同时返回所有者、智能体和密钥；`list_agents` 不会返回密钥。
+
+所有请求在建立连接前完成校验。`email` 会去除首尾空白且不能为空；`password` 长度必须为 8–72 个字符，其他情况下按原样发送；`agent_name` 默认为 `RUSTSPACE_CLOUD_AGENT_NAME`，显式传入空值会被拒绝；`name`、`agent_id` 和 `access_token` 均不能为空。校验失败返回 `{"status":"error","code":"CLOUD_INVALID_ARGUMENT","message":"...","retryable":false}`。`agent_id` 按 `urllib.parse.quote(value, safe="")` 编码，例如 `ag 1/2` 会请求 `POST /api/v1/agents/ag%201%2F2/rotate-key`。
+
+成功响应按服务器返回内容原样传递。错误也保留原有结构，但密码会替换为 `<redacted>`；即使服务器在错误消息中回显密码，也不会将其写入对话记录：
+
+```json
+{"status":"error","status_code":401,"code":"BAD_CREDENTIALS","message":"wrong password for <redacted>","request_id":"r_1"}
+```
+
+相关的流程尚未移植：邮箱已注册时自动注册或复用账户、将密钥保存到凭据文件（`persist`、`credentials_path`），以及 bootstrap 遇到名称冲突时自动回退到 `rotate_agent_key`。请手动依次运行 `login_user`、`list_agents` 和 `rotate_agent_key`。
+
+`verify_agent_key` 向指定地址发送 `GET /api/v2/smoke`，仅在已配置密钥时携带该密钥，且无需 `email`。
 
 校验成功时返回：
 
@@ -305,7 +337,7 @@ claude mcp add --transport http rustspace http://127.0.0.1:8081/mcp
 {"status":"error","action":"verify_agent_key","ok":false,"message":"сервер отклонил запрос (401/403): the server rejected the request; set RUSTSPACE_CLOUD_API_KEY if it requires one","key_configured":false,"response_code":401,"response":{"status":"error","status_code":401,"code":"UNAUTHORIZED","message":"denied"}}
 ```
 
-其他状态码或连接中断会返回上文描述的错误负载。不支持的操作返回 `status: "error"` 负载并列出有效操作。其余操作——`bootstrap_agent_key`、`list_agents`、`login_user`、`register_user`、`rotate_agent_key`——仍会校验 `email`（为空时返回 `email is required`），然后报告 `cloud is configured, but this action is not ported into this build: it supports verify_agent_key, recall, pull_projection, package_root, package_children, domain_index, search_skills, fetch_skill_detail, import_skill, import_package_bundle and upload_skill over HTTP or HTTPS`。密码、名称、智能体、持久化和凭据路径值均不被使用。
+其他状态码或连接中断会返回上文描述的错误负载。不支持的操作返回 `status: "error"` 负载并列出有效操作。`persist` 和 `credentials_path` 虽被 schema 接受，但不会使用：除响应内容外，不会写入任何位置。
 
 请求示例：
 
@@ -477,7 +509,7 @@ claude mcp add --transport http rustspace http://127.0.0.1:8081/mcp
 
 技能 bundle 作为单个技能绑定（其云端 ID 即请求中的 ID）。包 bundle 则按 `skills/` 下每个以云端技能 ID 命名的目录分别建立绑定，与原客户端读写的布局一致。不符合这两种结构的 bundle 不会建立绑定。
 
-该表使 `fix` 和 `derive` 上传能够工作：通过它将 `parent_local_skill_ids` 解析为请求中的 `requested_parent_cloud_skill_ids`。缺少记录时仍返回 `CLOUD_PARENT_IDS_UNRESOLVED`，并列出 `missing_parent_local_skill_ids`；请先导入或上传父技能。尚缺遥测、账户操作，以及原客户端会写在已导入技能旁的 `.cloud_skill.json`/`.upload_meta.json` sidecar 文件。
+该表使 `fix` 和 `derive` 上传能够工作：通过它将 `parent_local_skill_ids` 解析为请求中的 `requested_parent_cloud_skill_ids`。缺少记录时仍返回 `CLOUD_PARENT_IDS_UNRESOLVED`，并列出 `missing_parent_local_skill_ids`；请先导入或上传父技能。尚未移植的部分包括遥测、服务器端上传位置查询（`subtree-for-upload`），以及原客户端会写在已导入技能旁的 `.cloud_skill.json`/`.upload_meta.json` sidecar 文件。账户和智能体密钥操作已移植，详见上文。
 
 ### `upload_skill`
 

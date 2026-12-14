@@ -264,17 +264,17 @@ claude mcp add --transport http rustspace http://127.0.0.1:8081/mcp
 
 ## Инструменты облачной совместимости
 
-Настройки: `RUSTSPACE_CLOUD_URL` (адрес), `RUSTSPACE_CLOUD_API_KEY` (необязательно), `RUSTSPACE_CLOUD_AGENT_NAME` и `RUSTSPACE_CLOUD_MODE`. Адрес не встроен и никакой сервис не подразумевается: сервер запускаете вы и имя даёте вы. Протокол на проводе совместим с OpenSpace cloud API v2 — сервис исходного проекта здесь только источник протокола, и ничто в этой сборке на него не указывает. Перенесено одиннадцать действий: проверка ключа, получение проекций пакетов (`recall` и `pull_projection`), просмотр дерева пакетов (`package_root`, `package_children`, `domain_index`), поиск навыка, деталь навыка, импорт пакета навыка и пакета дерева, загрузка навыка. `cloud_auth_flow` с действием `status` сообщает режим и недостающие настройки.
+Настройки: `RUSTSPACE_CLOUD_URL` (адрес), `RUSTSPACE_CLOUD_API_KEY` (необязательно), `RUSTSPACE_CLOUD_AGENT_NAME` и `RUSTSPACE_CLOUD_MODE`. Адрес не встроен и никакой сервис не подразумевается: сервер запускаете вы и имя даёте вы. Протокол совместим с OpenSpace cloud API — сервис исходного проекта здесь только источник протокола, и ничто в этой сборке на него не указывает. Перенесено восемнадцать действий: вызовы учётной записи и ключей агента (`register_user`, `login_user`, первоначальная выдача ключа агенту, `list_agents`, `create_agent`, `rotate_agent_key`, `auth_me`), проверка ключа, получение проекций пакетов (`recall` и `pull_projection`), просмотр дерева пакетов (`package_root`, `package_children`, `domain_index`), поиск навыка, деталь навыка, импорт пакета навыка и пакета дерева, загрузка навыка. Телеметрия не перенесена. `cloud_auth_flow` с действием `status` сообщает режим и недостающие настройки.
 
 `RUSTSPACE_CLOUD_URL` обязателен для любого вызова, а ключ — нет: собственный сервер может не требовать учётных данных. При режиме `off` или без адреса любое облачное действие останавливается на `cloud is not configured: set RUSTSPACE_CLOUD_URL and RUSTSPACE_CLOUD_MODE=live (see docs/CONFIGURATION.md); the API key is optional and the address is yours to choose` (перечисляются только отсутствующие настройки), и ни один запрос не покидает процесс.
 
-Базовый адрес может быть `http://` или `https://`; клиент дописывает `/api/v2`. Для HTTPS клиент отправляет SNI по имени хоста (для IP-литерала SNI не отправляется), проверяет цепочку по корневым сертификатам Mozilla, вкомпилированным в бинарник (`webpki-roots`), и при неудачной проверке останавливается, называя причину сбоя TLS:
+Базовый адрес может быть `http://` или `https://`; клиент дописывает `/api/v2` для операций чтения и входа, а для вызовов агента — `/api/v1`. Для HTTPS клиент отправляет SNI по имени хоста (для IP-литерала SNI не отправляется), проверяет цепочку по корневым сертификатам Mozilla, вкомпилированным в бинарник (`webpki-roots`), и при неудачной проверке останавливается, называя причину сбоя TLS:
 
 ```json
 {"status":"error","code":"CLOUD_UNAVAILABLE","message":"TLS refused by cloud.example:443: invalid peer certificate: UnknownIssuer","retryable":true}
 ```
 
-Каждый вызов несёт `User-Agent: RustSpace-Client/0.1` и `Accept: application/json`; `X-API-Key: <RUSTSPACE_CLOUD_API_KEY>` отправляется только при заданном ключе, а без ключа запрос не несёт заголовка авторизации вовсе. Тела JSON добавляют `Content-Type: application/json`. Ключ не пишется в журнал, не возвращается в ответе и не повторяется в нём: наличие сообщают только `api_key_configured` и `key_configured`. Вызовы JSON прерываются через 30 секунд.
+Каждый вызов несёт `User-Agent: RustSpace-Client/0.1` и `Accept: application/json`; `X-API-Key: <RUSTSPACE_CLOUD_API_KEY>` отправляется только при заданном ключе, а без ключа запрос не несёт заголовка авторизации вовсе. Три конечные точки входа — исключение: они не отправляют никаких учётных данных, даже настроенный ключ. Вызовы агента используют `Authorization: Bearer <access_token>` из `login_user` или `X-API-Key: <api_key>` для `auth_me`. Тела JSON добавляют `Content-Type: application/json`. Ключ и пароль не попадают в журнал, не повторяются в ответе; наличие ключа сообщают только `api_key_configured` и `key_configured`, а пароль, отражённый в теле ошибки, заменяется на `<redacted>`. Вызовы JSON прерываются через 30 секунд.
 
 Ошибка сервера сохраняет свою форму: `status: "error"`, `status_code` и те из полей, которые несут тело или заголовки, — `code` (`code`, `error_code`, `error`, `type`), `message` (`message` или `detail`), `retryable`, `field_errors`, `suggested_action`, `request_id` (`request_id`, `trace_id` или заголовок `X-Request-ID`). `retryable` по умолчанию `true` для 5xx. Локальный сбой (отказ в соединении, таймаут, не-JSON тело) сообщается кодом `CLOUD_UNAVAILABLE` или `CLOUD_NON_JSON_RESPONSE` с причиной в сообщении.
 
@@ -291,7 +291,39 @@ claude mcp add --transport http rustspace http://127.0.0.1:8081/mcp
 | `persist` | boolean | Нет | `true` |
 | `credentials_path` | string or null | Нет | `null` |
 
-Допустимые действия: `status`, `verify_agent_key`, `bootstrap_agent_key`, `list_agents`, `login_user`, `register_user`, `rotate_agent_key`. Действие `status` сообщает режим, задан ли адрес и задан ли ключ, имя агента, недостающие для `live` настройки (сначала `RUSTSPACE_CLOUD_URL`, затем `RUSTSPACE_CLOUD_MODE=live`) и какие облачные действия перенесены в эту сборку. Из остальных в сеть выходит только `verify_agent_key`: он отправляет `GET /api/v2/smoke` на заданный адрес, с ключом только если он задан, и не требует `email`.
+Допустимые действия: `status`, `verify_agent_key`, `bootstrap_agent_key`, `list_agents`, `login_user`, `register_user`, `rotate_agent_key`. Действие `status` сообщает режим, задан ли адрес и задан ли ключ, имя агента, недостающие для `live` настройки (сначала `RUSTSPACE_CLOUD_URL`, затем `RUSTSPACE_CLOUD_MODE=live`) и какие облачные действия перенесены в эту сборку.
+
+#### Учётные записи и ключи агентов
+
+Семь действий обращаются к API учётных записей, каждое выполняет один запрос. Первые три используют `/api/v2/auth/*` без учётных данных; остальные четыре — `/api/v1` с bearer-токеном пользователя из `login_user`. Добавлены два аргумента, отсутствующие в зафиксированной схеме: `access_token` (токен из ответа `login_user`) и `api_key` (ключ агента, только для `auth_me`).
+
+| Действие | Запрос | Результат |
+|---|---|---|
+| `register_user` | `POST /api/v2/auth/users/register` с `{email,password}` | Созданная учётная запись; `name` принимается схемой, но не отправляется, как и в оригинале. |
+| `login_user` | `POST /api/v2/auth/users/login` с `{email,password}` | Пара токенов и учётная запись; её `access_token` нужен для четырёх действий с агентами. |
+| `bootstrap_agent_key` | `POST /api/v2/auth/agent-bootstrap` с `{email,password,agent_name}` | Владелец и новый агент с одноразовым `api_key`. |
+| `list_agents` | `GET /api/v1/agents`, bearer | Список агентов владельца. |
+| `create_agent` | `POST /api/v1/agents` с `{name}`, bearer | Новый агент и его одноразовый `api_key`. |
+| `rotate_agent_key` | `POST /api/v1/agents/{agent_id}/rotate-key`, bearer | Новый одноразовый `api_key`; старый становится недействительным. |
+| `auth_me` | `GET /api/v1/auth/me`, bearer или `X-API-Key` | Principal, которому принадлежит учётный токен. |
+
+```json
+{"action":"bootstrap_agent_key","email":"a@b.c","password":"correct horse","agent_name":"my-agent"}
+```
+
+`api_key` в ответах bootstrap, create и rotate — единственная копия: сервер показывает его один раз, а эта сборка ничего не сохраняет. Чтобы использовать ключ в облачных вызовах, самостоятельно задайте `RUSTSPACE_CLOUD_API_KEY`. Ответ bootstrap содержит владельца и агента вместе с ключом; `list_agents` никогда не возвращает ключи.
+
+Проверка входных данных происходит до открытия соединения. `email` обрезается по краям и должен быть непустым; длина `password` должна составлять от 8 до 72 символов, значение отправляется без изменений; `agent_name` по умолчанию берётся из `RUSTSPACE_CLOUD_AGENT_NAME`, явное пустое значение отклоняется; `name`, `agent_id` и `access_token` должны быть непустыми. Отказ возвращает `{"status":"error","code":"CLOUD_INVALID_ARGUMENT","message":"...","retryable":false}`. `agent_id` кодируется как `urllib.parse.quote(value, safe="")`: например, `ag 1/2` приводит к `POST /api/v1/agents/ag%201%2F2/rotate-key`.
+
+Ответы возвращаются без изменений, как пришли от сервера. Для ошибки сохраняется её формат, но пароль заменяется на `<redacted>`, поэтому сервер не сможет добавить его в историю даже при отражении в ответе:
+
+```json
+{"status":"error","status_code":401,"code":"BAD_CREDENTIALS","message":"wrong password for <redacted>","request_id":"r_1"}
+```
+
+Не перенесён окружающий процесс: регистрация или повторное использование учётной записи при занятом адресе, сохранение ключа в файл учётных данных (`persist`, `credentials_path`) и резервный вызов `rotate_agent_key` при конфликте имени во время bootstrap. Выполните шаги вручную: `login_user`, затем `list_agents`, затем `rotate_agent_key`.
+
+`verify_agent_key` отправляет `GET /api/v2/smoke` на заданный адрес, с ключом только если он задан, и не требует `email`.
 
 Успешная проверка возвращает:
 
@@ -305,7 +337,7 @@ claude mcp add --transport http rustspace http://127.0.0.1:8081/mcp
 {"status":"error","action":"verify_agent_key","ok":false,"message":"сервер отклонил запрос (401/403): the server rejected the request; set RUSTSPACE_CLOUD_API_KEY if it requires one","key_configured":false,"response_code":401,"response":{"status":"error","status_code":401,"code":"UNAUTHORIZED","message":"denied"}}
 ```
 
-Любой другой статус или мёртвое соединение возвращают полезную нагрузку ошибки, описанную выше. Недопустимое действие возвращает полезную нагрузку `status: "error"` со списком допустимых действий. Остальные действия — `bootstrap_agent_key`, `list_agents`, `login_user`, `register_user`, `rotate_agent_key` — по-прежнему проверяют `email` (пустой даёт `email is required`), а затем сообщают `cloud is configured, but this action is not ported into this build: it supports verify_agent_key, recall, pull_projection, package_root, package_children, domain_index, search_skills, fetch_skill_detail, import_skill, import_package_bundle and upload_skill over HTTP or HTTPS`. Пароль, имя, агент, сохранение и путь к учётным данным не используются.
+Любой другой статус или мёртвое соединение возвращают полезную нагрузку ошибки, описанную выше. Недопустимое действие возвращает полезную нагрузку `status: "error"` со списком допустимых действий. `persist` и `credentials_path` принимаются схемой, но не используются: данные не записываются никуда вне ответа.
 
 Пример запроса:
 
@@ -471,7 +503,7 @@ claude mcp add --transport http rustspace http://127.0.0.1:8081/mcp
 
 Bundle навыка связывается как один навык с запрошенным cloud ID. Bundle пакета связывается отдельно для каждого каталога под `skills/`, названного cloud ID навыка, как в исходном клиенте. Bundle без одной из этих структур не создаёт привязок.
 
-Таблица позволяет загружать `fix` и `derive`: `parent_local_skill_ids` разрешаются через неё в `requested_parent_cloud_skill_ids`. Если записи нет, загрузка завершается с `CLOUD_PARENT_IDS_UNRESOLVED` и перечисляет `missing_parent_local_skill_ids`; сначала импортируйте или загрузите родительский навык. Пока не реализованы телеметрия, действия с учётной записью и sidecar-файлы `.cloud_skill.json`/`.upload_meta.json`, которые исходный клиент записывает рядом с импортированным навыком.
+Таблица позволяет загружать `fix` и `derive`: `parent_local_skill_ids` разрешаются через неё в `requested_parent_cloud_skill_ids`. Если записи нет, загрузка завершается с `CLOUD_PARENT_IDS_UNRESOLVED` и перечисляет `missing_parent_local_skill_ids`; сначала импортируйте или загрузите родительский навык. Пока не реализованы телеметрия, чтение размещения для загрузки (`subtree-for-upload`) и sidecar-файлы `.cloud_skill.json`/`.upload_meta.json`, которые исходный клиент записывает рядом с импортированным навыком. Действия с учётной записью и ключами агента перенесены — см. выше.
 
 ### `upload_skill`
 
