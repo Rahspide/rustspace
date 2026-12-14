@@ -42,7 +42,7 @@ Choose Streamable HTTP, initialize an MCP session, then call `tools/list` and `t
 
 ## Result conventions
 
-Every call returns one MCP text block with JSON serialized as text and `isError` false. Most failures are JSON payloads rather than MCP protocol errors. The published output schemas for the three compatibility tools wrap the payload text in a required `result` string. `get_skill`, `list_skills`, and `report_task_result` are RustSpace tools; their serialized payloads also arrive in the text block.
+Every call returns one MCP text block with JSON serialized as text and `isError` false. Most failures are JSON payloads rather than MCP protocol errors. The fixture `fixtures/tools-schema.json` captures four OpenSpace tools; three have output schemas that wrap payload text in a required `result` string. `get_skill` and `list_skills` are RustSpace additions; their serialized payloads also arrive in the text block.
 
 The schemas below distinguish required arguments from optional ones. `null` defaults mean an argument may be omitted and the implementation treats it as absent. JSON types are `string`, `integer`, `boolean`, and arrays of strings.
 
