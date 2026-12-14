@@ -273,6 +273,7 @@ fn fixture(name: &str) -> Fixture {
         cloud_api_key: String::new(),
         cloud_agent_name: rustspace::config::DEFAULT_CLOUD_AGENT_NAME.into(),
         cloud_mode: rustspace::config::CloudMode::Off,
+        cloud_telemetry: false,
     };
 
     Fixture {

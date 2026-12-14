@@ -21,8 +21,15 @@
 //! count and size.
 //!
 //! The package tree reads only: `package_root()` (`GET /packages/root`),
-//! `package_children()` (`GET /packages/{id}/children`) and `domain_index()`
-//! (`GET /packages/domain-index`).
+//! `package_children()` (`GET /packages/{id}/children`), `domain_index()`
+//! (`GET /packages/domain-index`) and `subtree_for_upload()` (`GET
+//! /packages/{id}/subtree-for-upload`).
+//!
+//! Telemetry is `telemetry()`: `POST /telemetry/{event}` for the five event
+//! stems the original accepts (`action-step-reported`, `task-reported`,
+//! `skill-use-reported`, `evolve-reported`, `usage-reported`), body forwarded
+//! as it was given. The auto-send behind `RUSTSPACE_CLOUD_TELEMETRY` uses the
+//! same call; a failure there is logged, never raised.
 //!
 //! Account and agent-key calls follow `openspace/cloud/account.py`: the three
 //! sign-in endpoints are v2 and carry no credential at all —
@@ -34,16 +41,18 @@
 //! (`POST /agents/{id}/rotate-key`) and `auth_me()` (`GET /auth/me`, bearer or
 //! `X-API-Key`).
 //!
-//! Not ported: telemetry, the subtree-for-upload read, and the flow-level
-//! orchestration around these calls (register-or-reuse, key persistence,
-//! post-bootstrap verification) — each action here is one request. A password
+//! Not ported: the task-trace artifact upload (multipart
+//! `POST /telemetry/task-trace-artifacts`) and the flow-level orchestration
+//! around these calls (register-or-reuse, key persistence, post-bootstrap
+//! verification, the telemetry outbox) — each action here is one request. A
+//! password
 //! never leaves in a request body it does not belong in and is scrubbed from an
 //! error body; the key is never logged and never echoed. The local-to-cloud
 //! mapping store is kept in the legacy `openspace.db` (`skill_cloud_bindings`,
 //! the original client's schema), written on import and read when a `fix` or
 //! `derive` upload resolves `parent_local_skill_ids`.
 
-use crate::config::Config;
+use crate::config::{CloudMode, Config};
 use crate::index::{HttpError, HttpRequest, HttpResponse, http_request};
 use rmcp::model::JsonObject;
 use serde_json::{Value, json};
@@ -578,6 +587,125 @@ pub(crate) fn package_children(cfg: &Config, args: &JsonObject) -> String {
             ("skills_limit", limits[1].to_string()),
         ],
     )
+}
+
+/// `get_package_subtree_for_upload`: `GET /packages/{id}/subtree-for-upload`,
+/// the server-side placement read an upload leans on. `snapshot_version` is
+/// optional and, like every query value here, dropped when absent.
+pub(crate) fn subtree_for_upload(cfg: &Config, args: &JsonObject) -> String {
+    let Some(id) = text_arg(args, "package_id") else {
+        return invalid_argument("package_id is required for action subtree_for_upload");
+    };
+    let path = format!("/packages/{}/subtree-for-upload", percent_encode(id));
+    get_json(
+        cfg,
+        &path,
+        &[(
+            "snapshot_version",
+            text_arg(args, "snapshot_version").unwrap_or("").to_string(),
+        )],
+    )
+}
+
+// ---------------------------------------------------------------- telemetry
+
+/// The five event stems `report_telemetry` accepts, in the original's order.
+pub(crate) const TELEMETRY_EVENTS: [&str; 5] = [
+    "action-step-reported",
+    "task-reported",
+    "skill-use-reported",
+    "evolve-reported",
+    "usage-reported",
+];
+
+/// `report_telemetry`: `POST /telemetry/{event}` with the body forwarded as the
+/// caller built it — this build neither adds a field nor drops one. An event
+/// outside the five is refused before a path is built, which is the original's
+/// own check; `Err` is a ready payload for the caller to decide about.
+pub(crate) fn telemetry(cfg: &Config, event: &str, body: &Value) -> Result<String, String> {
+    let Some(event) = TELEMETRY_EVENTS.iter().find(|known| **known == event) else {
+        return Err(failure(
+            "CLOUD_INVALID_ARGUMENT",
+            format!(
+                "unsupported telemetry event '{event}'; expected one of [{}]",
+                TELEMETRY_EVENTS.join(", ")
+            ),
+        ));
+    };
+    let path = format!("/telemetry/{event}");
+    match call(cfg, "POST", &path, Some(body)) {
+        Ok(response) => Ok(json_or_error(&response)),
+        Err(failed) => Err(failed.payload),
+    }
+}
+
+/// `utc_now_iso()` as the original writes it: RFC 3339, UTC, `Z`-suffixed.
+pub(crate) fn occurred_at_now() -> String {
+    format!("{}Z", crate::store::stamp_iso())
+}
+
+/// `short_cloud_request_id`: derived from the event and the body, so a retry of
+/// the same report carries the same id and the server can dedupe it.
+pub(crate) fn telemetry_request_id(event: &str, body: &Value) -> String {
+    let digest = crate::store::sha256_hex(&body.to_string());
+    format!("rustspace:{event}:{}", &digest[..16])
+}
+
+/// The two fields every original payload opens with, added only when the
+/// caller left them out: a caller that names its own keeps it.
+pub(crate) fn with_telemetry_defaults(event: &str, body: &mut JsonObject) {
+    if !body.contains_key("request_id") {
+        let request_id = telemetry_request_id(event, &Value::Object(body.clone()));
+        body.insert("request_id".into(), json!(request_id));
+    }
+    if !body.contains_key("occurred_at") {
+        body.insert("occurred_at".into(), json!(occurred_at_now()));
+    }
+}
+
+/// The `cloud_telemetry` action: one event, the body as the caller built it.
+/// `task_id` and `status` are folded in when given at the top level;
+/// `request_id`/`occurred_at` are added when neither the body nor the caller
+/// sets them.
+pub(crate) fn telemetry_action(cfg: &Config, args: &JsonObject) -> String {
+    let Some(event) = text_arg(args, "event") else {
+        return invalid_argument("event is required for action cloud_telemetry");
+    };
+    let Some(mut body) = args.get("payload").and_then(Value::as_object).cloned() else {
+        return invalid_argument(
+            "payload is required for action cloud_telemetry and must be an object",
+        );
+    };
+    for name in ["task_id", "status"] {
+        if let Some(value) = text_arg(args, name) {
+            body.entry(name).or_insert_with(|| json!(value));
+        }
+    }
+    with_telemetry_defaults(event, &mut body);
+    match telemetry(cfg, event, &Value::Object(body)) {
+        Ok(answer) => answer,
+        Err(payload) => payload,
+    }
+}
+
+/// The flag-gated auto-send behind `RUSTSPACE_CLOUD_TELEMETRY=on`: one event
+/// and one request, and a failure that stays a debug line so the caller's own
+/// answer is untouched. No content field is ever put in the body.
+pub fn auto_report(cfg: &Config, event: &str, body: Value) {
+    if !cfg.cloud_telemetry || !configured(cfg) {
+        return;
+    }
+    let mut body = body.as_object().cloned().unwrap_or_default();
+    with_telemetry_defaults(event, &mut body);
+    if let Err(payload) = telemetry(cfg, event, &Value::Object(body)) {
+        tracing::debug!(event, "telemetry not sent: {payload}");
+    }
+}
+
+/// `live` plus an address: the only state in which a cloud call is attempted.
+/// A key is optional, so a server that needs none works without one.
+pub(crate) fn configured(cfg: &Config) -> bool {
+    cfg.cloud_mode == CloudMode::Live && !cfg.cloud_url.is_empty()
 }
 
 /// `urllib.parse.quote(value, safe="")`: unreserved characters stay as they are.
@@ -3312,6 +3440,214 @@ mod tests {
             assert_eq!(out["code"], "CLOUD_INVALID_ARGUMENT", "{out}");
             assert!(out["message"].as_str().unwrap().contains(name), "{out}");
             assert!(out["message"].as_str().unwrap().contains("1 and 200"));
+        }
+    }
+
+    #[test]
+    fn subtree_for_upload_encodes_the_id_and_passes_the_snapshot() {
+        let seen = Seen::default();
+        let url = serve(Some(http(200, "{}")), seen.clone());
+        subtree_for_upload(
+            &cfg(&url, KEY),
+            &args(json!({"package_id": "pk 1/2", "snapshot_version": "2026-12-14T03:00:00Z"})),
+        );
+        let request = seen.last();
+        assert!(
+            request.starts_with(
+                "GET /api/v2/packages/pk%201%2F2/subtree-for-upload?snapshot_version=2026-12-14T03%3A00%3A00Z HTTP/1.1\r\n"
+            ),
+            "{request}"
+        );
+    }
+
+    #[test]
+    fn subtree_for_upload_drops_an_absent_snapshot_and_refuses_a_blank_id() {
+        let seen = Seen::default();
+        let url = serve(Some(http(200, "{}")), seen.clone());
+        subtree_for_upload(&cfg(&url, ""), &args(json!({"package_id": "pk_1"})));
+        let request = seen.last();
+        assert!(
+            request.starts_with("GET /api/v2/packages/pk_1/subtree-for-upload HTTP/1.1\r\n"),
+            "{request}"
+        );
+
+        let out = payload(&subtree_for_upload(
+            &cfg("http://127.0.0.1:1", KEY),
+            &args(json!({"package_id": "  "})),
+        ));
+        assert_eq!(out["code"], "CLOUD_INVALID_ARGUMENT", "{out}");
+        assert!(out["message"].as_str().unwrap().contains("package_id"));
+    }
+
+    #[test]
+    fn telemetry_posts_each_of_the_five_events_with_the_body_as_given() {
+        for event in TELEMETRY_EVENTS {
+            let seen = Seen::default();
+            let url = serve(Some(http(200, r#"{"status":"accepted"}"#)), seen.clone());
+            let body = json!({
+                "request_id": "r-1",
+                "occurred_at": "2026-12-14T00:00:00Z",
+                "status": "success",
+                "task_id": "t-1",
+                "redaction_level": "redacted",
+            });
+            let answer = telemetry(&cfg(&url, KEY), event, &body).expect("accepted");
+            assert!(answer.contains("accepted"), "{answer}");
+
+            let request = seen.last();
+            assert!(
+                request.starts_with(&format!("POST /api/v2/telemetry/{event} HTTP/1.1\r\n")),
+                "{request}"
+            );
+            assert!(request.contains(&format!("X-API-Key: {KEY}")), "{request}");
+            // Forwarded as it stands: not one field added or dropped.
+            let sent: Value = serde_json::from_str(&seen.body()).unwrap();
+            assert_eq!(sent, body);
+        }
+    }
+
+    #[test]
+    fn an_unknown_telemetry_event_is_refused_before_any_request() {
+        let seen = Seen::default();
+        let url = serve(Some(http(200, "{}")), seen.clone());
+        let error = telemetry(&cfg(&url, KEY), "task-reportd", &json!({})).expect_err("refused");
+        let out = payload(&error);
+        assert_eq!(out["code"], "CLOUD_INVALID_ARGUMENT", "{out}");
+        assert!(
+            out["message"]
+                .as_str()
+                .unwrap()
+                .contains("action-step-reported, task-reported")
+        );
+        assert!(seen.last().is_empty(), "no request reached the server");
+    }
+
+    #[test]
+    fn auto_report_keeps_quiet_with_the_flag_off() {
+        let seen = Seen::default();
+        let url = serve(Some(http(200, "{}")), seen.clone());
+        let mut config = cfg(&url, KEY);
+        config.cloud_telemetry = false;
+        auto_report(
+            &config,
+            "task-reported",
+            json!({"status": "success", "task_id": "t-1"}),
+        );
+        assert!(seen.last().is_empty(), "the flag is what sends");
+
+        // `on` without a configured cloud is still no request.
+        config.cloud_telemetry = true;
+        config.cloud_url = String::new();
+        auto_report(&config, "task-reported", json!({"status": "success"}));
+        assert!(
+            seen.last().is_empty(),
+            "an unconfigured cloud sends nothing"
+        );
+    }
+
+    #[test]
+    fn auto_report_sends_one_event_with_the_default_fields_when_on() {
+        let seen = Seen::default();
+        let url = serve(Some(http(200, "{}")), seen.clone());
+        let mut config = cfg(&url, KEY);
+        config.cloud_telemetry = true;
+        auto_report(
+            &config,
+            "evolve-reported",
+            json!({
+                "status": "ok",
+                "evolve_event_type": "apply",
+                "redaction_level": "abstract_only",
+            }),
+        );
+        assert_eq!(
+            seen.requests.lock().unwrap().len(),
+            1,
+            "one event, one request"
+        );
+        let request = seen.last();
+        assert!(
+            request.starts_with("POST /api/v2/telemetry/evolve-reported HTTP/1.1\r\n"),
+            "{request}"
+        );
+        let sent: Value = serde_json::from_str(&seen.body()).unwrap();
+        assert_eq!(sent["status"], "ok");
+        assert_eq!(sent["evolve_event_type"], "apply");
+        let request_id = sent["request_id"].as_str().unwrap();
+        assert!(
+            request_id.starts_with("rustspace:evolve-reported:") && request_id.len() <= 128,
+            "{request_id}"
+        );
+        assert!(sent["occurred_at"].as_str().unwrap().ends_with('Z'));
+    }
+
+    #[test]
+    fn a_refused_telemetry_post_is_not_an_error_the_caller_sees() {
+        let seen = Seen::default();
+        let url = serve(
+            Some(http(500, r#"{"code":"boom","message":"no"}"#)),
+            seen.clone(),
+        );
+        let mut config = cfg(&url, KEY);
+        config.cloud_telemetry = true;
+        // Nothing to return and nothing to raise: the failure is a debug line.
+        auto_report(&config, "task-reported", json!({"status": "success"}));
+        assert_eq!(seen.requests.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_caller_supplied_request_id_and_occurred_at_are_kept() {
+        let mut body = json!({"request_id": "mine", "occurred_at": "2026-01-01T00:00:00Z"});
+        with_telemetry_defaults("usage-reported", body.as_object_mut().unwrap());
+        assert_eq!(body["request_id"], "mine");
+        assert_eq!(body["occurred_at"], "2026-01-01T00:00:00Z");
+        assert_eq!(body.as_object().unwrap().len(), 2, "nothing else added");
+
+        let mut bare = json!({});
+        with_telemetry_defaults("task-reported", bare.as_object_mut().unwrap());
+        assert!(
+            bare["request_id"]
+                .as_str()
+                .unwrap()
+                .starts_with("rustspace:task-reported:")
+        );
+        assert!(bare["occurred_at"].as_str().unwrap().ends_with('Z'));
+    }
+
+    #[test]
+    fn telemetry_action_folds_the_short_fields_into_the_payload() {
+        let seen = Seen::default();
+        let url = serve(Some(http(200, "{}")), seen.clone());
+        telemetry_action(
+            &cfg(&url, KEY),
+            &args(json!({
+                "event": "task-reported",
+                "payload": {"status": "failed"},
+                "task_id": "t-7",
+                "status": "success",
+            })),
+        );
+        let sent: Value = serde_json::from_str(&seen.body()).unwrap();
+        assert_eq!(sent["task_id"], "t-7", "a top-level task_id is folded in");
+        assert_eq!(sent["status"], "failed", "the payload's own value wins");
+        assert!(sent["request_id"].is_string());
+        assert!(sent["occurred_at"].is_string());
+    }
+
+    #[test]
+    fn telemetry_action_refuses_a_missing_event_and_a_non_object_payload() {
+        let config = cfg("http://127.0.0.1:1", KEY);
+        for (input, needle) in [
+            (json!({"payload": {}}), "event"),
+            (json!({"event": "task-reported"}), "payload"),
+            (
+                json!({"event": "task-reported", "payload": "text"}),
+                "object",
+            ),
+        ] {
+            let out = payload(&telemetry_action(&config, &args(input)));
+            assert_eq!(out["code"], "CLOUD_INVALID_ARGUMENT", "{out}");
+            assert!(out["message"].as_str().unwrap().contains(needle), "{out}");
         }
     }
 }

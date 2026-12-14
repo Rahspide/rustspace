@@ -262,9 +262,13 @@ Example response text:
 
 `task_id` is trimmed and must be non-empty. Any status other than `success` or `failed` returns an error. An unknown task returns `{"error":"unknown task_id: ...","status":"error"}`. Analysis is bounded to 60 seconds. When analysis finds suggestions, evolution intake runs best-effort; intake failure does not invalidate the recorded report.
 
+With `RUSTSPACE_CLOUD_TELEMETRY=on` and a configured cloud, the report also sends one `task-reported` event: `status` (`success` or `failed`), `task_id`, `request_id`, `occurred_at`, and the original client's `redaction_level: "redacted"` with `redaction_performed_by: "client"`. The summary and the details are never sent. A refused or failed send is a debug log line: the answer above is unchanged. With the flag unset or `off`, no request leaves and this tool never touches the network.
+
 ## Cloud compatibility tools
 
-Settings are `RUSTSPACE_CLOUD_URL` (the address), `RUSTSPACE_CLOUD_API_KEY` (optional), `RUSTSPACE_CLOUD_AGENT_NAME`, and `RUSTSPACE_CLOUD_MODE`. The address is not baked in and no service is implied: you run the server, you name it. The wire protocol is compatible with the OpenSpace cloud API — the original project's service is the source of the protocol only, and nothing here points at it. This build ports eighteen actions: the account and agent-key calls, the key check, package recall and pull, the package tree, the skill search, the skill detail, the skill and package bundle import, and the skill upload. Telemetry and the server-side upload-placement read (`subtree-for-upload`) are what stays out. `cloud_auth_flow` with action `status` reports the configured mode and what is still missing.
+Settings are `RUSTSPACE_CLOUD_URL` (the address), `RUSTSPACE_CLOUD_API_KEY` (optional), `RUSTSPACE_CLOUD_AGENT_NAME`, `RUSTSPACE_CLOUD_MODE`, and `RUSTSPACE_CLOUD_TELEMETRY` (off by default). The address is not baked in and no service is implied: you run the server, you name it. The wire protocol is compatible with the OpenSpace cloud API — the original project's service is the source of the protocol only, and nothing here points at it. This build ports twenty actions: the account and agent-key calls, the key check, package recall and pull, the package tree, the server-side upload-placement read, the skill search, the skill detail, the skill and package bundle import, the skill upload, and telemetry. The task-trace artifact upload (`POST /api/v2/telemetry/task-trace-artifacts`, multipart) is what stays out. `cloud_auth_flow` with action `status` reports the configured mode and what is still missing.
+
+Telemetry is automatic only when you ask: the original client sends it itself, while this build keeps it off unless `RUSTSPACE_CLOUD_TELEMETRY=on`, and then sends `task-reported` after `report_task_result` and `evolve-reported` after an `evolve --apply` run. The body carries `status`, `task_id`, `request_id`, `occurred_at` and the original's redaction defaults — never the summary, the details or any skill text — and a failed send is a debug log line that leaves the tool's answer untouched. The `cloud_telemetry` tool sends one event deliberately; the original has no such tool.
 
 `RUSTSPACE_CLOUD_URL` is required for any call, and the API key is not: a server of your own may want no credential. With mode `off` or no URL, every cloud action stops at `cloud is not configured: set RUSTSPACE_CLOUD_URL and RUSTSPACE_CLOUD_MODE=live (see docs/CONFIGURATION.md); the API key is optional and the address is yours to choose` (only the missing settings are named) and no request leaves the process.
 
@@ -374,7 +378,7 @@ Example response text:
 
 The cursor and page-limit arguments are only read by `package_children`; they are accepted here although the published tool schema is the captured upstream one, which does not list them.
 
-Valid actions: `local_placement`, `local_taxonomy`, `recall`, `pull_projection`, `package_root`, `package_children`, `domain_index`, `search_skills`, `fetch_skill_detail`, `import_skill`, `import_package_bundle`. The package-tree actions are this build's own: the captured server has no such actions, so its unknown-action answer still lists the original eight. Unknown actions return `status: "error"`, code `UNKNOWN_CLOUD_BROWSE_ACTION`, the supplied action, valid actions, and a recommended sequence. The recommended sequence is `recall`, `pull_projection`, `search_skills`, `fetch_skill_detail`, `local_placement`, `import_skill`; the tree chain below stands in for the first two when you know no query.
+Valid actions: `local_placement`, `local_taxonomy`, `recall`, `pull_projection`, `package_root`, `package_children`, `domain_index`, `subtree_for_upload`, `search_skills`, `fetch_skill_detail`, `import_skill`, `import_package_bundle`. The package-tree actions, including `subtree_for_upload`, are this build's own: the captured server has no such actions, so its unknown-action answer still lists the original eight. Unknown actions return `status: "error"`, code `UNKNOWN_CLOUD_BROWSE_ACTION`, the supplied action, valid actions, and a recommended sequence. The recommended sequence is `recall`, `pull_projection`, `search_skills`, `fetch_skill_detail`, `local_placement`, `import_skill`; the tree chain below stands in for the first two when you know no query.
 
 For `local_taxonomy` and `local_placement`, a configured legacy store that exists yields `{"error":"local taxonomy is not ported: use the dashboard skills list in this build","status":"error"}`. If that store is absent or does not exist, the response is `{"error":"unable to open database file","status":"error"}`. These two stay local and need no cloud settings.
 
@@ -408,7 +412,7 @@ Example response text:
 
 `query` and `cloud_skill_id` are required for their actions; without them the tool returns a `CLOUD_UNAVAILABLE` payload and sends nothing.
 
-#### `package_root`, `package_children` and `domain_index`
+#### `package_root`, `package_children`, `domain_index` and `subtree_for_upload`
 
 The package tree is the way in when you know no query, and it is the same tree an upload places into: `package_root → package_children (page by page) → import_package_bundle`, or, for a destination, `domain_index → pick a sub-domain → import_package_bundle`. Each answer is returned as the cloud sent it; only the request is built here.
 
@@ -434,6 +438,14 @@ Example request:
 
 ```json
 {"action":"domain_index"}
+```
+
+`subtree_for_upload` sends `GET /api/v2/packages/{package_id}/subtree-for-upload`, percent-encoding the id the same way, with `snapshot_version` in the query when you pass it (taken from `domain_index`) and no query string when you do not. It is the server's own placement read for a subtree about to receive an upload; the answer is returned as the server sent it.
+
+Example request:
+
+```json
+{"action":"subtree_for_upload","package_id":"pk_3","snapshot_version":"sv_2026_12_14"}
 ```
 
 A blank `package_id`, or a page limit outside 1–200, is refused before any request leaves, with code `CLOUD_INVALID_ARGUMENT` and a message naming the bound. Import a chosen package with `import_package_bundle` and its `package_id`.
@@ -513,6 +525,25 @@ A skill bundle is bound as one skill (its cloud id is the requested one). A pack
 
 The table makes `fix` and `derive` uploads work: `parent_local_skill_ids` are resolved through it to `requested_parent_cloud_skill_ids` on the wire. Without a row the upload still stops with `CLOUD_PARENT_IDS_UNRESOLVED`, now listing `missing_parent_local_skill_ids`, and the fix is to import or upload the parent first. Still missing: telemetry, the upload-placement read, and the `.cloud_skill.json`/`.upload_meta.json` sidecars the original writes next to an imported skill. The account and agent-key actions are ported (see above).
 
+### `cloud_telemetry`
+
+Send one telemetry event deliberately. The original client sends telemetry itself and has no such tool, so this is an addition to the surface, not a port of one.
+
+| Argument | Type | Required | Default | Description |
+|---|---|---:|---|---|
+| `event` | string | Yes | — | One of `action-step-reported`, `task-reported`, `skill-use-reported`, `evolve-reported`, `usage-reported`. |
+| `payload` | object | Yes | — | Event body, forwarded as it stands. |
+| `task_id` | string or null | No | `null` | Folded into the body when the payload has no `task_id`. |
+| `status` | string or null | No | `null` | Folded into the body when the payload has no `status`. |
+
+Example request:
+
+```json
+{"event":"usage-reported","payload":{"cloud_skill_id":"cs_7f21","usage_count":1,"status":"ok"},"task_id":"task_0123456789abcdef01234567"}
+```
+
+The event name is checked against the five before a path is built; anything else is refused locally with code `CLOUD_INVALID_ARGUMENT` and a message listing them, and no request leaves. `payload` must be an object; a missing one is refused the same way. `request_id` and `occurred_at` are added when the body does not carry them: the id is `rustspace:<event>:<sha256-prefix>` over the body, so a retry of the same report reuses it, and the timestamp is RFC 3339 in UTC. Everything else is forwarded untouched and the server's answer is returned as it arrives.
+
 ### `upload_skill`
 
 | Argument | Type | Required | Default |
@@ -566,7 +597,7 @@ A directory with `API_KEY=…` or a private-key block in it answers:
 {"status":"error","code":"SKILL_UPLOAD_REDACTION_BLOCKED","message":"skill upload blocked: secret-like content was found in skill files; remove or redact it before uploading","files":["SKILL.md"],"suggested_action":"remove_or_redact_skill_secrets_then_retry_upload_skill","retryable":false}
 ```
 
-Not ported: the `.upload_meta.json` and `.cloud_skill.json` sidecars being written after a success, the mapping row an upload would update with `sync_state='uploaded'`, and the server-side placement lookup (`GET /packages/{id}/subtree-for-upload`) — the tree reads above are the browsing path. A `fix`/`derive` upload whose parents are not in the mapping store stops with `CLOUD_PARENT_IDS_UNRESOLVED` and names them in `missing_parent_local_skill_ids`; importing the parent bundle first is what binds it.
+Not ported: the `.upload_meta.json` and `.cloud_skill.json` sidecars being written after a success, and the mapping row an upload would update with `sync_state='uploaded'`. The server-side placement read is ported as `cloud_browse_skills` action `subtree_for_upload`; the upload itself does not call it. A `fix`/`derive` upload whose parents are not in the mapping store stops with `CLOUD_PARENT_IDS_UNRESOLVED` and names them in `missing_parent_local_skill_ids`; importing the parent bundle first is what binds it.
 
 ## Typical workflows
 

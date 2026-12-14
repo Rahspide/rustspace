@@ -46,6 +46,10 @@ pub struct Config {
     /// `off` leaves every cloud call at a configuration answer. `live` needs
     /// `cloud_url`; the key stays optional.
     pub cloud_mode: CloudMode,
+    /// `RUSTSPACE_CLOUD_TELEMETRY`: when set to `on`, `report_task_result` and
+    /// `evolve --apply` send their own `task-reported` / `evolve-reported`
+    /// event. Off by default, so nothing leaves the process unasked.
+    pub cloud_telemetry: bool,
 }
 
 /// Agent name used when `RUSTSPACE_CLOUD_AGENT_NAME` is unset.
@@ -144,6 +148,31 @@ impl LlmProtocol {
 /// Names already reported as retired, so the warning is one per name no matter
 /// how often the variable is read.
 static WARNED_LEGACY: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
+
+/// `RUSTSPACE_CLOUD_TELEMETRY`: `on` only when it says exactly that. A typo
+/// warns once and stays off, so a misspelt value never starts sending.
+fn telemetry_from_env() -> bool {
+    let raw = env_var("CLOUD_TELEMETRY")
+        .map(|v| v.trim().to_ascii_lowercase())
+        .filter(|v| !v.is_empty());
+    match raw.as_deref() {
+        Some("on") => true,
+        None | Some("off") => false,
+        Some(other) => {
+            let mut warned = WARNED_LEGACY
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !warned.contains(&"CLOUD_TELEMETRY_VALUE") {
+                warned.push("CLOUD_TELEMETRY_VALUE");
+                tracing::warn!(
+                    value = other,
+                    "RUSTSPACE_CLOUD_TELEMETRY must be `off` or `on`; using `off`"
+                );
+            }
+            false
+        }
+    }
+}
 
 /// `RUSTSPACE_<name>`, else the pre-rename `SKILLROUTER_<name>`, else `None`.
 /// The old name warns once and never wins over the new one.
@@ -278,6 +307,7 @@ impl Config {
             cloud_agent_name: non_empty("CLOUD_AGENT_NAME")
                 .unwrap_or_else(|| DEFAULT_CLOUD_AGENT_NAME.into()),
             cloud_mode: CloudMode::from_env(),
+            cloud_telemetry: telemetry_from_env(),
         }
     }
 }

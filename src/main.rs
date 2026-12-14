@@ -332,26 +332,43 @@ fn main() -> Result<()> {
                         return Ok(());
                     }
                     let mut refused = 0usize;
+                    let mut applied = 0usize;
                     for id in ids {
                         match rustspace::evolution_authoring::apply(&cfg, &engine, &evidence, &id) {
-                            Ok(done) => println!(
-                                "evolve --apply {}: skill={} generation={} sha256={} backup={} path={}",
-                                done.action_id,
-                                done.skill_id,
-                                done.generation,
-                                &done.sha256[..16],
-                                done.backup
-                                    .as_deref()
-                                    .map(|path| path.display().to_string())
-                                    .unwrap_or_else(|| "-".into()),
-                                done.active_path.display()
-                            ),
+                            Ok(done) => {
+                                applied += 1;
+                                println!(
+                                    "evolve --apply {}: skill={} generation={} sha256={} backup={} path={}",
+                                    done.action_id,
+                                    done.skill_id,
+                                    done.generation,
+                                    &done.sha256[..16],
+                                    done.backup
+                                        .as_deref()
+                                        .map(|path| path.display().to_string())
+                                        .unwrap_or_else(|| "-".into()),
+                                    done.active_path.display()
+                                )
+                            }
                             Err(error) => {
                                 refused += 1;
                                 eprintln!("evolve --apply {id}: {error}");
                             }
                         }
                     }
+                    // `RUSTSPACE_CLOUD_TELEMETRY=on`: one `evolve-reported` for
+                    // the run, status only. A failed send is a debug line.
+                    rustspace::cloud::auto_report(
+                        &cfg,
+                        "evolve-reported",
+                        serde_json::json!({
+                            "status": if refused == 0 { "ok" } else { "failed" },
+                            "evolve_event_type": "apply",
+                            // The original's payload hardcodes this level.
+                            "redaction_level": "abstract_only",
+                            "extras": { "applied": applied, "refused": refused },
+                        }),
+                    );
                     if refused > 0 {
                         bail!("evolve --apply: {refused} action(s) refused");
                     }

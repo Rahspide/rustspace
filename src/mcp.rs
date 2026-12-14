@@ -3,22 +3,32 @@
 //! Tools that must stay identical on the wire:
 //!   search_skills(query, limit) -> {"results":[{skill_id,name,description,source,score}],"count","source"}
 //!   cloud_auth_flow, cloud_browse_skills, upload_skill -> OpenSpace cloud v2
-//!   for the eighteen actions `cloud_status` lists: `verify_agent_key` (`GET
+//!   for the twenty actions `cloud_status` lists: `verify_agent_key` (`GET
 //!   /smoke`), `recall` (`POST /recall/search`), `pull_projection` (`POST
 //!   /packages/pull`), `search_skills` (`POST /skills/search`),
 //!   `fetch_skill_detail` (`GET /skills/{id}`), `import_skill` /
 //!   `import_package_bundle` (zip bundles, unpacked under `target_dir`) and
 //!   `upload_skill` (`POST /skills/upload`), see `cloud.rs`; plus the package
 //!   tree reads `package_root` (`GET /packages/root`), `package_children` (`GET
-//!   /packages/{id}/children`) and `domain_index` (`GET /packages/domain-index`)
-//!   — and the account and agent-key actions over `/api/v2/auth/*` and
-//!   `/api/v1/*`: `register_user`, `login_user`, `bootstrap_agent_key`,
-//!   `list_agents`, `create_agent`, `rotate_agent_key`, `auth_me`. Each is one
-//!   request; the one-time `api_key` that bootstrap, create and rotate answer
-//!   with is shown once by contract, so the caller stores it.
-//!   Telemetry and the server-side upload-placement read (`subtree-for-upload`)
-//!   are the block left unported; neither is an MCP action. Those paths report
-//!   the configuration instead of calling out (see `cloud_unavailable`).
+//!   /packages/{id}/children`), `domain_index` (`GET /packages/domain-index`)
+//!   and the upload-placement read `subtree_for_upload` (`GET
+//!   /packages/{id}/subtree-for-upload`) — and the account and agent-key
+//!   actions over `/api/v2/auth/*` and `/api/v1/*`: `register_user`,
+//!   `login_user`, `bootstrap_agent_key`, `list_agents`, `create_agent`,
+//!   `rotate_agent_key`, `auth_me`. Each is one request; the one-time `api_key`
+//!   that bootstrap, create and rotate answer with is shown once by contract,
+//!   so the caller stores it.
+//!   Telemetry is the tenth tool, `cloud_telemetry(event, payload?, task_id?,
+//!   status?)` -> the server's answer (`POST /telemetry/{event}` for the five
+//!   event stems; the body goes out as built, with `request_id` and
+//!   `occurred_at` added when absent). The original sends telemetry itself and
+//!   has no such tool, so this one is an addition. With
+//!   `RUSTSPACE_CLOUD_TELEMETRY=on` this build also sends `task-reported` after
+//!   `report_task_result` and `evolve-reported` after each `evolve --apply`
+//!   run; off by default. The task-trace artifact upload (`POST
+//!   /telemetry/task-trace-artifacts`) is the one block left unported.
+//!   Those unported paths report the configuration instead of calling out (see
+//!   `cloud_unavailable`).
 //!   execute_task, fix_skill -> native, see `skills.rs`. The published input
 //!   schema and the `{"result": string}` output schema stay as the fixture has
 //!   them; both tools answer with a JSON payload in that text block.
@@ -253,6 +263,35 @@ fn tools() -> &'static [Tool] {
                 }
             }),
         ));
+        tools.push(new_tool(
+            "cloud_telemetry",
+            "Send one cloud telemetry event: action-step-reported, \
+             task-reported, skill-use-reported, evolve-reported or \
+             usage-reported. The payload object goes out as built; request_id \
+             and occurred_at are added when absent.",
+            serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "event": {
+                        "type": "string",
+                        "description": "Event stem, for example task-reported."
+                    },
+                    "payload": {
+                        "type": "object",
+                        "description": "Event body, forwarded as it stands."
+                    },
+                    "task_id": {
+                        "type": "string",
+                        "description": "Folded into the body when the payload has no task_id."
+                    },
+                    "status": {
+                        "type": "string",
+                        "description": "Folded into the body when the payload has no status."
+                    }
+                },
+                "required": ["event", "payload"]
+            }),
+        ));
         tools
     })
 }
@@ -316,6 +355,7 @@ impl Mcp {
                 self.offload("cloud_browse_skills", args, cloud_browse_skills)
                     .await
             }
+            "cloud_telemetry" => self.offload("cloud_telemetry", args, cloud_telemetry).await,
             "upload_skill" => upload_skill(&self.cfg, args),
             "execute_task" => {
                 // Index lookup, search and the recording write all block; the
@@ -512,13 +552,29 @@ fn record_report(
             report.skipped
         );
     }
-    serde_json::to_string(&Recorded {
+    let answer = serde_json::to_string(&Recorded {
         status: "recorded",
         task_id,
         analyzed: analyzed.analyzed,
         reason: analyzed.reason.as_deref(),
     })
-    .unwrap_or_else(|e| error_json(&format!("serialize: {e}")))
+    .unwrap_or_else(|e| error_json(&format!("serialize: {e}")));
+    // With `RUSTSPACE_CLOUD_TELEMETRY=on` the report is also the telemetry
+    // signal: the original sends `task-reported` itself, this build only does
+    // it when asked. A failed send never changes the answer above.
+    cloud::auto_report(
+        cfg,
+        "task-reported",
+        serde_json::json!({
+            "status": if completed { "success" } else { "failed" },
+            "task_id": task_id,
+            // The original's defaults for this event. No content, no prompt,
+            // no trajectory: the body carries the status and nothing else.
+            "redaction_level": "redacted",
+            "redaction_performed_by": "client",
+        }),
+    );
+    answer
 }
 
 /// `get_skill` payload. Field order here is the wire order.
@@ -675,9 +731,8 @@ const CLOUD_AUTH_ACTIONS: [&str; 9] = [
 
 /// The config answer every cloud action gives, in one place: either a setting
 /// is missing (the address always is the operator's, the key never is), or the
-/// action is one this build does not port. Telemetry and the server-side
-/// upload-placement read (`subtree-for-upload`) are what stays out; neither is
-/// an action here.
+/// action is one this build does not port. The task-trace artifact upload
+/// (`POST /telemetry/task-trace-artifacts`) is the one block left out.
 fn cloud_unavailable(cfg: &Config) -> String {
     let mut missing: Vec<&str> = Vec::new();
     if cfg.cloud_url.is_empty() {
@@ -687,8 +742,8 @@ fn cloud_unavailable(cfg: &Config) -> String {
         missing.push("RUSTSPACE_CLOUD_MODE=live");
     }
     if missing.is_empty() {
-        return "cloud is configured, but this action is not ported into this build: telemetry \
-                and the server-side upload-placement read (subtree-for-upload) are not ported"
+        return "cloud is configured, but this action is not ported into this build: the task-trace \
+                artifact upload (POST /telemetry/task-trace-artifacts) is the one block left out"
             .into();
     }
     format!(
@@ -746,22 +801,27 @@ fn cloud_status(cfg: &Config) -> String {
             "package_root",
             "package_children",
             "domain_index",
+            "subtree_for_upload",
             "search_skills",
             "fetch_skill_detail",
             "import_skill",
             "import_package_bundle",
             "upload_skill",
+            "cloud_telemetry",
         ],
-        reason: "eighteen cloud actions are ported against the address you set: the account and \
+        reason: "twenty cloud actions are ported against the address you set: the account and \
                  agent-key calls (POST /auth/users/register, POST /auth/users/login, POST \
                  /auth/agent-bootstrap, GET and POST /agents, POST /agents/{id}/rotate-key, GET \
                  /auth/me), the key check (GET /smoke), package recall (POST /recall/search), pull \
                  projection (POST /packages/pull), the package tree (GET /packages/root, \
-                 /packages/{id}/children, /packages/domain-index), skill search, skill detail, \
-                 skill and package bundle import, and skill upload. Telemetry and the server-side \
-                 upload-placement read (`subtree-for-upload`) are what stays unported; the auth \
-                 surface itself is complete. The address may be http:// or https://; certificates \
-                 are checked against the compiled-in Mozilla roots",
+                 /packages/{id}/children, /packages/domain-index, \
+                 /packages/{id}/subtree-for-upload), skill search, skill detail, skill and \
+                 package bundle import, skill upload, and telemetry (POST /telemetry/{event} for \
+                 the five event stems), which is also sent automatically after \
+                 report_task_result and evolve --apply when RUSTSPACE_CLOUD_TELEMETRY=on. The \
+                 task-trace artifact upload (multipart POST /telemetry/task-trace-artifacts) is \
+                 the one block left unported. The address may be http:// or https://; \
+                 certificates are checked against the compiled-in Mozilla roots",
     })
     .unwrap_or_else(|e| error_json(&format!("serialize: {e}")))
 }
@@ -828,7 +888,7 @@ fn cloud_auth_flow(cfg: &Config, args: &JsonObject) -> String {
     }
 }
 
-const CLOUD_BROWSE_ACTIONS: [&str; 11] = [
+const CLOUD_BROWSE_ACTIONS: [&str; 12] = [
     "local_placement",
     "local_taxonomy",
     "recall",
@@ -836,6 +896,7 @@ const CLOUD_BROWSE_ACTIONS: [&str; 11] = [
     "package_root",
     "package_children",
     "domain_index",
+    "subtree_for_upload",
     "search_skills",
     "fetch_skill_detail",
     "import_skill",
@@ -898,6 +959,7 @@ fn cloud_browse_skills(cfg: &Config, args: &JsonObject) -> String {
         "package_root" => cloud::package_root(cfg),
         "package_children" => cloud::package_children(cfg, args),
         "domain_index" => cloud::domain_index(cfg),
+        "subtree_for_upload" => cloud::subtree_for_upload(cfg, args),
         "search_skills" => cloud::search_skills(cfg, args),
         "fetch_skill_detail" => cloud::fetch_skill_detail(cfg, args),
         "import_skill" => cloud::import_skill(cfg, args),
@@ -906,10 +968,20 @@ fn cloud_browse_skills(cfg: &Config, args: &JsonObject) -> String {
     }
 }
 
+/// `cloud_telemetry`: one event and the body the caller built. Not part of the
+/// original's tool set — the original sends telemetry itself, so this is this
+/// build's way to ask for one deliberately.
+fn cloud_telemetry(cfg: &Config, args: &JsonObject) -> String {
+    if !cloud_configured(cfg) {
+        return status_error(&cloud_unavailable(cfg));
+    }
+    cloud::telemetry_action(cfg, args)
+}
+
 /// `live` plus an address: the only state in which a cloud call is attempted.
 /// A key is optional, so a server that needs none works without one.
 fn cloud_configured(cfg: &Config) -> bool {
-    cfg.cloud_mode == CloudMode::Live && !cfg.cloud_url.is_empty()
+    cloud::configured(cfg)
 }
 
 fn upload_skill(cfg: &Config, args: &JsonObject) -> String {
@@ -1038,8 +1110,8 @@ mod tests {
         assert_eq!(expected.len(), 7);
 
         // The fixture tools must still be listed byte-for-byte; the two
-        // index-reading tools are the only addition.
-        let added = ["get_skill", "list_skills"];
+        // index-reading tools and the telemetry tool are the only additions.
+        let added = ["get_skill", "list_skills", "cloud_telemetry"];
         let mut actual: Vec<(String, Vec<String>)> = tools()
             .iter()
             .filter(|t| !added.contains(&t.name.as_ref()))
@@ -1056,7 +1128,7 @@ mod tests {
         assert_eq!(actual, expected);
 
         let names: Vec<&str> = tools().iter().map(|t| t.name.as_ref()).collect();
-        assert_eq!(names.len(), 9);
+        assert_eq!(names.len(), 10);
         for tool in added {
             assert!(names.contains(&tool), "{tool} missing from tools/list");
         }
@@ -1237,7 +1309,7 @@ mod tests {
             status["reason"]
                 .as_str()
                 .unwrap()
-                .contains("eighteen cloud actions")
+                .contains("twenty cloud actions")
         );
 
         // A key is optional: `live` with an address needs nothing else.
@@ -1475,5 +1547,130 @@ mod tests {
         );
         let unknown = cloud_auth_flow(&off, &args(serde_json::json!({"action": "nope"})));
         assert!(unknown.contains("'status'"), "{unknown}");
+    }
+
+    /// A one-shot HTTP mock: records every request it is given and answers with
+    /// `reply`. The count is what the telemetry tests assert on.
+    fn mock_cloud(reply: &str) -> (String, Arc<std::sync::Mutex<Vec<String>>>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&seen);
+        let reply = reply.to_string();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                let mut buf = [0u8; 8192];
+                let read = stream.read(&mut buf).unwrap_or(0);
+                recorded
+                    .lock()
+                    .unwrap()
+                    .push(String::from_utf8_lossy(&buf[..read]).to_string());
+                let _ = stream.write_all(reply.as_bytes());
+            }
+        });
+        (format!("http://{addr}"), seen)
+    }
+
+    /// A scratch `skillrouter.db` carrying one trajectory row for `task_id`, so
+    /// `report_task_result` finds a recordable task.
+    fn store_with_task(tag: &str, task_id: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("rustspace-mcp-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = dir.join("skillrouter.db");
+        crate::schema::init_store(&store).unwrap();
+        let conn = rusqlite::Connection::open(&store).unwrap();
+        conn.execute(
+            "INSERT INTO skill_events
+                 (skill_id, skill_name, event_type, source, task_id, metadata, created_at)
+             VALUES ('sk_1', 'csv-check', 'applied', 'execute_task', ?1, '{}', '2026-12-14T00:00:00')",
+            rusqlite::params![task_id],
+        )
+        .unwrap();
+        store
+    }
+
+    /// A report config: the cheap analyzer fails at once on a dead port, so the
+    /// only network call this test can see is the telemetry one.
+    fn report_cfg(url: &str, telemetry: bool, store: PathBuf) -> Config {
+        let mut cfg = cloud_cfg(CloudMode::Live, "secret");
+        cfg.cloud_url = url.into();
+        cfg.cloud_telemetry = telemetry;
+        cfg.legacy_store = Some(store);
+        cfg.llm_url = "http://127.0.0.1:1/v1".into();
+        cfg.evidence_db = PathBuf::from("/nonexistent/evidence.db");
+        cfg
+    }
+
+    #[test]
+    fn report_task_result_sends_nothing_with_telemetry_off() {
+        let (url, seen) = mock_cloud("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}");
+        let store = store_with_task("tel-off", "t-off");
+        let out: Value = serde_json::from_str(&record_report(
+            &report_cfg(&url, false, store),
+            "t-off",
+            true,
+            "done",
+            None,
+        ))
+        .unwrap();
+        assert_eq!(out["status"], "recorded", "{out}");
+        assert!(
+            seen.lock().unwrap().is_empty(),
+            "the flag is off: no request may leave"
+        );
+    }
+
+    #[test]
+    fn report_task_result_sends_one_task_reported_with_telemetry_on() {
+        let (url, seen) = mock_cloud("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}");
+        let store = store_with_task("tel-on", "t-on");
+        let out: Value = serde_json::from_str(&record_report(
+            &report_cfg(&url, true, store),
+            "t-on",
+            true,
+            "done",
+            None,
+        ))
+        .unwrap();
+        assert_eq!(out["status"], "recorded", "{out}");
+        let requests = seen.lock().unwrap();
+        assert_eq!(requests.len(), 1, "one event, one request");
+        let request = requests[0].clone();
+        assert!(
+            request.starts_with("POST /api/v2/telemetry/task-reported HTTP/1.1\r\n"),
+            "{request}"
+        );
+        let body = request.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("");
+        let sent: Value = serde_json::from_str(body).unwrap();
+        assert_eq!(sent["status"], "success");
+        assert_eq!(sent["task_id"], "t-on");
+        assert_eq!(sent["redaction_level"], "redacted");
+        assert!(sent["request_id"].is_string());
+        assert!(sent["occurred_at"].is_string());
+        // The report itself never leaks the summary into telemetry.
+        assert!(!body.contains("done"), "{body}");
+    }
+
+    #[test]
+    fn a_failed_telemetry_send_leaves_the_report_answer_unchanged() {
+        let (url, seen) = mock_cloud(
+            "HTTP/1.1 500 X\r\nContent-Type: application/json\r\nContent-Length: 9\r\n\r\n{\"a\":1}",
+        );
+        let store = store_with_task("tel-500", "t-500");
+        let out: Value = serde_json::from_str(&record_report(
+            &report_cfg(&url, true, store),
+            "t-500",
+            false,
+            "broke",
+            None,
+        ))
+        .unwrap();
+        assert_eq!(seen.lock().unwrap().len(), 1, "it was attempted once");
+        assert_eq!(out["status"], "recorded", "{out}");
+        assert_eq!(out["task_id"], "t-500");
+        assert_eq!(out["analyzed"], false, "{out}");
     }
 }
