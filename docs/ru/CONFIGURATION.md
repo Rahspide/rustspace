@@ -10,10 +10,10 @@ RustSpace считывает переменные окружения при за
 
 | Переменная `RUSTSPACE_*` | Резервное имя | По умолчанию | Назначение и поведение | Где считывается |
 |---|---|---|---|---|
-| `RUSTSPACE_MCP_ADDR` | `SKILLROUTER_MCP_ADDR` | `127.0.0.1:8081` | Адрес основного обработчика MCP по Streamable HTTP. | `src/config.rs:129`; привязка в `src/mcp.rs:87-88` |
-| `RUSTSPACE_MCP_TOKEN` | `SKILLROUTER_MCP_TOKEN` | Не задано | Непустое значение включает bearer-аутентификацию для `/mcp`; если значение не задано, аутентификация отключается и при запуске выводится предупреждение; явно пустое значение прерывает запуск. | `src/mcp.rs:69-74` |
-| `RUSTSPACE_MCP_INTERNAL_ADDR` | `SKILLROUTER_MCP_INTERNAL_ADDR` | Не задано | Необязательный второй обработчик MCP без bearer-аутентификации. | `src/mcp.rs:87-96` |
-| `RUSTSPACE_MCP_ALLOWED_HOSTS` | `SKILLROUTER_MCP_ALLOWED_HOSTS` | Дополнительные хосты отсутствуют | Дополнительные значения Host для списка разрешённых хостов, разделённые запятыми; сервер включает `localhost`, `127.0.0.1` и `::1`. | `src/mcp.rs:75-85` |
+| `RUSTSPACE_MCP_ADDR` | `SKILLROUTER_MCP_ADDR` | `127.0.0.1:8081` | Адрес основного обработчика MCP по Streamable HTTP. | `src/config.rs`; привязка в `src/mcp.rs` |
+| `RUSTSPACE_MCP_TOKEN` | `SKILLROUTER_MCP_TOKEN` | Не задано | Непустое значение включает bearer-аутентификацию для `/mcp`; если значение не задано, аутентификация отключается и при запуске выводится предупреждение; явно пустое значение прерывает запуск. | `src/mcp.rs` |
+| `RUSTSPACE_MCP_INTERNAL_ADDR` | `SKILLROUTER_MCP_INTERNAL_ADDR` | Не задано | Необязательный второй обработчик MCP без bearer-аутентификации. | `src/mcp.rs` |
+| `RUSTSPACE_MCP_ALLOWED_HOSTS` | `SKILLROUTER_MCP_ALLOWED_HOSTS` | Дополнительные хосты отсутствуют | Дополнительные значения Host для списка разрешённых хостов, разделённые запятыми; сервер включает `localhost`, `127.0.0.1` и `::1`. | `src/mcp.rs` |
 
 Токен MCP защищает основной маршрут `/mcp`. Внутренний обработчик намеренно не требует токен, поэтому привязывайте его только к доверенному интерфейсу. Служба также предоставляет `/healthz`; middleware для токена применяется к `/mcp`, но не к маршруту проверки работоспособности. Список разрешённых Host не связан с bearer-аутентификацией и не аутентифицирует клиентов.
 
@@ -23,9 +23,9 @@ RustSpace считывает переменные окружения при за
 
 | Переменная `RUSTSPACE_*` | Резервное имя | По умолчанию | Назначение и поведение | Где считывается |
 |---|---|---|---|---|
-| `RUSTSPACE_DASHBOARD_ADDR` | `SKILLROUTER_DASHBOARD_ADDR` | `127.0.0.1:7788` | Адрес привязки панели, статического интерфейса и маршрутов `/api/v1`. | `src/config.rs:130`; привязка в `src/main.rs:145-147,169-171` |
-| `RUSTSPACE_DASHBOARD_AUTH` | `SKILLROUTER_DASHBOARD_AUTH` | Не задано | Необязательные учётные данные HTTP Basic в формате `user:password`. Если значение не задано, аутентификация панели отключена; некорректные учётные данные приводят к отказу в доступе. | `src/dashboard.rs:177-196` |
-| `RUSTSPACE_DASHBOARD_DIST` | `SKILLROUTER_DASHBOARD_DIST` | Не задано | Каталог со собранными файлами интерфейса; используется, только если существует. | `src/config.rs:131`; раздача в `src/dashboard.rs:115-125` |
+| `RUSTSPACE_DASHBOARD_ADDR` | `SKILLROUTER_DASHBOARD_ADDR` | `127.0.0.1:7788` | Адрес привязки панели, статического интерфейса и маршрутов `/api/v1`. | `src/config.rs`; привязка в `src/main.rs` |
+| `RUSTSPACE_DASHBOARD_AUTH` | `SKILLROUTER_DASHBOARD_AUTH` | Не задано | Необязательные учётные данные HTTP Basic в формате `user:password`. Если значение не задано, аутентификация панели отключена; некорректные учётные данные приводят к отказу в доступе. | `src/dashboard.rs` |
+| `RUSTSPACE_DASHBOARD_DIST` | `SKILLROUTER_DASHBOARD_DIST` | Не задано | Каталог со собранными файлами интерфейса; используется, только если существует. | `src/config.rs`; раздача в `src/dashboard.rs` |
 
 Аутентификация Basic для панели действует на маршруты панели и API, кроме `/api/v1/health`. Исключение разрешает проверки работоспособности, но не защищает другие конечные точки. Не оставляйте неаутентифицированный обработчик на недоверенном интерфейсе.
 
@@ -33,13 +33,13 @@ RustSpace считывает переменные окружения при за
 
 | Переменная | Устаревшее имя | По умолчанию | Назначение и поведение | Где считывается |
 |---|---|---|---|---|
-| `RUSTSPACE_LLM_URL` | `SKILLROUTER_LLM_URL` | Пусто | Базовый URL конечной точки чата OpenAI-совместимого API. Клиент добавляет `/chat/completions`. | `src/config.rs:135-138`; используется в `src/llm.rs:37-65` |
-| `RUSTSPACE_LLM_PROTOCOL` | `SKILLROUTER_LLM_PROTOCOL` | `openai` | Формат протокола для `RUSTSPACE_LLM_URL`: `openai` или `anthropic`. Значение без учёта регистра после удаления пробелов; пустое значение и неизвестное значение дают `openai`, при неизвестном выводится предупреждение. | `src/config.rs:99-155,271`; `src/llm.rs:64-105` |
-| `RUSTSPACE_LLM_MODEL` | `SKILLROUTER_LLM_MODEL` | Пусто | Имя чат-модели, передаваемое в запросе на завершение. | `src/config.rs:139`; `src/llm.rs:39-46` |
-| `RUSTSPACE_LLM_KEY` | `SKILLROUTER_LLM_KEY` | Пусто | Ключ чата: `Authorization: Bearer` для `openai` и `x-api-key` для `anthropic`. Пустые значения считаются незаданными. | `src/config.rs:270`; `src/llm.rs:64-105` |
-| `EMBEDDING_BASE_URL` | Нет | Пусто | Базовый URL конечной точки эмбеддингов OpenAI-совместимого API; завершающий слеш удаляется. | `src/config.rs:146-149`; `src/index.rs` |
-| `EMBEDDING_MODEL` | Нет | Пусто | Имя модели эмбеддингов. | `src/config.rs:150`; `src/index.rs` |
-| `EMBEDDING_API_KEY` | Нет | Пусто | Учётные данные bearer для запросов эмбеддингов. | `src/config.rs:151`; `src/index.rs` |
+| `RUSTSPACE_LLM_URL` | `SKILLROUTER_LLM_URL` | Пусто | Базовый URL конечной точки чата OpenAI-совместимого API. Клиент добавляет `/chat/completions`. | `src/config.rs`; используется в `src/llm.rs` |
+| `RUSTSPACE_LLM_PROTOCOL` | `SKILLROUTER_LLM_PROTOCOL` | `openai` | Формат протокола для `RUSTSPACE_LLM_URL`: `openai` или `anthropic`. Значение без учёта регистра после удаления пробелов; пустое значение и неизвестное значение дают `openai`, при неизвестном выводится предупреждение. | `src/config.rs`; `src/llm.rs` |
+| `RUSTSPACE_LLM_MODEL` | `SKILLROUTER_LLM_MODEL` | Пусто | Имя чат-модели, передаваемое в запросе на завершение. | `src/config.rs`; `src/llm.rs` |
+| `RUSTSPACE_LLM_KEY` | `SKILLROUTER_LLM_KEY` | Пусто | Ключ чата: `Authorization: Bearer` для `openai` и `x-api-key` для `anthropic`. Пустые значения считаются незаданными. | `src/config.rs`; `src/llm.rs` |
+| `EMBEDDING_BASE_URL` | Нет | Пусто | Базовый URL конечной точки эмбеддингов OpenAI-совместимого API; завершающий слеш удаляется. | `src/config.rs`; `src/index.rs` |
+| `EMBEDDING_MODEL` | Нет | Пусто | Имя модели эмбеддингов. | `src/config.rs`; `src/index.rs` |
+| `EMBEDDING_API_KEY` | Нет | Пусто | Учётные данные bearer для запросов эмбеддингов. | `src/config.rs`; `src/index.rs` |
 
 Для `RUSTSPACE_LLM_PROTOCOL=anthropic` используется собственный протокол Anthropic: запрос `POST {url}/messages` с заголовками `x-api-key` и `anthropic-version: 2023-06-01`. У Anthropic нет OpenAI-совместимой конечной точки `/chat/completions`. Для всех OpenAI-совместимых конечных точек оставьте значение `openai`.
 
@@ -51,16 +51,16 @@ RustSpace считывает переменные окружения при за
 
 | Переменная `RUSTSPACE_*` | Резервное имя | По умолчанию | Назначение и поведение | Где считывается |
 |---|---|---|---|---|
-| `RUSTSPACE_DIRS` | `SKILLROUTER_DIRS` | `$HOME/.agents/skills,$HOME/.claude/skills,$HOME/.local/optional-skills` | Корни навыков, сканируемые на наличие `SKILL.md`, разделённые запятыми. Явно пустое значение не задаёт корней. | `src/config.rs:96-110` |
-| `RUSTSPACE_DB` | `SKILLROUTER_DB` | `$XDG_DATA_HOME/rustspace/index.db` | База индекса поиска RustSpace. | `src/config.rs:145`; открывается в `src/index.rs:61-65` |
-| `RUSTSPACE_LEGACY_STORE` | `SKILLROUTER_LEGACY_STORE` | `$XDG_DATA_HOME/rustspace/skillrouter.db` | Совместимые с OpenSpace реестр и хранилище траекторий. Укажите `openspace.db`, чтобы использовать общий файл с Python-клиентом. | `src/config.rs:121-122` |
-| `RUSTSPACE_EVOLUTION_EVIDENCE_DB_PATH` | `SKILLROUTER_EVOLUTION_EVIDENCE_DB_PATH` | `evidence.db` рядом с legacy-хранилищем | Путь к базе доказательств и эволюции. | `src/config.rs:125-132`; `src/dashboard.rs:280-287` |
-| `RUSTSPACE_EVOLUTION_STORAGE_ROOT` | `SKILLROUTER_EVOLUTION_STORAGE_ROOT` | `evolution` рядом с legacy-хранилищем | Базовый каталог; для явно заданного корня RustSpace добавляет `.openspace/evolution`. | `src/config.rs:133-141` |
-| `RUSTSPACE_WORKFLOW_ROOTS` | `SKILLROUTER_WORKFLOW_ROOTS` | Тот же корень, в который пишет рекордер: `RUSTSPACE_RECORDINGS_DIR`, иначе `recordings` рядом с legacy-хранилищем | Корни, разделённые запятыми; используются для поиска записей рабочих процессов на страницах панели. Явное значение полностью заменяет корень по умолчанию. | `src/dashboard.rs:306-317` |
-| `RUSTSPACE_RECORDINGS_DIR` | `SKILLROUTER_RECORDINGS_DIR` | `recordings` рядом с legacy-хранилищем | Каталог записей задач. | `src/recording.rs:11-24` |
-| `RUSTSPACE_EVOLUTION_ALLOWED_READ_ROOTS` | `SKILLROUTER_EVOLUTION_ALLOWED_READ_ROOTS` | Не задано | Дополнительные корни, разрешённые для предварительного просмотра доказательств; разделяются двоеточиями. | `src/dashboard.rs:3163` |
-| `HOME` | Нет | `.` если не задано | Резервное значение для корней навыков и пути данных по умолчанию. | `src/config.rs:102-106,112-116` |
-| `XDG_DATA_HOME` | Нет | `$HOME/.local/share` | Базовый каталог для путей баз данных по умолчанию. | `src/config.rs:112-118` |
+| `RUSTSPACE_DIRS` | `SKILLROUTER_DIRS` | `$HOME/.agents/skills,$HOME/.claude/skills,$HOME/.local/optional-skills` | Корни навыков, сканируемые на наличие `SKILL.md`, разделённые запятыми. Явно пустое значение не задаёт корней. | `src/config.rs` |
+| `RUSTSPACE_DB` | `SKILLROUTER_DB` | `$XDG_DATA_HOME/rustspace/index.db` | База индекса поиска RustSpace. | `src/config.rs`; открывается в `src/index.rs` |
+| `RUSTSPACE_LEGACY_STORE` | `SKILLROUTER_LEGACY_STORE` | `$XDG_DATA_HOME/rustspace/skillrouter.db` | Совместимые с OpenSpace реестр и хранилище траекторий. Укажите `openspace.db`, чтобы использовать общий файл с Python-клиентом. | `src/config.rs` |
+| `RUSTSPACE_EVOLUTION_EVIDENCE_DB_PATH` | `SKILLROUTER_EVOLUTION_EVIDENCE_DB_PATH` | `evidence.db` рядом с legacy-хранилищем | Путь к базе доказательств и эволюции. | `src/config.rs`; `src/dashboard.rs` |
+| `RUSTSPACE_EVOLUTION_STORAGE_ROOT` | `SKILLROUTER_EVOLUTION_STORAGE_ROOT` | `evolution` рядом с legacy-хранилищем | Базовый каталог; для явно заданного корня RustSpace добавляет `.openspace/evolution`. | `src/config.rs` |
+| `RUSTSPACE_WORKFLOW_ROOTS` | `SKILLROUTER_WORKFLOW_ROOTS` | Тот же корень, в который пишет рекордер: `RUSTSPACE_RECORDINGS_DIR`, иначе `recordings` рядом с legacy-хранилищем | Корни, разделённые запятыми; используются для поиска записей рабочих процессов на страницах панели. Явное значение полностью заменяет корень по умолчанию. | `src/dashboard.rs` |
+| `RUSTSPACE_RECORDINGS_DIR` | `SKILLROUTER_RECORDINGS_DIR` | `recordings` рядом с legacy-хранилищем | Каталог записей задач. | `src/recording.rs` |
+| `RUSTSPACE_EVOLUTION_ALLOWED_READ_ROOTS` | `SKILLROUTER_EVOLUTION_ALLOWED_READ_ROOTS` | Не задано | Дополнительные корни, разрешённые для предварительного просмотра доказательств; разделяются двоеточиями. | `src/dashboard.rs` |
+| `HOME` | Нет | `.` если не задано | Резервное значение для корней навыков и пути данных по умолчанию. | `src/config.rs` |
+| `XDG_DATA_HOME` | Нет | `$HOME/.local/share` | Базовый каталог для путей баз данных по умолчанию. | `src/config.rs` |
 
 `RUSTSPACE_DB` отделена от legacy-хранилища: у баз разные схемы и процессы записи. Разбор конфигурации не создаёт каталоги данных; `index` создаёт родительский каталог базы индекса при запуске. Служба Compose подключает постоянное хранилище в `/data` и переопределяет там пути баз данных.
 
@@ -70,7 +70,7 @@ RustSpace удаляет пробелы по краям элементов в с
 
 | Переменная `RUSTSPACE_*` | Резервное имя | По умолчанию | Назначение и поведение | Где считывается |
 |---|---|---|---|---|
-| `RUSTSPACE_W_LEX` | `SKILLROUTER_W_LEX` | `0.1` | Вес лексического вклада в гибридном поиске. Допустимы конечные значения от `0` до `1`; при некорректном значении используется `0.1` и выводится предупреждение. | `src/search.rs:28-52` |
+| `RUSTSPACE_W_LEX` | `SKILLROUTER_W_LEX` | `0.1` | Вес лексического вклада в гибридном поиске. Допустимы конечные значения от `0` до `1`; при некорректном значении используется `0.1` и выводится предупреждение. | `src/search.rs` |
 
 RustSpace считывает вес лексического вклада один раз и кэширует его на всё время работы процесса. Чтобы применить новое значение, перезапустите процесс. Параметр управляет лексическим вкладом; отдельной переменной окружения для каждого слагаемого ранжирования нет.
 
@@ -78,15 +78,15 @@ RustSpace считывает вес лексического вклада оди
 
 | Переменная `RUSTSPACE_*` | Резервное имя | По умолчанию | Назначение и поведение | Где считывается |
 |---|---|---|---|---|
-| `RUSTSPACE_PIDFILE` | `SKILLROUTER_PIDFILE` | Не задано | Путь к файлу PID или числовой PID; используется для включения RSS другого процесса в метрики. | `src/metrics.rs:103-108,237-244` |
-| `RUSTSPACE_METRICS_LOG_MAX_BYTES` | `SKILLROUTER_METRICS_LOG_MAX_BYTES` | `1048576` байт | Порог размера журнала метрик перед ротацией при записи снимка через `metrics --out`. | `src/metrics.rs:266-278` |
-| `RUSTSPACE_METRICS_LOG_KEEP` | `SKILLROUTER_METRICS_LOG_KEEP` | `10` ротированных файлов | Число сохраняемых ротированных файлов метрик; ротация оставляет как минимум один файл. | `src/metrics.rs:266-278,317-340` |
-| `RUSTSPACE_ANALYZE_RETRY_MINUTES` | `SKILLROUTER_ANALYZE_RETRY_MINUTES` | `30` минут | Возрастной порог для повторного анализа ошибок или устаревших записей при `evolve --drain`. | `src/analysis.rs:340-343` |
-| `RUSTSPACE_ANALYZE_RETRY_LIMIT` | `SKILLROUTER_ANALYZE_RETRY_LIMIT` | `10` записей | Сколько записей один проход повторных попыток может передать модели; ограничивается флагом `--limit` команды drain. Проход также останавливается после трёх ошибок подряд. | `src/analysis.rs:50,346-353` |
-| `RUSTSPACE_SESSION_ID` | `SKILLROUTER_SESSION_ID` | `local` | Область сеанса, используемая для идемпотентности при приёме доказательств эволюции. | `src/evolution.rs:82-85` |
-| `RUSTSPACE_EVOLUTION_SEMANTIC` | `SKILLROUTER_EVOLUTION_SEMANTIC` | `false` | Включает необязательную проверку на основе семантического анализа при подготовке эволюции. | `src/evolution_authoring.rs:92-95` |
-| `RUSTSPACE_EVOLUTION_BEHAVIOR_EVAL` | `SKILLROUTER_EVOLUTION_BEHAVIOR_EVAL` | `false` | Включает оценку поведения при подготовке эволюции. | `src/evolution_authoring.rs:96-99` |
-| `RUST_LOG` | Нет | `info` | Фильтр трассировки для процесса CLI. | `src/main.rs:34-39` |
+| `RUSTSPACE_PIDFILE` | `SKILLROUTER_PIDFILE` | Не задано | Путь к файлу PID или числовой PID; используется для включения RSS другого процесса в метрики. | `src/metrics.rs` |
+| `RUSTSPACE_METRICS_LOG_MAX_BYTES` | `SKILLROUTER_METRICS_LOG_MAX_BYTES` | `1048576` байт | Порог размера журнала метрик перед ротацией при записи снимка через `metrics --out`. | `src/metrics.rs` |
+| `RUSTSPACE_METRICS_LOG_KEEP` | `SKILLROUTER_METRICS_LOG_KEEP` | `10` ротированных файлов | Число сохраняемых ротированных файлов метрик; ротация оставляет как минимум один файл. | `src/metrics.rs` |
+| `RUSTSPACE_ANALYZE_RETRY_MINUTES` | `SKILLROUTER_ANALYZE_RETRY_MINUTES` | `30` минут | Возрастной порог для повторного анализа ошибок или устаревших записей при `evolve --drain`. | `src/analysis.rs` |
+| `RUSTSPACE_ANALYZE_RETRY_LIMIT` | `SKILLROUTER_ANALYZE_RETRY_LIMIT` | `10` записей | Сколько записей один проход повторных попыток может передать модели; ограничивается флагом `--limit` команды drain. Проход также останавливается после трёх ошибок подряд. | `src/analysis.rs` |
+| `RUSTSPACE_SESSION_ID` | `SKILLROUTER_SESSION_ID` | `local` | Область сеанса, используемая для идемпотентности при приёме доказательств эволюции. | `src/evolution.rs` |
+| `RUSTSPACE_EVOLUTION_SEMANTIC` | `SKILLROUTER_EVOLUTION_SEMANTIC` | `false` | Включает необязательную проверку на основе семантического анализа при подготовке эволюции. | `src/evolution_authoring.rs` |
+| `RUSTSPACE_EVOLUTION_BEHAVIOR_EVAL` | `SKILLROUTER_EVOLUTION_BEHAVIOR_EVAL` | `false` | Включает оценку поведения при подготовке эволюции. | `src/evolution_authoring.rs` |
+| `RUST_LOG` | Нет | `info` | Фильтр трассировки для процесса CLI. | `src/main.rs` |
 
 Команда метрик выводит текстовый блок Prometheus. Параметр `--statsd HOST:PORT` отправляет снимок по UDP; `--out PATH` добавляет блок с меткой времени и выполняет ротацию файлов по заданным ограничениям. Метрики включают число активных документов и эмбеддингов, размер базы индекса, процентили времени поиска, RSS процесса и доступность базы для чтения.
 

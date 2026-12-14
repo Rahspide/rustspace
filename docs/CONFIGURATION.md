@@ -10,10 +10,10 @@ Blank path settings are treated as unset. An explicitly empty `RUSTSPACE_MCP_TOK
 
 | `RUSTSPACE_*` variable | Fallback | Default | Purpose and behavior | Read at |
 |---|---|---|---|---|
-| `RUSTSPACE_MCP_ADDR` | `SKILLROUTER_MCP_ADDR` | `127.0.0.1:8081` | Address for the primary Streamable HTTP MCP listener. | `src/config.rs:129`; bound in `src/mcp.rs:87-88` |
-| `RUSTSPACE_MCP_TOKEN` | `SKILLROUTER_MCP_TOKEN` | Unset | Non-empty value enables bearer authentication on `/mcp`; unset disables authentication with a startup warning; explicitly empty aborts startup. | `src/mcp.rs:69-74` |
-| `RUSTSPACE_MCP_INTERNAL_ADDR` | `SKILLROUTER_MCP_INTERNAL_ADDR` | Unset | Optional second MCP listener without bearer authentication. | `src/mcp.rs:87-96` |
-| `RUSTSPACE_MCP_ALLOWED_HOSTS` | `SKILLROUTER_MCP_ALLOWED_HOSTS` | No extra hosts | Comma-separated Host header allowlist additions; `localhost`, `127.0.0.1`, and `::1` are included by the server. | `src/mcp.rs:75-85` |
+| `RUSTSPACE_MCP_ADDR` | `SKILLROUTER_MCP_ADDR` | `127.0.0.1:8081` | Address for the primary Streamable HTTP MCP listener. | `src/config.rs`; bound in `src/mcp.rs` |
+| `RUSTSPACE_MCP_TOKEN` | `SKILLROUTER_MCP_TOKEN` | Unset | Non-empty value enables bearer authentication on `/mcp`; unset disables authentication with a startup warning; explicitly empty aborts startup. | `src/mcp.rs` |
+| `RUSTSPACE_MCP_INTERNAL_ADDR` | `SKILLROUTER_MCP_INTERNAL_ADDR` | Unset | Optional second MCP listener without bearer authentication. | `src/mcp.rs` |
+| `RUSTSPACE_MCP_ALLOWED_HOSTS` | `SKILLROUTER_MCP_ALLOWED_HOSTS` | No extra hosts | Comma-separated Host header allowlist additions; `localhost`, `127.0.0.1`, and `::1` are included by the server. | `src/mcp.rs` |
 
 The MCP token protects the main `/mcp` route. The internal listener deliberately receives no token, so bind it only to a trusted interface. The service also exposes `/healthz`; the token middleware applies to `/mcp`, not the health route. The Host allowlist is separate from bearer authentication and does not authenticate clients.
 
@@ -23,9 +23,9 @@ The default listener uses loopback. Compose binds inside the container on `0.0.0
 
 | `RUSTSPACE_*` variable | Fallback | Default | Purpose and behavior | Read at |
 |---|---|---|---|---|
-| `RUSTSPACE_DASHBOARD_ADDR` | `SKILLROUTER_DASHBOARD_ADDR` | `127.0.0.1:7788` | Bind address for the dashboard, static frontend, and `/api/v1` routes. | `src/config.rs:130`; bound in `src/main.rs:145-147,169-171` |
-| `RUSTSPACE_DASHBOARD_AUTH` | `SKILLROUTER_DASHBOARD_AUTH` | Unset | Optional HTTP Basic credential in `user:password` form. Unset means no dashboard authentication; malformed credentials fail closed. | `src/dashboard.rs:177-196` |
-| `RUSTSPACE_DASHBOARD_DIST` | `SKILLROUTER_DASHBOARD_DIST` | Unset | Directory containing built frontend assets; used only when it exists. | `src/config.rs:131`; served in `src/dashboard.rs:115-125` |
+| `RUSTSPACE_DASHBOARD_ADDR` | `SKILLROUTER_DASHBOARD_ADDR` | `127.0.0.1:7788` | Bind address for the dashboard, static frontend, and `/api/v1` routes. | `src/config.rs`; bound in `src/main.rs` |
+| `RUSTSPACE_DASHBOARD_AUTH` | `SKILLROUTER_DASHBOARD_AUTH` | Unset | Optional HTTP Basic credential in `user:password` form. Unset means no dashboard authentication; malformed credentials fail closed. | `src/dashboard.rs` |
+| `RUSTSPACE_DASHBOARD_DIST` | `SKILLROUTER_DASHBOARD_DIST` | Unset | Directory containing built frontend assets; used only when it exists. | `src/config.rs`; served in `src/dashboard.rs` |
 
 Dashboard Basic authentication applies to dashboard routes and API routes, with `/api/v1/health` exempt. The exemption permits health checks and does not protect other endpoints. Keep an unauthenticated listener on a trusted interface.
 
@@ -33,13 +33,13 @@ Dashboard Basic authentication applies to dashboard routes and API routes, with 
 
 | Variable | Legacy name | Default | Purpose and behavior | Read at |
 |---|---|---|---|---|
-| `RUSTSPACE_LLM_URL` | `SKILLROUTER_LLM_URL` | Empty | Base URL for the OpenAI-compatible chat-completions endpoint. The client appends `/chat/completions`. | `src/config.rs:135-138`; used in `src/llm.rs:37-65` |
-| `RUSTSPACE_LLM_PROTOCOL` | `SKILLROUTER_LLM_PROTOCOL` | `openai` | Wire format for `RUSTSPACE_LLM_URL`: `openai` (`POST {url}/chat/completions`) or `anthropic` (`POST {url}/messages`). Case-insensitive after trimming; an empty value is `openai`, and any other value stays `openai` and logs one warning. | `src/config.rs:99-155,271`; `src/llm.rs:64-105` |
-| `RUSTSPACE_LLM_MODEL` | `SKILLROUTER_LLM_MODEL` | Empty | Chat model name sent in the completion request. | `src/config.rs:269`; `src/llm.rs:64-105` |
-| `RUSTSPACE_LLM_KEY` | `SKILLROUTER_LLM_KEY` | Empty | Chat credential: `Authorization: Bearer` under `openai`, `x-api-key` under `anthropic`. Empty values are treated as unset. | `src/config.rs:270`; `src/llm.rs:64-105` |
-| `EMBEDDING_BASE_URL` | None | Empty | Base URL for the OpenAI-compatible embeddings endpoint; trailing slash is removed. | `src/config.rs:146-149`; `src/index.rs` |
-| `EMBEDDING_MODEL` | None | Empty | Embedding model name. | `src/config.rs:150`; `src/index.rs` |
-| `EMBEDDING_API_KEY` | None | Empty | Bearer credential for embedding requests. | `src/config.rs:151`; `src/index.rs` |
+| `RUSTSPACE_LLM_URL` | `SKILLROUTER_LLM_URL` | Empty | Base URL for the OpenAI-compatible chat-completions endpoint. The client appends `/chat/completions`. | `src/config.rs`; used in `src/llm.rs` |
+| `RUSTSPACE_LLM_PROTOCOL` | `SKILLROUTER_LLM_PROTOCOL` | `openai` | Wire format for `RUSTSPACE_LLM_URL`: `openai` (`POST {url}/chat/completions`) or `anthropic` (`POST {url}/messages`). Case-insensitive after trimming; an empty value is `openai`, and any other value stays `openai` and logs one warning. | `src/config.rs`; `src/llm.rs` |
+| `RUSTSPACE_LLM_MODEL` | `SKILLROUTER_LLM_MODEL` | Empty | Chat model name sent in the completion request. | `src/config.rs`; `src/llm.rs` |
+| `RUSTSPACE_LLM_KEY` | `SKILLROUTER_LLM_KEY` | Empty | Chat credential: `Authorization: Bearer` under `openai`, `x-api-key` under `anthropic`. Empty values are treated as unset. | `src/config.rs`; `src/llm.rs` |
+| `EMBEDDING_BASE_URL` | None | Empty | Base URL for the OpenAI-compatible embeddings endpoint; trailing slash is removed. | `src/config.rs`; `src/index.rs` |
+| `EMBEDDING_MODEL` | None | Empty | Embedding model name. | `src/config.rs`; `src/index.rs` |
+| `EMBEDDING_API_KEY` | None | Empty | Bearer credential for embedding requests. | `src/config.rs`; `src/index.rs` |
 
 The `EMBEDDING_*` names have no prefixes. Chat settings configure task execution, `fix_skill`, and evolution authoring. Embedding settings configure vector generation during indexing and semantic search. Without a chat URL, model-backed operations that require chat return a configuration error. Without an embedding endpoint, indexing maintains lexical data but cannot create vectors through that endpoint.
 
@@ -51,18 +51,18 @@ Keep model credentials outside source control. The chat client places its key in
 
 | `RUSTSPACE_*` variable | Fallback | Default | Purpose and behavior | Read at |
 |---|---|---|---|---|
-| `RUSTSPACE_DIRS` | `SKILLROUTER_DIRS` | `$HOME/.agents/skills,$HOME/.claude/skills,$HOME/.local/optional-skills` | Comma-separated skill roots scanned for `SKILL.md`. An explicitly empty value produces no roots. | `src/config.rs:96-110` |
-| `RUSTSPACE_DB` | `SKILLROUTER_DB` | `$XDG_DATA_HOME/rustspace/index.db` | RustSpace search-index database. | `src/config.rs:145`; opened by `src/index.rs:61-65` |
-| `RUSTSPACE_LEGACY_STORE` | `SKILLROUTER_LEGACY_STORE` | `$XDG_DATA_HOME/rustspace/skillrouter.db` | OpenSpace-compatible registry and trajectory store. Point it at `openspace.db` to share the store with the Python client. | `src/config.rs:121-122` |
-| `RUSTSPACE_EVOLUTION_EVIDENCE_DB_PATH` | `SKILLROUTER_EVOLUTION_EVIDENCE_DB_PATH` | `evidence.db` beside the legacy store | Evidence and evolution database path. | `src/config.rs:125-132`; `src/dashboard.rs:280-287` |
-| `RUSTSPACE_EVOLUTION_STORAGE_ROOT` | `SKILLROUTER_EVOLUTION_STORAGE_ROOT` | `evolution` beside the legacy store | Base directory; RustSpace appends `.openspace/evolution` to an explicit root. | `src/config.rs:133-141` |
-| `RUSTSPACE_WORKFLOW_ROOTS` | `SKILLROUTER_WORKFLOW_ROOTS` | Same root the recorder writes to: `RUSTSPACE_RECORDINGS_DIR`, else `recordings` beside the legacy store | Comma-separated roots used to discover workflow recordings in dashboard views. An explicit value replaces the default root entirely. | `src/dashboard.rs:306-317` |
-| `RUSTSPACE_RECORDINGS_DIR` | `SKILLROUTER_RECORDINGS_DIR` | `recordings` beside the legacy store | Task recording output directory. | `src/recording.rs:11-24` |
-| `RUSTSPACE_EVOLUTION_ALLOWED_READ_ROOTS` | `SKILLROUTER_EVOLUTION_ALLOWED_READ_ROOTS` | Unset | Colon-separated extra roots permitted for evidence previews. | `src/dashboard.rs:3163` |
-| `HOME` | None | `.` when unset | Fallback for default skill roots and data path. | `src/config.rs:102-106,112-116` |
-| `XDG_DATA_HOME` | None | `$HOME/.local/share` | Base for default database paths. | `src/config.rs:112-118` |
+| `RUSTSPACE_DIRS` | `SKILLROUTER_DIRS` | `$HOME/.agents/skills,$HOME/.claude/skills,$HOME/.local/optional-skills` | Comma-separated skill roots scanned for `SKILL.md`. An explicitly empty value produces no roots. | `src/config.rs` |
+| `RUSTSPACE_DB` | `SKILLROUTER_DB` | `$XDG_DATA_HOME/rustspace/index.db` | RustSpace search-index database. | `src/config.rs`; opened by `src/index.rs` |
+| `RUSTSPACE_LEGACY_STORE` | `SKILLROUTER_LEGACY_STORE` | `$XDG_DATA_HOME/rustspace/skillrouter.db` | OpenSpace-compatible registry and trajectory store. Point it at `openspace.db` to share the store with the Python client. | `src/config.rs` |
+| `RUSTSPACE_EVOLUTION_EVIDENCE_DB_PATH` | `SKILLROUTER_EVOLUTION_EVIDENCE_DB_PATH` | `evidence.db` beside the legacy store | Evidence and evolution database path. | `src/config.rs`; `src/dashboard.rs` |
+| `RUSTSPACE_EVOLUTION_STORAGE_ROOT` | `SKILLROUTER_EVOLUTION_STORAGE_ROOT` | `evolution` beside the legacy store | Base directory; RustSpace appends `.openspace/evolution` to an explicit root. | `src/config.rs` |
+| `RUSTSPACE_WORKFLOW_ROOTS` | `SKILLROUTER_WORKFLOW_ROOTS` | Same root the recorder writes to: `RUSTSPACE_RECORDINGS_DIR`, else `recordings` beside the legacy store | Comma-separated roots used to discover workflow recordings in dashboard views. An explicit value replaces the default root entirely. | `src/dashboard.rs` |
+| `RUSTSPACE_RECORDINGS_DIR` | `SKILLROUTER_RECORDINGS_DIR` | `recordings` beside the legacy store | Task recording output directory. | `src/recording.rs` |
+| `RUSTSPACE_EVOLUTION_ALLOWED_READ_ROOTS` | `SKILLROUTER_EVOLUTION_ALLOWED_READ_ROOTS` | Unset | Colon-separated extra roots permitted for evidence previews. | `src/dashboard.rs` |
+| `HOME` | None | `.` when unset | Fallback for default skill roots and data path. | `src/config.rs` |
+| `XDG_DATA_HOME` | None | `$HOME/.local/share` | Base for default database paths. | `src/config.rs` |
 
-`RUSTSPACE_DB` is separate from the legacy store because each database has a different schema and writer. Configuration parsing does not create data directories; `index` creates the index database's parent when it runs. When `$XDG_DATA_HOME/rustspace` does not exist yet but the pre-rename `$XDG_DATA_HOME/skillrouter` does, the defaults resolve to the old directory and one warning is logged; an explicitly set variable always wins (`src/config.rs:75-89`). The Compose service mounts persistent storage at `/data` and overrides database paths there.
+`RUSTSPACE_DB` is separate from the legacy store because each database has a different schema and writer. Configuration parsing does not create data directories; `index` creates the index database's parent when it runs. When `$XDG_DATA_HOME/rustspace` does not exist yet but the pre-rename `$XDG_DATA_HOME/skillrouter` does, the defaults resolve to the old directory and one warning is logged; an explicitly set variable always wins (`src/config.rs`). The Compose service mounts persistent storage at `/data` and overrides database paths there.
 
 RustSpace trims comma-separated roots and discards empty entries. If `RUSTSPACE_DIRS` is set to an empty string, it does not fall back to default roots. `HOME` and `XDG_DATA_HOME` are standard environment variables, not prefixed application settings.
 
@@ -70,7 +70,7 @@ RustSpace trims comma-separated roots and discards empty entries. If `RUSTSPACE_
 
 | `RUSTSPACE_*` variable | Fallback | Default | Purpose and behavior | Read at |
 |---|---|---|---|---|
-| `RUSTSPACE_W_LEX` | `SKILLROUTER_W_LEX` | `0.1` | Lexical contribution weight used by hybrid search. Accepts finite values from `0` through `1`; invalid values fall back to `0.1` with a warning. | `src/search.rs:28-52` |
+| `RUSTSPACE_W_LEX` | `SKILLROUTER_W_LEX` | `0.1` | Lexical contribution weight used by hybrid search. Accepts finite values from `0` through `1`; invalid values fall back to `0.1` with a warning. | `src/search.rs` |
 
 RustSpace reads the lexical weight once and caches it for the process. Restart the process to apply a changed value. The setting controls lexical contribution; the code does not expose a separate environment variable for every ranking term.
 
@@ -78,15 +78,15 @@ RustSpace reads the lexical weight once and caches it for the process. Restart t
 
 | `RUSTSPACE_*` variable | Fallback | Default | Purpose and behavior | Read at |
 |---|---|---|---|---|
-| `RUSTSPACE_PIDFILE` | `SKILLROUTER_PIDFILE` | Unset | PID file path or numeric PID used to include another process's RSS in metrics. | `src/metrics.rs:103-108,237-244` |
-| `RUSTSPACE_METRICS_LOG_MAX_BYTES` | `SKILLROUTER_METRICS_LOG_MAX_BYTES` | `1048576` bytes | Metrics log size threshold before rotation when `metrics --out` writes a snapshot. | `src/metrics.rs:266-278` |
-| `RUSTSPACE_METRICS_LOG_KEEP` | `SKILLROUTER_METRICS_LOG_KEEP` | `10` rotated files | Number of rotated metrics files retained; rotation keeps at least one slot. | `src/metrics.rs:266-278,317-340` |
-| `RUSTSPACE_ANALYZE_RETRY_MINUTES` | `SKILLROUTER_ANALYZE_RETRY_MINUTES` | `30` minutes | Age threshold used when retrying failed or stale analyses during `evolve --drain`. | `src/analysis.rs:340-343` |
-| `RUSTSPACE_ANALYZE_RETRY_LIMIT` | `SKILLROUTER_ANALYZE_RETRY_LIMIT` | `10` rows | Rows one retry pass may hand to the model, capped by the drain `--limit`; the pass also stops after three failures in a row. | `src/analysis.rs:50,346-353` |
-| `RUSTSPACE_SESSION_ID` | `SKILLROUTER_SESSION_ID` | `local` | Session scope used for evolution evidence intake idempotency. | `src/evolution.rs:82-85` |
-| `RUSTSPACE_EVOLUTION_SEMANTIC` | `SKILLROUTER_EVOLUTION_SEMANTIC` | `false` | Enables the optional semantic review path for evolution authoring. | `src/evolution_authoring.rs:92-95` |
-| `RUSTSPACE_EVOLUTION_BEHAVIOR_EVAL` | `SKILLROUTER_EVOLUTION_BEHAVIOR_EVAL` | `false` | Enables the behavior-evaluation path for evolution authoring. | `src/evolution_authoring.rs:96-99` |
-| `RUST_LOG` | None | `info` | Tracing filter used by the CLI process. | `src/main.rs:34-39` |
+| `RUSTSPACE_PIDFILE` | `SKILLROUTER_PIDFILE` | Unset | PID file path or numeric PID used to include another process's RSS in metrics. | `src/metrics.rs` |
+| `RUSTSPACE_METRICS_LOG_MAX_BYTES` | `SKILLROUTER_METRICS_LOG_MAX_BYTES` | `1048576` bytes | Metrics log size threshold before rotation when `metrics --out` writes a snapshot. | `src/metrics.rs` |
+| `RUSTSPACE_METRICS_LOG_KEEP` | `SKILLROUTER_METRICS_LOG_KEEP` | `10` rotated files | Number of rotated metrics files retained; rotation keeps at least one slot. | `src/metrics.rs` |
+| `RUSTSPACE_ANALYZE_RETRY_MINUTES` | `SKILLROUTER_ANALYZE_RETRY_MINUTES` | `30` minutes | Age threshold used when retrying failed or stale analyses during `evolve --drain`. | `src/analysis.rs` |
+| `RUSTSPACE_ANALYZE_RETRY_LIMIT` | `SKILLROUTER_ANALYZE_RETRY_LIMIT` | `10` rows | Rows one retry pass may hand to the model, capped by the drain `--limit`; the pass also stops after three failures in a row. | `src/analysis.rs` |
+| `RUSTSPACE_SESSION_ID` | `SKILLROUTER_SESSION_ID` | `local` | Session scope used for evolution evidence intake idempotency. | `src/evolution.rs` |
+| `RUSTSPACE_EVOLUTION_SEMANTIC` | `SKILLROUTER_EVOLUTION_SEMANTIC` | `false` | Enables the optional semantic review path for evolution authoring. | `src/evolution_authoring.rs` |
+| `RUSTSPACE_EVOLUTION_BEHAVIOR_EVAL` | `SKILLROUTER_EVOLUTION_BEHAVIOR_EVAL` | `false` | Enables the behavior-evaluation path for evolution authoring. | `src/evolution_authoring.rs` |
+| `RUST_LOG` | None | `info` | Tracing filter used by the CLI process. | `src/main.rs` |
 
 The metrics command prints a Prometheus text block. `--statsd HOST:PORT` sends the snapshot over UDP; `--out PATH` appends a timestamped block and rotates files using the log-limit settings. Metrics include active document and embedding counts, index database size, search timing percentiles, process RSS, and database readability.
 

@@ -2,7 +2,7 @@ English | [简体中文](zh/EVOLUTION.md) | [Русский](ru/EVOLUTION.md)
 
 # Skill evolution
 
-Evolution uses task outcomes as input to a reviewable pipeline. It never applies a candidate automatically. Intake runs inside `report_task_result` (`src/mcp.rs:533,546`): the report upgrades the analysis row and immediately writes the trigger job, packet, and candidate. `evolve --drain` retries stale analysis and authors admitted candidates; only an explicit `evolve --apply ID|all` changes active files.
+Evolution uses task outcomes as input to a reviewable pipeline. It never applies a candidate automatically. Intake runs inside `report_task_result` (`src/mcp.rs`): the report upgrades the analysis row and immediately writes the trigger job, packet, and candidate. `evolve --drain` retries stale analysis and authors admitted candidates; only an explicit `evolve --apply ID|all` changes active files.
 
 ## Pipeline
 
@@ -29,7 +29,7 @@ A trigger job progresses through intake and packet/candidate creation; duplicate
 
 ## Gates and evidence
 
-Admission is deterministic and its failures are named tokens the operator can grep for. A FIX candidate needs five references (`src/evolution_triage.rs:748-762`): `missing_target_skill`, `missing_skill_file_ref`, `missing_skill_lifecycle_ref`, `missing_failure_evidence`, and the per-target `unknown_target_skill:<id>`. A DERIVED candidate needs `missing_parent_skill`, `missing_parent_skill_file_ref`, or `unknown_parent_skill:<id>`. A CAPTURED candidate needs `missing_capture_contract` plus the contract's own field tokens. Any of them parks the candidate as `admission_rejected` with the tokens in `needed_evidence_json`; `evolve --admit` rechecks and reports `selected`, `admitted`, `refused`.
+Admission is deterministic and its failures are named tokens the operator can grep for. A FIX candidate needs five references (`src/evolution_triage.rs`): `missing_target_skill`, `missing_skill_file_ref`, `missing_skill_lifecycle_ref`, `missing_failure_evidence`, and the per-target `unknown_target_skill:<id>`. A DERIVED candidate needs `missing_parent_skill`, `missing_parent_skill_file_ref`, or `unknown_parent_skill:<id>`. A CAPTURED candidate needs `missing_capture_contract` plus the contract's own field tokens. Any of them parks the candidate as `admission_rejected` with the tokens in `needed_evidence_json`; `evolve --admit` rechecks and reports `selected`, `admitted`, `refused`.
 
 Authoring validation names its failures the same way. The deterministic ones are `missing_intent_spec`, `missing_eval_plan`, `missing_positive_trigger_queries`, `missing_negative_trigger_queries`, `missing_success_criteria`, and the per-action statements: `missing_parent_difference` for DERIVED, `missing_observed_pattern` and `missing_generalization_boundary` for CAPTURED. Frontmatter faults are `frontmatter_missing`, `frontmatter_unterminated`, `frontmatter_key_dropped:<key>`, `skill_name_changed:<old>-><new>`, `content_shrank`, `content_grew`, `secret_in_proposed_content`. The reject row keeps the whole list in `validation_results.deterministic_failures_json`, so a rejected candidate is diagnosable without the model's text.
 
