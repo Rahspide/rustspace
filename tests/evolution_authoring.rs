@@ -364,7 +364,8 @@ fn staged_dir(fixture: &Fixture) -> PathBuf {
     PathBuf::from(row(
         fixture,
         "SELECT staging_dir FROM evolution_actions
-          WHERE commit_status IN ('staged', 'failed') ORDER BY created_at DESC",
+          WHERE commit_status IN ('staged', 'failed', 'committing')
+          ORDER BY created_at DESC",
     ))
 }
 
@@ -1118,6 +1119,223 @@ fn a_fix_in_a_read_only_root_says_so_and_retries_after_the_cause_is_gone() {
             .contains("without `--force`")
     );
     assert_eq!(applied.generation, 1);
+    assert_eq!(
+        row(&fixture, "SELECT commit_status FROM evolution_actions"),
+        "committed"
+    );
+}
+
+fn staged_meta(fixture: &Fixture) -> Value {
+    serde_json::from_str(&std::fs::read_to_string(staged_dir(fixture).join("meta.json")).unwrap())
+        .unwrap()
+}
+
+/// Make the bookkeeping fail exactly where a partial commit leaves its traces:
+/// `finish` writes `committed`, so a trigger there fails only that last step.
+fn break_finish(fixture: &Fixture, on: bool) {
+    let sql = if on {
+        "CREATE TRIGGER ss_finish_boom BEFORE UPDATE ON evolution_actions
+          WHEN NEW.commit_status = 'committed'
+          BEGIN SELECT RAISE(ABORT, 'boom'); END"
+    } else {
+        "DROP TRIGGER ss_finish_boom"
+    };
+    fixture
+        .evidence
+        .connect()
+        .unwrap()
+        .execute_batch(sql)
+        .unwrap();
+}
+
+#[test]
+fn a_retry_after_a_failed_finish_completes_the_create() {
+    let fixture = fixture("create-retry");
+    candidate(&fixture, "DERIVED");
+    let chat = Scripted::new(vec![derived_edit("alpha-variant")]);
+    evolution_authoring::drain(&fixture.cfg, &chat, &fixture.engine, &fixture.evidence, 10);
+    let action_id = row(&fixture, "SELECT action_id FROM evolution_actions");
+    let at = "SELECT COALESCE(failure_reason, '') FROM evolution_actions";
+
+    break_finish(&fixture, true);
+    let error =
+        evolution_authoring::apply(&fixture.cfg, &fixture.engine, &fixture.evidence, &action_id)
+            .expect_err("the bookkeeping fails");
+    assert!(error.contains("bookkeeping failed"), "{error}");
+    assert_eq!(
+        row(&fixture, "SELECT commit_status FROM evolution_actions"),
+        "failed"
+    );
+    assert!(row(&fixture, at).contains("bookkeeping failed"));
+
+    break_finish(&fixture, false);
+    let applied =
+        evolution_authoring::apply(&fixture.cfg, &fixture.engine, &fixture.evidence, &action_id)
+            .expect("the retry finishes what the first attempt wrote");
+    assert_eq!(
+        row(&fixture, "SELECT commit_status FROM evolution_actions"),
+        "committed"
+    );
+    assert_eq!(row(&fixture, at), "", "a committed action has no failure");
+    assert!(applied.active_path.is_file());
+    let records: i64 = fixture
+        .engine
+        .connect()
+        .unwrap()
+        .query_row("SELECT count(*) FROM skill_records", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(
+        records, 2,
+        "the retry adds no second record: alpha plus the new skill"
+    );
+    let (generation, action): (i64, String) = fixture
+        .engine
+        .connect()
+        .unwrap()
+        .query_row(
+            "SELECT lineage_generation, lineage_evolution_action_id
+               FROM skill_records WHERE skill_id = ?1",
+            [applied.skill_id.as_str()],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(generation, 1, "the record was created once");
+    assert_eq!(action, action_id);
+}
+
+#[test]
+fn a_retry_after_a_failed_finish_completes_the_rewrite() {
+    let fixture = fixture("rewrite-retry");
+    candidate(&fixture, "FIX");
+    let chat = Scripted::new(vec![staged_edit("2. Never pass --force.")]);
+    evolution_authoring::drain(&fixture.cfg, &chat, &fixture.engine, &fixture.evidence, 10);
+    let action_id = row(&fixture, "SELECT action_id FROM evolution_actions");
+
+    break_finish(&fixture, true);
+    let error =
+        evolution_authoring::apply(&fixture.cfg, &fixture.engine, &fixture.evidence, &action_id)
+            .expect_err("the bookkeeping fails");
+    assert!(error.contains("bookkeeping failed"), "{error}");
+    assert!(
+        std::fs::read_to_string(&fixture.skill_file)
+            .unwrap()
+            .contains("without `--force`")
+    );
+
+    break_finish(&fixture, false);
+    let applied =
+        evolution_authoring::apply(&fixture.cfg, &fixture.engine, &fixture.evidence, &action_id)
+            .expect("the retry finishes the write it already made");
+    assert_eq!(
+        row(&fixture, "SELECT commit_status FROM evolution_actions"),
+        "committed"
+    );
+    assert_eq!(applied.generation, 1, "the lineage was bumped once");
+    assert!(applied.backup.is_some(), "the retry keeps the backup");
+}
+
+#[test]
+fn a_foreign_target_keeps_the_first_failure_reason() {
+    let fixture = fixture("create-foreign");
+    candidate(&fixture, "DERIVED");
+    let chat = Scripted::new(vec![derived_edit("alpha-variant")]);
+    evolution_authoring::drain(&fixture.cfg, &chat, &fixture.engine, &fixture.evidence, 10);
+    let action_id = row(&fixture, "SELECT action_id FROM evolution_actions");
+    let skill_id = staged_meta(&fixture)["skill_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let target = fixture.cfg.evolved_dir.join(&skill_id);
+    std::fs::create_dir_all(&target).unwrap();
+    std::fs::write(target.join("SKILL.md"), "someone got here first\n").unwrap();
+    fixture
+        .evidence
+        .connect()
+        .unwrap()
+        .execute(
+            "UPDATE evolution_actions
+                SET commit_status = 'failed', failure_reason = 'created it but bookkeeping failed: boom'",
+            [],
+        )
+        .unwrap();
+
+    let error =
+        evolution_authoring::apply(&fixture.cfg, &fixture.engine, &fixture.evidence, &action_id)
+            .expect_err("a foreign directory is never overwritten");
+    assert!(
+        error.contains("already exists with other content"),
+        "{error}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(target.join("SKILL.md")).unwrap(),
+        "someone got here first\n"
+    );
+    let reason = row(
+        &fixture,
+        "SELECT COALESCE(failure_reason, '') FROM evolution_actions",
+    );
+    assert!(
+        reason.contains("bookkeeping failed"),
+        "the first cause survives the retry: {reason}"
+    );
+}
+
+#[test]
+fn a_committing_action_is_retried() {
+    let fixture = fixture("committing");
+    candidate(&fixture, "FIX");
+    let chat = Scripted::new(vec![staged_edit("2. Never pass --force.")]);
+    evolution_authoring::drain(&fixture.cfg, &chat, &fixture.engine, &fixture.evidence, 10);
+    let action_id = row(&fixture, "SELECT action_id FROM evolution_actions");
+    // A process that died after setting `committing` leaves the row there.
+    fixture
+        .evidence
+        .connect()
+        .unwrap()
+        .execute(
+            "UPDATE evolution_actions SET commit_status = 'committing'",
+            [],
+        )
+        .unwrap();
+
+    let applied =
+        evolution_authoring::apply(&fixture.cfg, &fixture.engine, &fixture.evidence, &action_id)
+            .expect("a committing action is retryable");
+    assert_eq!(
+        row(&fixture, "SELECT commit_status FROM evolution_actions"),
+        "committed"
+    );
+    assert!(
+        std::fs::read_to_string(&fixture.skill_file)
+            .unwrap()
+            .contains("without `--force`")
+    );
+    assert_eq!(applied.generation, 1);
+}
+
+#[test]
+fn a_retry_clears_the_orphan_work_directory() {
+    let fixture = fixture("orphan-work");
+    candidate(&fixture, "DERIVED");
+    let chat = Scripted::new(vec![derived_edit("alpha-variant")]);
+    evolution_authoring::drain(&fixture.cfg, &chat, &fixture.engine, &fixture.evidence, 10);
+    let action_id = row(&fixture, "SELECT action_id FROM evolution_actions");
+    let skill_id = staged_meta(&fixture)["skill_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let orphan = fixture
+        .cfg
+        .evolved_dir
+        .join(format!(".ss-evolve-{skill_id}-20200101T000000Z"));
+    std::fs::create_dir_all(&orphan).unwrap();
+    std::fs::write(orphan.join("SKILL.md"), "junk\n").unwrap();
+
+    let applied =
+        evolution_authoring::apply(&fixture.cfg, &fixture.engine, &fixture.evidence, &action_id)
+            .expect("create");
+    assert!(!orphan.exists(), "the orphaned work directory is gone");
+    assert!(applied.active_path.is_file());
     assert_eq!(
         row(&fixture, "SELECT commit_status FROM evolution_actions"),
         "committed"

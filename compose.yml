@@ -2,7 +2,7 @@ services:
   rustspace:
     build:
       context: .
-    image: rustspace:0.1.0
+    image: rustspace:0.5.1
     container_name: rustspace
     init: true
     restart: unless-stopped

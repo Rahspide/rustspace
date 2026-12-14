@@ -1841,9 +1841,12 @@ pub fn apply(
     action_id: &str,
 ) -> Result<Applied, String> {
     let action = action_of(evidence, action_id)?;
-    if !matches!(action.commit_status.as_str(), "staged" | "failed") {
+    if !matches!(
+        action.commit_status.as_str(),
+        "staged" | "failed" | "committing"
+    ) {
         return Err(format!(
-            "refused: action {} is {}, not staged or failed",
+            "refused: action {} is {}, not staged, failed or committing",
             action.action_id, action.commit_status
         ));
     }
@@ -1862,19 +1865,59 @@ pub fn apply(
     )
     .map_err(|e| format!("meta.json: {e}"))?;
     let applied = match action.action_type.as_str() {
-        "FIX" => apply_rewrite(cfg, engine, evidence, &action, &meta, &staging),
+        "FIX" => {
+            apply_rewrite(cfg, engine, evidence, &action, &meta, &staging).map_err(Stop::Record)
+        }
         "DERIVED" | "CAPTURED" => apply_create(cfg, engine, evidence, &action, &meta, &staging),
-        other => Err(format!("refused: unknown action_type {other}")),
+        other => Err(Stop::Record(format!(
+            "refused: unknown action_type {other}"
+        ))),
     };
-    if let Err(error) = &applied
-        && let Err(write) = record_failure(evidence, &action.action_id, error)
-    {
-        tracing::warn!(
-            "evolution apply {}: cannot record the failure: {write}",
-            action.action_id
-        );
+    if let Err(stop) = &applied {
+        let recorded = match stop {
+            Stop::Record(reason) => record_failure(evidence, &action.action_id, reason),
+            // A refusal that changed nothing must not erase the cause of the
+            // attempt before it: that is the one the operator has to fix.
+            Stop::Keep(reason) => keep_failure(evidence, &action.action_id, reason),
+        };
+        if let Err(write) = recorded {
+            tracing::warn!(
+                "evolution apply {}: cannot record the failure: {write}",
+                action.action_id
+            );
+        }
     }
-    applied
+    applied.map_err(Stop::into_reason)
+}
+
+/// Why a create stopped, and whether the row already holds the reason worth
+/// keeping.
+enum Stop {
+    /// Record this as the reason the action is stuck.
+    Record(String),
+    /// The row keeps whatever stopped an earlier attempt; this one is only
+    /// recorded when the row has nothing yet.
+    Keep(String),
+}
+
+impl From<String> for Stop {
+    fn from(reason: String) -> Self {
+        Self::Record(reason)
+    }
+}
+
+impl From<&str> for Stop {
+    fn from(reason: &str) -> Self {
+        Self::Record(reason.to_string())
+    }
+}
+
+impl Stop {
+    fn into_reason(self) -> String {
+        match self {
+            Self::Record(reason) | Self::Keep(reason) => reason,
+        }
+    }
 }
 
 /// A refused or broken apply stays retryable: the reason is on the row, so the
@@ -1886,6 +1929,22 @@ fn record_failure(evidence: &Store, action_id: &str, reason: &str) -> Result<(),
         .execute(
             "UPDATE evolution_actions
                 SET commit_status = 'failed', failure_reason = ?2
+              WHERE action_id = ?1",
+            params![action_id, reason.chars().take(1000).collect::<String>()],
+        )
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+/// The first reason wins, an empty row takes this one.
+fn keep_failure(evidence: &Store, action_id: &str, reason: &str) -> Result<(), String> {
+    evidence
+        .connect()
+        .map_err(|e| e.to_string())?
+        .execute(
+            "UPDATE evolution_actions
+                SET commit_status = 'failed',
+                    failure_reason = COALESCE(NULLIF(failure_reason, ''), ?2)
               WHERE action_id = ?1",
             params![action_id, reason.chars().take(1000).collect::<String>()],
         )
@@ -1919,19 +1978,33 @@ fn apply_rewrite(
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_string();
-    if base_sha.is_empty() || base_sha != current_sha {
-        return Err(format!(
-            "refused: base sha256 of {} no longer matches the staged base \
-             (staged {base_sha}, active {current_sha}); re-author the candidate",
-            active.display()
-        ));
-    }
     let staged_base = meta
         .get("staged_sha256")
         .and_then(Value::as_str)
         .unwrap_or("");
     if staged_base != staged_sha {
         return Err("refused: staged SKILL.md changed after staging (sha256 mismatch)".into());
+    }
+    // A retry that finds its own write already in place finishes the
+    // bookkeeping; any other content means the file was edited meanwhile.
+    if base_sha != current_sha && current_sha == staged_sha {
+        return finish_rewritten(
+            engine,
+            evidence,
+            action,
+            meta,
+            &active_dir,
+            &active,
+            &staged_sha,
+        )
+        .map_err(Stop::into_reason);
+    }
+    if base_sha.is_empty() || base_sha != current_sha {
+        return Err(format!(
+            "refused: base sha256 of {} no longer matches the staged base \
+             (staged {base_sha}, active {current_sha}); re-author the candidate",
+            active.display()
+        ));
     }
 
     let now = stamp_iso();
@@ -1954,7 +2027,12 @@ fn apply_rewrite(
             return Err(error);
         }
     };
-    finish(evidence, action, Some(&backup), &now)?;
+    if let Err(error) = finish(evidence, action, Some(&backup), &now) {
+        return Err(format!(
+            "{} but bookkeeping failed: {error}",
+            active.display()
+        ));
+    }
     tracing::info!(
         "evolution apply {}: {} generation {} sha {}",
         action.action_id,
@@ -1972,9 +2050,83 @@ fn apply_rewrite(
     })
 }
 
+/// A retry whose own write is already in place completes the bookkeeping.
+/// Reaching here means the base changed and the file holds the staged bytes.
+fn finish_rewritten(
+    engine: &Store,
+    evidence: &Store,
+    action: &Action,
+    meta: &Value,
+    active_dir: &Path,
+    active: &Path,
+    staged_sha: &str,
+) -> Result<Applied, Stop> {
+    let now = stamp_iso();
+    // `bump_lineage` increments a generation, so it runs once per action.
+    let generation = if lineage_committed(engine, &action.action_id, &action.skill_id) {
+        parent_generation(engine, &action.skill_id)
+    } else {
+        bump_lineage(engine, action, meta, staged_sha, &summary_of(meta), &now)?
+    };
+    let backup = latest_backup(active_dir);
+    if let Err(error) = finish(evidence, action, backup.as_deref(), &now) {
+        return Err(format!("{} but bookkeeping failed: {error}", active.display()).into());
+    }
+    tracing::info!(
+        "evolution apply {}: {} generation {} sha {}",
+        action.action_id,
+        active.display(),
+        generation,
+        &staged_sha[..16]
+    );
+    Ok(Applied {
+        action_id: action.action_id.clone(),
+        skill_id: action.skill_id.clone(),
+        active_path: active.to_path_buf(),
+        backup,
+        generation,
+        sha256: staged_sha.to_string(),
+    })
+}
+
+/// The newest pre-evolve backup beside the active file, when one survived.
+fn latest_backup(dir: &Path) -> Option<PathBuf> {
+    std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.file_name().is_some_and(|name| {
+                name.to_string_lossy()
+                    .starts_with("SKILL.md.bak-pre-evolve-")
+            })
+        })
+        .max()
+}
+
+/// True when this action already bumped the record; a retry must not bump it
+/// a second time.
+fn lineage_committed(engine: &Store, action_id: &str, skill_id: &str) -> bool {
+    engine
+        .connect()
+        .ok()
+        .and_then(|conn| {
+            conn.query_row(
+                "SELECT count(*) FROM skill_records
+                  WHERE skill_id = ?1 AND lineage_evolution_action_id = ?2",
+                params![skill_id, action_id],
+                |r| r.get::<_, i64>(0),
+            )
+            .ok()
+        })
+        .is_some_and(|count| count > 0)
+}
+
 /// DERIVED / CAPTURED: build the new directory beside its final name and
 /// rename it into place, so a reader sees either nothing or the whole skill.
-/// The target must not exist: a create never overwrites.
+/// A target this action already wrote is finished, not refused: the write and
+/// the record happen before `finish`, so a bookkeeping failure leaves both
+/// behind and a retry has to complete them.
 fn apply_create(
     cfg: &Config,
     engine: &Store,
@@ -1982,7 +2134,7 @@ fn apply_create(
     action: &Action,
     meta: &Value,
     staging: &Path,
-) -> Result<Applied, String> {
+) -> Result<Applied, Stop> {
     if meta.get("action_type").and_then(Value::as_str) != Some(action.action_type.as_str()) {
         return Err("refused: meta.json and the action row disagree on action_type".into());
     }
@@ -2000,23 +2152,6 @@ fn apply_create(
             cfg.evolved_dir.display()
         );
     }
-    let root = cfg.evolved_dir.clone();
-    std::fs::create_dir_all(&root)
-        .map_err(|e| format!("create evolved dir {}: {e}", root.display()))?;
-    let target = root.join(&action.skill_id);
-    if target.exists() {
-        return Err(format!(
-            "refused: target {} already exists; a create never overwrites",
-            target.display()
-        ));
-    }
-    if record_exists(engine, &action.skill_id)? {
-        return Err(format!(
-            "refused: skill id {} is already in skill_records",
-            action.skill_id
-        ));
-    }
-
     let files = staging.join("files");
     let staged = std::fs::read_to_string(files.join("SKILL.md"))
         .map_err(|e| format!("read staged SKILL.md: {e}"))?;
@@ -2025,17 +2160,47 @@ fn apply_create(
         return Err("refused: staged SKILL.md changed after staging (sha256 mismatch)".into());
     }
 
+    let root = cfg.evolved_dir.clone();
+    std::fs::create_dir_all(&root)
+        .map_err(|e| format!("create evolved dir {}: {e}", root.display()))?;
+    let target = root.join(&action.skill_id);
     let now = stamp_iso();
+    if target.exists() {
+        if !written_by(&target, &action.skill_id, &staged_sha) {
+            return Err(Stop::Keep(format!(
+                "refused: target {} already exists with other content; a create never overwrites",
+                target.display()
+            )));
+        }
+        // Our own earlier attempt: the directory is the staged one, so only the
+        // bookkeeping is missing.
+        let generation = if record_exists(engine, &action.skill_id)? {
+            parent_generation(engine, &action.skill_id)
+        } else {
+            let summary = summary_of(meta);
+            create_record(engine, action, meta, &target, &staged_sha, &summary, &now)?
+        };
+        return finish_created(evidence, action, &target, generation, &staged_sha, &now);
+    }
+    if record_exists(engine, &action.skill_id)? {
+        return Err(format!(
+            "refused: skill id {} is already in skill_records",
+            action.skill_id
+        )
+        .into());
+    }
+
     let stamp = stamp_utc();
     set_status(evidence, &action.action_id, "committing")?;
+    remove_orphans(&root, &action.skill_id);
     let temp = root.join(format!(".ss-evolve-{}-{stamp}", action.skill_id));
     if let Err(error) = copy_files(&files, &temp, false) {
         let _ = std::fs::remove_dir_all(&temp);
-        return Err(error);
+        return Err(error.into());
     }
     if let Err(error) = std::fs::write(temp.join(".skill_id"), format!("{}\n", action.skill_id)) {
         let _ = std::fs::remove_dir_all(&temp);
-        return Err(format!("write .skill_id: {error}"));
+        return Err(format!("write .skill_id: {error}").into());
     }
     if let Err(error) = std::fs::rename(&temp, &target) {
         let _ = std::fs::remove_dir_all(&temp);
@@ -2043,7 +2208,8 @@ fn apply_create(
             "refused: rename {} -> {}: {error}",
             temp.display(),
             target.display()
-        ));
+        )
+        .into());
     }
 
     let summary = summary_of(meta);
@@ -2052,14 +2218,28 @@ fn apply_create(
         Ok(generation) => generation,
         Err(error) => {
             let _ = std::fs::remove_dir_all(&target);
-            return Err(error);
+            return Err(error.into());
         }
     };
-    if let Err(error) = finish(evidence, action, None, &now) {
+    finish_created(evidence, action, &target, generation, &staged_sha, &now)
+}
+
+/// The bookkeeping tail every create ends with, including the retry that finds
+/// its directory already written.
+fn finish_created(
+    evidence: &Store,
+    action: &Action,
+    target: &Path,
+    generation: i64,
+    staged_sha: &str,
+    now: &str,
+) -> Result<Applied, Stop> {
+    if let Err(error) = finish(evidence, action, None, now) {
         return Err(format!(
             "created {} but bookkeeping failed: {error}",
             target.display()
-        ));
+        )
+        .into());
     }
     tracing::info!(
         "evolution apply {}: created {} generation {} sha {}",
@@ -2074,8 +2254,32 @@ fn apply_create(
         active_path: target.join("SKILL.md"),
         backup: None,
         generation,
-        sha256: staged_sha,
+        sha256: staged_sha.to_string(),
     })
+}
+
+/// True when the directory holds exactly what this action staged: the same
+/// skill-id sidecar and the same `SKILL.md` bytes.
+fn written_by(target: &Path, skill_id: &str, staged_sha: &str) -> bool {
+    let Ok(body) = std::fs::read_to_string(target.join("SKILL.md")) else {
+        return false;
+    };
+    let id = std::fs::read_to_string(target.join(".skill_id")).unwrap_or_default();
+    id.trim() == skill_id && sha256_hex(&body) == staged_sha
+}
+
+/// An attempt that died between copying and renaming leaves its hidden work
+/// directory behind. It is ours by name, so the next try clears it.
+fn remove_orphans(root: &Path, skill_id: &str) {
+    let prefix = format!(".ss-evolve-{skill_id}-");
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if entry.file_name().to_string_lossy().starts_with(&prefix) {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
 }
 
 /// The semantic reviewer's verdict, re-read at apply: a CAPTURED skill without

@@ -42,7 +42,7 @@ claude mcp add --transport http rustspace http://127.0.0.1:8081/mcp
 
 ## 结果约定
 
-每次调用都会返回一个 MCP 文本块，其中以文本形式序列化了 JSON，且 `isError` 为 false。大多数失败会以 JSON 负载表示，而非 MCP 协议错误。七个兼容工具已发布的输出架构会将负载文本包装在必需的 `result` 字符串中。`get_skill`、`list_skills` 和 `report_task_result` 是 RustSpace 工具；它们序列化后的负载也会通过文本块返回。
+每次调用都会返回一个 MCP 文本块，其中以文本形式序列化了 JSON，且 `isError` 为 false。大多数失败会以 JSON 负载表示，而非 MCP 协议错误。三个兼容工具已发布的输出架构会将负载文本包装在必需的 `result` 字符串中。`get_skill`、`list_skills` 和 `report_task_result` 是 RustSpace 工具；它们序列化后的负载也会通过文本块返回。
 
 以下架构会区分必需参数和可选参数。默认值为 `null` 表示可以省略参数，且实现会将其视为缺省。JSON 类型包括 `string`、`integer`、`boolean` 和字符串数组。
 

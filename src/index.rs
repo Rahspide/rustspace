@@ -594,6 +594,14 @@ fn walk(dir: &Path, depth: usize, out: &mut Vec<PathBuf>, skipped: &mut usize) {
             continue;
         }
         let path = entry.path();
+        // Hidden entries are never skills: a half-copied `.ss-evolve-*` work
+        // directory, `.git`, or an editor's temp tree. Skip the whole branch.
+        if path
+            .file_name()
+            .is_some_and(|name| name.to_string_lossy().starts_with('.'))
+        {
+            continue;
+        }
         if file_type.is_dir() {
             walk(&path, depth + 1, out, skipped);
         } else if path.file_name().is_some_and(|n| n == "SKILL.md") {
@@ -1374,6 +1382,23 @@ mod tests {
         )
         .unwrap();
         (dir, index_db)
+    }
+
+    #[test]
+    fn hidden_directories_and_files_are_never_indexed() {
+        let dir = std::env::temp_dir().join(format!("ss-hidden-{}-walk", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("ok")).unwrap();
+        std::fs::write(dir.join("ok/SKILL.md"), "# ok\n").unwrap();
+        // A half-copied evolution work directory and its file: neither is a skill.
+        std::fs::create_dir_all(dir.join(".ss-evolve-x-20260101T000000Z")).unwrap();
+        std::fs::write(dir.join(".ss-evolve-x-20260101T000000Z/SKILL.md"), "# x\n").unwrap();
+        std::fs::write(dir.join(".SKILL.md"), "# hidden\n").unwrap();
+
+        let (mut found, mut skipped) = (Vec::new(), 0);
+        walk(&dir, 0, &mut found, &mut skipped);
+        assert_eq!(found, vec![dir.join("ok/SKILL.md")]);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
