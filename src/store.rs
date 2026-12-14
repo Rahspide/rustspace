@@ -66,11 +66,6 @@ fn connect(path: &Path, flags: OpenFlags) -> Result<Connection, EngineError> {
     Ok(conn)
 }
 
-/// Read-only connection with the engine busy timeout.
-pub fn open_ro(path: &Path) -> Result<Connection, EngineError> {
-    connect(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
-}
-
 /// Read-write connection with the engine busy timeout.
 pub fn open_rw(path: &Path) -> Result<Connection, EngineError> {
     connect(path, OpenFlags::SQLITE_OPEN_READ_WRITE)
@@ -96,10 +91,6 @@ impl Store {
 
     pub fn index(&self) -> Option<&Path> {
         self.index.as_deref()
-    }
-
-    pub fn path(&self) -> Option<&Path> {
-        self.path.as_deref()
     }
 
     /// Read-write connection with the busy timeout; an error is explicit.

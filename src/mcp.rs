@@ -383,31 +383,32 @@ impl Mcp {
     }
 
     /// Index reads block on SQLite; keep them off the async workers, the way
-    /// `execute_task` does.
-    async fn get_skill(&self, args: &JsonObject) -> String {
+    /// `execute_task` does. `read` builds the payload, `tool` names it in the
+    /// join error.
+    async fn on_index(
+        &self,
+        args: &JsonObject,
+        tool: &'static str,
+        read: fn(&rusqlite::Connection, &JsonObject) -> String,
+    ) -> String {
         let db_path = Arc::clone(&self.db_path);
         let args = args.to_owned();
         let run = move || match index::open(&db_path) {
-            Ok(conn) => get_skill(&conn, &args),
+            Ok(conn) => read(&conn, &args),
             Err(e) => error_json(&format!("index unavailable: {e:#}")),
         };
         match tokio::task::spawn_blocking(run).await {
             Ok(text) => text,
-            Err(error) => error_json(&format!("get_skill join: {error}")),
+            Err(error) => error_json(&format!("{tool} join: {error}")),
         }
     }
 
+    async fn get_skill(&self, args: &JsonObject) -> String {
+        self.on_index(args, "get_skill", get_skill).await
+    }
+
     async fn list_skills(&self, args: &JsonObject) -> String {
-        let db_path = Arc::clone(&self.db_path);
-        let args = args.to_owned();
-        let run = move || match index::open(&db_path) {
-            Ok(conn) => list_skills(&conn, &args),
-            Err(e) => error_json(&format!("index unavailable: {e:#}")),
-        };
-        match tokio::task::spawn_blocking(run).await {
-            Ok(text) => text,
-            Err(error) => error_json(&format!("list_skills join: {error}")),
-        }
+        self.on_index(args, "list_skills", list_skills).await
     }
 
     /// Ninth tool: the caller's completion signal. Writes into the OpenSpace

@@ -1939,12 +1939,10 @@ fn apply_rewrite(
     set_status(evidence, &action.action_id, "committing")?;
     let backup = active.with_file_name(format!("SKILL.md.bak-pre-evolve-{stamp}"));
     if let Err(error) = std::fs::copy(&active, &backup) {
-        set_status(evidence, &action.action_id, "failed")?;
         return Err(format!("backup {}: {error}", backup.display()));
     }
     if let Err(error) = write_atomic(&active, &staged, &stamp) {
         let _ = std::fs::copy(&backup, &active);
-        set_status(evidence, &action.action_id, "failed")?;
         return Err(format!("write {}: {error}", active.display()));
     }
 
@@ -1953,7 +1951,6 @@ fn apply_rewrite(
         Ok(generation) => generation,
         Err(error) => {
             let _ = std::fs::copy(&backup, &active);
-            set_status(evidence, &action.action_id, "failed")?;
             return Err(error);
         }
     };
@@ -2034,17 +2031,14 @@ fn apply_create(
     let temp = root.join(format!(".ss-evolve-{}-{stamp}", action.skill_id));
     if let Err(error) = copy_files(&files, &temp, false) {
         let _ = std::fs::remove_dir_all(&temp);
-        set_status(evidence, &action.action_id, "failed")?;
         return Err(error);
     }
     if let Err(error) = std::fs::write(temp.join(".skill_id"), format!("{}\n", action.skill_id)) {
         let _ = std::fs::remove_dir_all(&temp);
-        set_status(evidence, &action.action_id, "failed")?;
         return Err(format!("write .skill_id: {error}"));
     }
     if let Err(error) = std::fs::rename(&temp, &target) {
         let _ = std::fs::remove_dir_all(&temp);
-        set_status(evidence, &action.action_id, "failed")?;
         return Err(format!(
             "refused: rename {} -> {}: {error}",
             temp.display(),
@@ -2058,12 +2052,10 @@ fn apply_create(
         Ok(generation) => generation,
         Err(error) => {
             let _ = std::fs::remove_dir_all(&target);
-            set_status(evidence, &action.action_id, "failed")?;
             return Err(error);
         }
     };
     if let Err(error) = finish(evidence, action, None, &now) {
-        set_status(evidence, &action.action_id, "failed")?;
         return Err(format!(
             "created {} but bookkeeping failed: {error}",
             target.display()

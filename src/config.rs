@@ -148,7 +148,7 @@ fn data_dir(data_home: PathBuf) -> PathBuf {
 
 impl Config {
     pub fn from_env() -> Self {
-        let skill_dirs = env_var("DIRS")
+        let mut skill_dirs = env_var("DIRS")
             .map(|raw| {
                 raw.split(',')
                     .map(str::trim)
@@ -195,7 +195,6 @@ impl Config {
                 .unwrap_or(&data_home)
                 .join("evolved-skills")
         });
-        let mut skill_dirs = skill_dirs;
         if !skill_dirs.contains(&evolved_dir) {
             skill_dirs.push(evolved_dir.clone());
         }
