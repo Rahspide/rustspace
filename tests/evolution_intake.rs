@@ -518,6 +518,76 @@ fn a_skill_file_ref_hashes_the_file_the_index_found() {
     );
 }
 
+/// The reused ref keeps the first row, so a `uri` from a tree that moved has to
+/// be rewritten; the content hash that makes the ref reusable stays.
+#[test]
+fn a_reused_skill_file_ref_repairs_a_dead_uri() {
+    let mut fixture = fixture("skill-file-moved");
+    fixture
+        .engine
+        .connect()
+        .unwrap()
+        .execute(
+            "UPDATE skill_records SET path = '/nonexistent/optional-skills/alpha/SKILL.md'
+              WHERE skill_id = 'alpha__imp_1'",
+            [],
+        )
+        .unwrap();
+    let index_db = fixture.dir.join("index.db");
+    rustspace::index::open(&index_db)
+        .unwrap()
+        .execute(
+            "INSERT INTO docs (skill_id, name, description, path, content_hash, body)
+             VALUES ('alpha', 'alpha', '', ?1, 'x', '# alpha')",
+            [fixture.dir.join("skills/alpha/SKILL.md").to_str().unwrap()],
+        )
+        .unwrap();
+    let engine = std::mem::replace(&mut fixture.engine, Store::new(None));
+    fixture.engine = engine.with_index(index_db);
+
+    analysis(&fixture, fix("alpha__imp_1", "stop passing --force"));
+    drain_task(&fixture.engine, &fixture.evidence, "task_1");
+    let dead = "/home/opencode/optional-skills/alpha/SKILL.md";
+    fixture
+        .evidence
+        .connect()
+        .unwrap()
+        .execute("UPDATE resource_refs SET uri = ?1", [dead])
+        .unwrap();
+
+    analysis_for(
+        &fixture,
+        "task_2",
+        fix("alpha__imp_1", "stop passing --force"),
+    );
+    drain_task(&fixture.engine, &fixture.evidence, "task_2");
+
+    let (uri, hash, metadata): (String, String, String) = fixture
+        .evidence
+        .connect()
+        .unwrap()
+        .query_row(
+            "SELECT uri, content_hash, metadata_json FROM resource_refs
+              WHERE ref_type = 'skill_file'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        uri,
+        fixture.dir.join("skills/alpha/SKILL.md").to_str().unwrap()
+    );
+    assert_eq!(hash.len(), 16);
+    assert!(metadata.contains("skills/alpha/SKILL.md"), "{metadata}");
+    assert_eq!(
+        count(
+            &fixture,
+            "SELECT count(*) FROM resource_refs WHERE ref_type = 'skill_file'"
+        ),
+        1
+    );
+}
+
 #[test]
 fn a_derived_suggestion_waits_as_a_candidate() {
     let fixture = fixture("derived");

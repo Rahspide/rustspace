@@ -540,32 +540,61 @@ fn write_refs(
 ) -> Result<(), String> {
     for r in refs {
         let event = format!("evt_{}", &sha256_hex(&r.ref_id)[..24]);
-        tx.execute(
-            "INSERT OR IGNORE INTO resource_refs
+        let inserted = tx
+            .execute(
+                "INSERT OR IGNORE INTO resource_refs
                 (ref_id, ref_type, uri, session_id, task_id, producer, created_at,
                  reliability, role, content_hash, preview, metadata_json,
                  contains_secret, first_event_id, last_event_id,
                  first_seen_watermark, last_seen_watermark)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 0, ?13, ?13, 0, 0)",
-            params![
-                r.ref_id,
-                r.ref_type,
-                r.uri,
-                session,
-                analysis.task_id,
-                r.producer,
-                now,
-                r.reliability,
-                r.role,
-                r.content_hash,
-                r.preview,
-                r.metadata.to_string(),
-                event
-            ],
-        )
-        .map_err(|e| e.to_string())?;
+                params![
+                    r.ref_id,
+                    r.ref_type,
+                    r.uri,
+                    session,
+                    analysis.task_id,
+                    r.producer,
+                    now,
+                    r.reliability,
+                    r.role,
+                    r.content_hash,
+                    r.preview,
+                    r.metadata.to_string(),
+                    event
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+        if inserted == 0 {
+            refresh_dead_uri(tx, r)?;
+        }
     }
     Ok(())
+}
+
+/// A reused ref keeps its first row (the id is the content hash), so a `uri`
+/// recorded in a tree that has since moved would keep pointing at nothing.
+/// Rewrite it only when the stored path no longer reads and the new one does.
+fn refresh_dead_uri(tx: &Connection, r: &Ref) -> Result<(), String> {
+    let Some(new_uri) = r.uri.as_deref().filter(|uri| Path::new(uri).is_file()) else {
+        return Ok(());
+    };
+    let stored: String = tx
+        .query_row(
+            "SELECT COALESCE(uri, '') FROM resource_refs WHERE ref_id = ?1",
+            [&r.ref_id],
+            |row| row.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    if stored.is_empty() || Path::new(&stored).is_file() {
+        return Ok(());
+    }
+    tx.execute(
+        "UPDATE resource_refs SET uri = ?2, metadata_json = ?3 WHERE ref_id = ?1",
+        params![r.ref_id, new_uri, r.metadata.to_string()],
+    )
+    .map(|_| ())
+    .map_err(|e| e.to_string())
 }
 
 fn write_packet(

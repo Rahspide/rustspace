@@ -1072,19 +1072,10 @@ fn contract_group(action: ActionType, intent: &Value, eval: &Value, fail: &mut d
     if !has_list(intent, "success_criteria") && !has_list(eval, "success_criteria") {
         fail("missing_success_criteria".into());
     }
-    match action {
-        ActionType::Derived if !has_text(intent, "parent_difference") => {
-            fail("missing_parent_difference".into());
+    for (key, _) in required_statements(action) {
+        if !has_text(intent, key) {
+            fail(format!("missing_{key}"));
         }
-        ActionType::Captured => {
-            if !has_text(intent, "observed_pattern") {
-                fail("missing_observed_pattern".into());
-            }
-            if !has_text(intent, "generalization_boundary") {
-                fail("missing_generalization_boundary".into());
-            }
-        }
-        _ => {}
     }
 }
 
@@ -2450,7 +2441,7 @@ For a successful edit, output the complete file first, then append:
     "expected_artifacts": ["Files, outputs or decisions expected."],
     "success_criteria": ["Observable criteria that show the skill helped."],
     "tool_dependencies": ["Only tools materially required by the workflow."],
-    "resource_plan": {"scripts": "none", "references": "none", "assets": "none"}
+    "resource_plan": {"scripts": "none", "references": "none", "assets": "none"}{contract_fields}
   },
   "eval_plan": {
     "positive_trigger_queries": ["A realistic query that should select this skill."],
@@ -2484,6 +2475,37 @@ Rules:
   least one replay task. Keep eval prompts realistic: no hidden expected answers.
 - On failure, output no file content."#;
 
+/// The `intent_spec` statements §13.1 requires per action type, with the hint
+/// the prompt example shows. The validation token for each is
+/// `missing_{field}`, so the example and the validator read one list and cannot
+/// drift apart.
+fn required_statements(action: ActionType) -> &'static [(&'static str, &'static str)] {
+    match action {
+        ActionType::Derived => &[(
+            "parent_difference",
+            "what this variant does that the parent does not.",
+        )],
+        ActionType::Captured => &[
+            ("observed_pattern", "what the successful run demonstrated."),
+            (
+                "generalization_boundary",
+                "what this skill explicitly does not cover.",
+            ),
+        ],
+        ActionType::Fix => &[],
+    }
+}
+
+/// `FINALIZATION_GUIDE` with this action's required `intent_spec` statements in
+/// the JSON example, as `, "field": "<what to write>"` lines.
+fn finalization_guide(action: ActionType) -> String {
+    let fields = required_statements(action)
+        .iter()
+        .map(|(key, hint)| format!(",\n    \"{key}\": \"One sentence: {hint}\""))
+        .collect::<String>();
+    FINALIZATION_GUIDE.replace("{contract_fields}", &fields)
+}
+
 /// The engine's FIX authoring prompt (`_EVOLUTION_FIX_TEMPLATE`, §18), kept in
 /// its markdown and JSON shape. Two things changed, both recorded in the module
 /// docs: the patch format is gone (a full file is what a single turn can apply
@@ -2494,7 +2516,7 @@ fn fix_prompt(base: &str, direction: &str, failure_context: &str) -> String {
         .replace("{direction}", direction)
         .replace("{failure_context}", failure_context)
         .replace("{runtime_overlay_guide}", OVERLAY_GUIDE)
-        .replace("{finalization_guide}", FINALIZATION_GUIDE)
+        .replace("{finalization_guide}", &finalization_guide(ActionType::Fix))
 }
 
 const FIX_TEMPLATE: &str = r#"You are a skill editor. Your job is to **fix** an existing skill that has
@@ -2550,7 +2572,10 @@ fn derived_prompt(parent: &Target, direction: &str, failure_context: &str) -> St
         .replace("{direction}", direction)
         .replace("{failure_context}", failure_context)
         .replace("{runtime_overlay_guide}", OVERLAY_GUIDE)
-        .replace("{finalization_guide}", FINALIZATION_GUIDE)
+        .replace(
+            "{finalization_guide}",
+            &finalization_guide(ActionType::Derived),
+        )
 }
 
 /// The engine's CAPTURED prompt (`_EVOLUTION_CAPTURED_TEMPLATE`, §18): a
@@ -2561,7 +2586,10 @@ fn captured_prompt(contract: &Value, direction: &str, failure_context: &str) -> 
         .replace("{direction}", direction)
         .replace("{failure_context}", failure_context)
         .replace("{runtime_overlay_guide}", OVERLAY_GUIDE)
-        .replace("{finalization_guide}", FINALIZATION_GUIDE)
+        .replace(
+            "{finalization_guide}",
+            &finalization_guide(ActionType::Captured),
+        )
 }
 
 const DERIVED_TEMPLATE: &str = r#"You are a skill editor. Your job is to **derive** a new skill from an
@@ -2646,3 +2674,30 @@ contain `observed_pattern` (what the successful run demonstrated) and
 
 {finalization_guide}
 "#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The prompt's example must satisfy the validator it is written for: a
+    /// model that copies it verbatim cannot fail a `missing_*` contract gate.
+    /// Reads the same `required_statements` list the validator does.
+    #[test]
+    fn the_finalization_example_satisfies_the_contract_validator() {
+        for action in [ActionType::Fix, ActionType::Derived, ActionType::Captured] {
+            let guide = finalization_guide(action);
+            let start = guide.find(BEGIN).expect("no begin marker") + BEGIN.len();
+            let end = start + guide[start..].find(END).expect("no end marker");
+            let block: Value =
+                serde_json::from_str(guide[start..end].trim()).expect("example is not JSON");
+            let mut failures = Vec::new();
+            contract_group(
+                action,
+                &block["intent_spec"],
+                &block["eval_plan"],
+                &mut |failure| failures.push(failure),
+            );
+            assert!(failures.is_empty(), "{action:?}: {failures:?}\n{guide}");
+        }
+    }
+}
