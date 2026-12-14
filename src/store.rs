@@ -327,9 +327,30 @@ pub fn uuid8(seed: &str) -> String {
         .unwrap_or_default()
 }
 
+/// The name an imported skill's id is built from: `name__imp_<hash>` and the
+/// bare `name` the index and the skill files use are the same skill.
+pub fn skill_base(id: &str) -> &str {
+    match id.rsplit_once("__imp_") {
+        Some((base, hash)) if !base.is_empty() && !hash.is_empty() => base,
+        _ => id,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_imported_id_reduces_to_its_name() {
+        assert_eq!(skill_base("skill__imp_abc"), "skill");
+        assert_eq!(
+            skill_base("shellcheck-configuration__imp_47fc7506"),
+            "shellcheck-configuration"
+        );
+        assert_eq!(skill_base("skill"), "skill");
+        assert_eq!(skill_base("skill__imp_"), "skill__imp_");
+        assert_eq!(skill_base("__imp_abc"), "__imp_abc");
+    }
 
     #[test]
     fn civil_matches_the_calendar() {

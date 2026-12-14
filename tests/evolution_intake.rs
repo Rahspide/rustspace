@@ -202,6 +202,28 @@ fn analysis_for(fixture: &Fixture, task: &str, suggestions: Value) {
     .unwrap();
 }
 
+/// The same insert with the analyzer's verdict set, so a test can produce a
+/// completed task or a recorded phase failure.
+fn analysis_judged(fixture: &Fixture, completed: bool, phase_failed: &[&str], suggestions: Value) {
+    let conn = fixture.engine.connect().unwrap();
+    conn.execute(
+        "INSERT INTO execution_analyses
+            (task_id, timestamp, task_completed, execution_note,
+             skill_phase_failed_skill_ids,
+             candidate_for_evolution, evolution_suggestions, analyzed_by, analyzed_at)
+         VALUES ('task_1', '2026-12-06T00:00:02', ?1,
+                 'the skill told the caller to pass --force and the tool rejected it',
+                 ?2, 1, ?3, ?4, '2026-12-06T00:00:03')",
+        params![
+            completed,
+            json!(phase_failed).to_string(),
+            suggestions.to_string(),
+            ANALYZER
+        ],
+    )
+    .unwrap();
+}
+
 /// The drain's own scope, so the test writes the checkpoint the code reads.
 /// Both names are read, in the same order the code reads them.
 fn session() -> String {
@@ -351,6 +373,91 @@ fn a_fix_without_a_known_target_is_rejected_and_writes_no_candidate() {
         "{failures}"
     );
     assert!(failures.contains("missing_skill_file_ref"), "{failures}");
+}
+
+#[test]
+fn a_fix_named_without_the_import_hash_still_finds_the_skill() {
+    let fixture = fixture("fix-bare-name");
+    // The store mints `alpha__imp_1`; an analysis that names the bare `alpha`
+    // the index and SKILL.md carry must reach the same skill.
+    analysis(&fixture, fix("alpha", "stop passing --force"));
+    let report = drain_task(&fixture.engine, &fixture.evidence, "task_1");
+    assert_eq!(report.rejected, 0);
+    assert_eq!(report.candidates, 1);
+    let failures: String = fixture
+        .evidence
+        .connect()
+        .unwrap()
+        .query_row(
+            "SELECT hard_failures_json FROM admission_results",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(failures, "[]");
+}
+
+#[test]
+fn a_phase_failed_skill_is_failure_evidence_for_a_completed_task() {
+    let fixture = fixture("fix-phase-failed");
+    // The analyzer marked the task done but recorded the skill's phase as
+    // failed: that is the fallback signal, not a task without failure.
+    fixture
+        .engine
+        .connect()
+        .unwrap()
+        .execute("DELETE FROM skill_events WHERE event_type = 'fallback'", [])
+        .unwrap();
+    analysis_judged(
+        &fixture,
+        true,
+        &["alpha__imp_1"],
+        fix("alpha__imp_1", "add a manual fallback"),
+    );
+    let report = drain_task(&fixture.engine, &fixture.evidence, "task_1");
+    assert_eq!(report.rejected, 0);
+    assert_eq!(report.candidates, 1);
+    let (outcome, failures): (String, String) = fixture
+        .evidence
+        .connect()
+        .unwrap()
+        .query_row(
+            "SELECT outcome, hard_failures_json FROM admission_results",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(outcome, "direct");
+    assert_eq!(failures, "[]");
+}
+
+#[test]
+fn a_phase_failed_ghost_skill_is_still_rejected() {
+    let fixture = fixture("fix-phase-failed-ghost");
+    analysis_judged(
+        &fixture,
+        true,
+        &["alpha__imp_1"],
+        fix("ghost", "do something"),
+    );
+    let report = drain_task(&fixture.engine, &fixture.evidence, "task_1");
+    assert_eq!(report.candidates, 0);
+    assert_eq!(report.rejected, 1);
+    let failures: String = fixture
+        .evidence
+        .connect()
+        .unwrap()
+        .query_row(
+            "SELECT hard_failures_json FROM admission_results",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(
+        failures.contains("unknown_target_skill:ghost"),
+        "{failures}"
+    );
+    assert!(failures.contains("missing_failure_evidence"), "{failures}");
 }
 
 #[test]

@@ -2,7 +2,7 @@
 //! durable candidate row (spec §10). Nothing here touches a skill directory.
 
 use crate::evolution::{ActionType, Analysis, Suggestion, VOLATILE_TAGS, strings};
-use crate::store::{Store, mint_id, sha256_hex, stamp_iso};
+use crate::store::{Store, mint_id, sha256_hex, skill_base, stamp_iso};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 
@@ -719,7 +719,7 @@ fn unknown_targets(suggestion: &Suggestion, known: &[String], prefix: &str) -> V
     suggestion
         .targets
         .iter()
-        .filter(|t| !known.contains(t))
+        .filter(|t| !known.iter().any(|k| same_skill(k, t)))
         .map(|t| format!("{prefix}:{t}"))
         .collect()
 }
@@ -937,6 +937,7 @@ fn classify(tx: &Connection, ref_ids: &[&str], targets: &[String]) -> Refs {
                     bucket.push(id);
                 }
             }
+            "execution_analysis" if phase_failed_for(&meta, targets) => out.friction.push(id),
             _ if is_friction(&kind, &meta) => out.friction.push(id),
             _ => {}
         }
@@ -946,7 +947,27 @@ fn classify(tx: &Connection, ref_ids: &[&str], targets: &[String]) -> Refs {
 
 fn targets_skill(meta: &Value, id: &str, targets: &[String]) -> bool {
     let skill_id = meta.get("skill_id").and_then(Value::as_str).unwrap_or("");
-    targets.iter().any(|t| t == skill_id || id.contains(t))
+    targets
+        .iter()
+        .any(|t| same_skill(t, skill_id) || id.contains(t.as_str()))
+}
+
+/// The store mints `<name>__imp_<hash>` for imported skills while an analysis,
+/// a skill file and the index may name the bare `<name>`: both are one skill.
+fn same_skill(a: &str, b: &str) -> bool {
+    a == b || skill_base(a) == skill_base(b)
+}
+
+/// A target the analyzer listed in `skill_phase_failed_skill_ids` failed its
+/// skill-guided phase: §10's fallback signal, i.e. failure evidence.
+fn phase_failed_for(meta: &Value, targets: &[String]) -> bool {
+    meta.get("phase_failed_skill_ids")
+        .and_then(Value::as_array)
+        .is_some_and(|ids| {
+            ids.iter()
+                .filter_map(Value::as_str)
+                .any(|id| targets.iter().any(|t| same_skill(id, t)))
+        })
 }
 
 /// §10's friction sources: a failed runtime snapshot or tool ref, or a
