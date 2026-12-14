@@ -10,7 +10,7 @@ RustSpace 保留了本地技能索引和混合搜索、MCP 工具接口、仪表
 
 ## 未移植的功能
 
-云端设置可用：十八项操作针对用户通过 `RUSTSPACE_CLOUD_URL` 指定的地址工作——地址不内置，API 密钥可选，客户端支持 `http://` 和 `https://`，并按编译进二进制的 Mozilla 根证书校验 TLS 证书。已移植账户和智能体密钥操作（`register_user`、`login_user`、`bootstrap_agent_key`、`list_agents`、`create_agent`、`rotate_agent_key`、`auth_me`）、密钥校验、包召回与拉取、包树浏览、技能搜索、技能详情、bundle 导入和技能上传。本地绑定存储也已移植：导入会将 `skill_cloud_bindings` 记录写入旧版存储。Python 客户端在 `PROJECT_ROOT/.openspace/openspace.db` 中使用相同的表和 schema；将该文件设为 `RUSTSPACE_LEGACY_STORE`，两个客户端即可共享绑定。有绑定时，`fix`/`derive` 上传可解析父技能并发送 `requested_parent_cloud_skill_ids`；没有绑定时仍会以 `CLOUD_PARENT_IDS_UNRESOLVED` 停止。尚未移植：遥测、服务器端上传位置查询（`subtree-for-upload`）、账户流程编排（注册或复用账户、将密钥保存到凭据文件、bootstrap 后校验）、`skill_local_classifications` 和 `package_cache` 表，以及 `.cloud_skill.json`/`.upload_meta.json` sidecar 文件。本地分类/放置操作及其更丰富的云端流程也尚未完整实现。RustSpace 没有提供 Python TUI、Python API 或原始基准测试套件的对应实现。本仓库中的一致性测试框架是独立的比较工具，不是完整基准测试套件的移植版。
+远程技能交换不属于此构建：注册表、搜索、MCP、仪表板和演进全部在本地运行，不含遥测，也没有导入导出绑定存储。`skill_local_classifications` 和 `package_cache` 表在这里也没有读取方。RustSpace 没有提供 Python TUI、Python API 或原始基准测试套件的对应实现。本仓库中的一致性测试框架是独立的比较工具，不是完整基准测试套件的移植版。
 
 ## 配置名称
 
@@ -20,7 +20,7 @@ RustSpace 保留了本地技能索引和混合搜索、MCP 工具接口、仪表
 
 旧版存储默认路径为 `$XDG_DATA_HOME/rustspace/skillrouter.db`；将 `RUSTSPACE_LEGACY_STORE` 设为现有 Python 存储路径，以保留注册表和轨迹访问。从重命名之前的版本升级时，如果 `rustspace` 数据目录尚不存在而 `skillrouter` 存在，RustSpace 会继续使用旧目录；若要迁移数据，请显式设置 `RUSTSPACE_*` 路径。Rust 搜索索引默认单独存放在 `$XDG_DATA_HOME/rustspace/index.db`；运行 `rustspace index`，根据已配置的技能根目录构建索引。演进证据默认存放在旧版存储旁的 `evidence.db` 中。
 
-RustSpace 在索引时会跳过符号链接；技能更改后必须显式重新索引；搜索结果数量有上限；演进更改会先暂存，等待显式应用。云端调用只会发往 `RUSTSPACE_CLOUD_URL` 指定的地址，且仅在 `RUSTSPACE_CLOUD_MODE=live` 时进行。迁移前应审核监听器的身份验证和绑定默认值；未设置 MCP 令牌时，MCP 不受身份验证保护。
+RustSpace 在索引时会跳过符号链接；技能更改后必须显式重新索引；搜索结果数量有上限；演进更改会先暂存，等待显式应用。迁移前应审核监听器的身份验证和绑定默认值；未设置 MCP 令牌时，MCP 不受身份验证保护。
 
 ## 设置名称对照表
 

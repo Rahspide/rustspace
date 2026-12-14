@@ -35,65 +35,6 @@ pub struct Config {
     /// Bearer for the chat endpoint from `RUSTSPACE_LLM_KEY` (legacy
     /// `SKILLROUTER_LLM_KEY` still reads).
     pub llm_key: String,
-    /// Cloud API base URL, set by the operator. Empty means "not configured":
-    /// nothing is assumed, no service is baked in. Not a secret.
-    pub cloud_url: String,
-    /// Optional credential for that API. Never logged: the tools report only
-    /// whether it is set, and a request carries no auth header without it.
-    pub cloud_api_key: String,
-    /// Agent name the cloud tools report; same default as the fixture schema.
-    pub cloud_agent_name: String,
-    /// `off` leaves every cloud call at a configuration answer. `live` needs
-    /// `cloud_url`; the key stays optional.
-    pub cloud_mode: CloudMode,
-    /// `RUSTSPACE_CLOUD_TELEMETRY`: when set to `on`, `report_task_result` and
-    /// `evolve --apply` send their own `task-reported` / `evolve-reported`
-    /// event. Off by default, so nothing leaves the process unasked.
-    pub cloud_telemetry: bool,
-}
-
-/// Agent name used when `RUSTSPACE_CLOUD_AGENT_NAME` is unset.
-pub const DEFAULT_CLOUD_AGENT_NAME: &str = "rustspace-local-agent";
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum CloudMode {
-    #[default]
-    Off,
-    Live,
-}
-
-impl CloudMode {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Off => "off",
-            Self::Live => "live",
-        }
-    }
-
-    /// `RUSTSPACE_CLOUD_MODE`: `off` unless it is exactly `live`. A typo warns
-    /// once and stays `off`, so a misspelt value never opens a network path.
-    fn from_env() -> Self {
-        let raw = env_var("CLOUD_MODE")
-            .map(|v| v.trim().to_ascii_lowercase())
-            .filter(|v| !v.is_empty());
-        match raw.as_deref() {
-            Some("live") => Self::Live,
-            None | Some("off") => Self::Off,
-            Some(other) => {
-                let mut warned = WARNED_LEGACY
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if !warned.contains(&"CLOUD_MODE_VALUE") {
-                    warned.push("CLOUD_MODE_VALUE");
-                    tracing::warn!(
-                        value = other,
-                        "RUSTSPACE_CLOUD_MODE must be `off` or `live`; using `off`"
-                    );
-                }
-                Self::Off
-            }
-        }
-    }
 }
 
 /// How the chat endpoint is spoken to. Anthropic has no OpenAI-compatible
@@ -148,31 +89,6 @@ impl LlmProtocol {
 /// Names already reported as retired, so the warning is one per name no matter
 /// how often the variable is read.
 static WARNED_LEGACY: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
-
-/// `RUSTSPACE_CLOUD_TELEMETRY`: `on` only when it says exactly that. A typo
-/// warns once and stays off, so a misspelt value never starts sending.
-fn telemetry_from_env() -> bool {
-    let raw = env_var("CLOUD_TELEMETRY")
-        .map(|v| v.trim().to_ascii_lowercase())
-        .filter(|v| !v.is_empty());
-    match raw.as_deref() {
-        Some("on") => true,
-        None | Some("off") => false,
-        Some(other) => {
-            let mut warned = WARNED_LEGACY
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if !warned.contains(&"CLOUD_TELEMETRY_VALUE") {
-                warned.push("CLOUD_TELEMETRY_VALUE");
-                tracing::warn!(
-                    value = other,
-                    "RUSTSPACE_CLOUD_TELEMETRY must be `off` or `on`; using `off`"
-                );
-            }
-            false
-        }
-    }
-}
 
 /// `RUSTSPACE_<name>`, else the pre-rename `SKILLROUTER_<name>`, else `None`.
 /// The old name warns once and never wins over the new one.
@@ -298,16 +214,6 @@ impl Config {
             llm_model: env_var("LLM_MODEL").unwrap_or_default(),
             llm_key: non_empty("LLM_KEY").unwrap_or_default(),
             llm_protocol: LlmProtocol::from_env(),
-            // No default endpoint: the address belongs to whoever runs this.
-            cloud_url: non_empty("CLOUD_URL")
-                .unwrap_or_default()
-                .trim_end_matches('/')
-                .to_string(),
-            cloud_api_key: non_empty("CLOUD_API_KEY").unwrap_or_default(),
-            cloud_agent_name: non_empty("CLOUD_AGENT_NAME")
-                .unwrap_or_else(|| DEFAULT_CLOUD_AGENT_NAME.into()),
-            cloud_mode: CloudMode::from_env(),
-            cloud_telemetry: telemetry_from_env(),
         }
     }
 }
@@ -480,65 +386,6 @@ mod tests {
         );
         drop(warned);
         unsafe { std::env::remove_var("SKILLROUTER_UNIT_WARN") };
-    }
-
-    #[test]
-    fn cloud_mode_defaults_to_off_and_accepts_live() {
-        let _guard = ENV_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        // SAFETY: `ENV_LOCK` makes this test the only writer of these names.
-        unsafe {
-            std::env::remove_var("SKILLROUTER_CLOUD_MODE");
-            std::env::remove_var("RUSTSPACE_CLOUD_MODE");
-            std::env::remove_var("SKILLROUTER_CLOUD_URL");
-            std::env::remove_var("RUSTSPACE_CLOUD_URL");
-        }
-        let cfg = Config::from_env();
-        assert_eq!(cfg.cloud_mode, CloudMode::Off);
-        assert_eq!(cfg.cloud_url, "", "no endpoint is assumed");
-        // The address is the operator's, so a set value is taken as is.
-        // SAFETY: as above.
-        unsafe { std::env::set_var("RUSTSPACE_CLOUD_URL", "http://127.0.0.1:9000/") };
-        assert_eq!(Config::from_env().cloud_url, "http://127.0.0.1:9000");
-        // SAFETY: as above.
-        unsafe { std::env::remove_var("RUSTSPACE_CLOUD_URL") };
-        assert_eq!(cfg.cloud_agent_name, DEFAULT_CLOUD_AGENT_NAME);
-        assert_eq!(cfg.cloud_api_key, "");
-        // SAFETY: as above.
-        unsafe { std::env::set_var("RUSTSPACE_CLOUD_MODE", " LIVE ") };
-        assert_eq!(Config::from_env().cloud_mode, CloudMode::Live);
-        // SAFETY: as above.
-        unsafe { std::env::remove_var("RUSTSPACE_CLOUD_MODE") };
-        // SAFETY: as above.
-        unsafe { std::env::set_var("SKILLROUTER_CLOUD_MODE", "live") };
-        assert_eq!(Config::from_env().cloud_mode, CloudMode::Live);
-        // SAFETY: as above.
-        unsafe { std::env::remove_var("SKILLROUTER_CLOUD_MODE") };
-    }
-
-    #[test]
-    fn junk_cloud_mode_stays_off_with_one_warning() {
-        let _guard = ENV_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        // SAFETY: `ENV_LOCK` makes this test the only writer of this name.
-        unsafe { std::env::set_var("RUSTSPACE_CLOUD_MODE", "on") };
-        assert_eq!(Config::from_env().cloud_mode, CloudMode::Off);
-        assert_eq!(Config::from_env().cloud_mode, CloudMode::Off);
-        let warned = WARNED_LEGACY
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        assert_eq!(
-            warned
-                .iter()
-                .filter(|name| **name == "CLOUD_MODE_VALUE")
-                .count(),
-            1
-        );
-        drop(warned);
-        // SAFETY: as above.
-        unsafe { std::env::remove_var("RUSTSPACE_CLOUD_MODE") };
     }
 
     #[test]

@@ -269,11 +269,6 @@ fn fixture(name: &str) -> Fixture {
         llm_model: "scripted".into(),
         llm_key: String::new(),
         llm_protocol: rustspace::config::LlmProtocol::Openai,
-        cloud_url: String::new(),
-        cloud_api_key: String::new(),
-        cloud_agent_name: rustspace::config::DEFAULT_CLOUD_AGENT_NAME.into(),
-        cloud_mode: rustspace::config::CloudMode::Off,
-        cloud_telemetry: false,
     };
 
     Fixture {

@@ -101,23 +101,6 @@ CREATE TABLE IF NOT EXISTS skill_trust_observations (
     created_at         TEXT NOT NULL,
     UNIQUE(skill_id, observation_id)
 );
-CREATE TABLE IF NOT EXISTS skill_cloud_bindings (
-    local_skill_id TEXT PRIMARY KEY,
-    cloud_skill_id TEXT UNIQUE,
-    local_path TEXT NOT NULL DEFAULT '',
-    package_id_at_pull TEXT,
-    package_path_at_pull TEXT,
-    package_snapshot_version_at_pull TEXT,
-    current_package_id TEXT,
-    current_package_path TEXT,
-    source_cloud_skill_id TEXT,
-    manifest_hash TEXT,
-    local_content_hash TEXT,
-    sync_state TEXT NOT NULL DEFAULT 'clean'
-        CHECK(sync_state IN ('clean', 'dirty', 'conflict', 'uploaded', 'metadata_only')),
-    last_pulled_at TEXT,
-    last_pushed_at TEXT
-);
 CREATE TABLE IF NOT EXISTS skill_local_classifications (
     local_skill_id TEXT PRIMARY KEY,
     category TEXT NOT NULL
@@ -197,8 +180,6 @@ CREATE INDEX IF NOT EXISTS idx_skill_trust_outcome
 CREATE INDEX IF NOT EXISTS idx_sr_enabled ON skill_records(enabled);
 CREATE INDEX IF NOT EXISTS idx_sr_trust ON skill_records(trust_state);
 CREATE INDEX IF NOT EXISTS idx_skill_events_agent ON skill_events(agent_id, turn_id);
-CREATE INDEX IF NOT EXISTS idx_skill_cloud_bindings_cloud
-    ON skill_cloud_bindings(cloud_skill_id);
 CREATE INDEX IF NOT EXISTS idx_package_path_index_package_id_v2
                 ON package_path_index(package_id);
 CREATE INDEX IF NOT EXISTS idx_package_path_index_selectable_v2

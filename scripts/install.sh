@@ -56,10 +56,8 @@ Usage: scripts/install.sh [options]
   --token-file PATH   where to keep the MCP token (default: .env in this
                       repository; inside the repo the name must start with .env)
   --configure         ask for skill roots, ports, token, dashboard basic auth,
-                      LLM, embeddings, cloud and RUSTSPACE_W_LEX before
-                      installing; the cloud URL is the address of your server
-                      that speaks the OpenSpace cloud API, and live mode needs
-                      it; answers go to the token file, Enter keeps the current
+                      LLM, embeddings and RUSTSPACE_W_LEX before installing;
+                      answers go to the token file, Enter keeps the current
                       value, '-' clears a secret. Needs a TTY: without one it
                       exits 2 and changes nothing.
   --llm-provider NAME pick the chat endpoint without a terminal: openai,
@@ -772,37 +770,6 @@ configure() {
   cur=$(read_var EMBEDDING_API_KEY)
   ask "Embeddings key" "${cur:+Enter keeps current}" secret
   keep EMBEDDING_API_KEY "$cur" "$ANSWER"
-
-  cur=$(read_var RUSTSPACE_CLOUD_URL)
-  ask "Cloud URL (address of your server that speaks the OpenSpace cloud API)" "$cur"
-  keep RUSTSPACE_CLOUD_URL "$cur" "$ANSWER"
-  cur=$(read_var RUSTSPACE_CLOUD_API_KEY)
-  ask "Cloud API key (empty is allowed)" "${cur:+Enter keeps current}" secret
-  keep RUSTSPACE_CLOUD_API_KEY "$cur" "$ANSWER"
-  cur=$(read_var RUSTSPACE_CLOUD_AGENT_NAME)
-  ask "Cloud agent name" "$cur"
-  keep RUSTSPACE_CLOUD_AGENT_NAME "$cur" "$ANSWER"
-  cur=$(read_var RUSTSPACE_CLOUD_MODE)
-  while :; do
-    ask "Cloud mode (off or live)" "${cur:-off}"
-    if [[ -z $ANSWER ]]; then
-      ANSWER=${cur:-off}
-      break
-    fi
-    if [[ $ANSWER == off || $ANSWER == live ]]; then break; fi
-    say "expected off or live"
-  done
-  keep RUSTSPACE_CLOUD_MODE "$cur" "$ANSWER" off
-  # live mode has no endpoint of its own: the address must come from the answers.
-  if [[ $(read_var RUSTSPACE_CLOUD_MODE) == live && -z $(read_var RUSTSPACE_CLOUD_URL) ]]; then
-    say "cloud mode is live but no address is set"
-    ask "Cloud URL (required in live mode)" ""
-    keep RUSTSPACE_CLOUD_URL "" "$ANSWER"
-  fi
-  if [[ $(read_var RUSTSPACE_CLOUD_MODE) == live && -z $(read_var RUSTSPACE_CLOUD_URL) ]]; then
-    write_var RUSTSPACE_CLOUD_MODE off
-    say "cloud left off: live mode needs the address of your own server"
-  fi
 
   cur=$(read_var RUSTSPACE_W_LEX)
   while :; do

@@ -19,24 +19,6 @@ MCP 令牌保护主 `/mcp` 路由。内部监听器不会接收令牌，因此�
 
 默认监听器使用回环地址。Compose 在容器内绑定到 `0.0.0.0`，并仅在回环地址发布主机端口 `8081` 和 `7788`。远程客户端需要受保护的网络通道和 TLS 终止。不要通过不受信任的明文 HTTP 发送 Bearer 令牌。
 
-## 云端配置
-
-| `RUSTSPACE_*` 变量 | 备用名称 | 默认值 | 用途和行为 | 读取位置 |
-|---|---|---|---|---|
-| `RUSTSPACE_CLOUD_URL` | `SKILLROUTER_CLOUD_URL` | 未设置 | 用户指定的云端 API 基地址；会追加 `/api/v2` 并去掉末尾斜杠。不假定任何地址，因此缺少它时 `live` 视为未配置。`http://` 或 `https://` 均可：TLS 证书按编译进二进制的根证书库校验。非机密。 | `src/config.rs:219-223`；`src/cloud.rs:61-70` |
-| `RUSTSPACE_CLOUD_API_KEY` | `SKILLROUTER_CLOUD_API_KEY` | 未设置 | 可选凭据，放在 `X-API-Key` 中发送；未设置时请求完全不带授权头，因为自建服务器可能不需要。只报告是否设置；值不会写入日志，也不会出现在响应中。 | `src/config.rs:224`；`src/cloud.rs:88-104` |
-| `RUSTSPACE_CLOUD_AGENT_NAME` | `SKILLROUTER_CLOUD_AGENT_NAME` | `rustspace-local-agent` | 云端工具报告的智能体名称。 | `src/config.rs:225-226` |
-| `RUSTSPACE_CLOUD_MODE` | `SKILLROUTER_CLOUD_MODE` | `off` | `off` 或 `live`，去除空白后不区分大小写。其他值保持 `off` 并记录一条警告。只有 `live` 且设置了地址时才发送请求。 | `src/config.rs:69-90`；`src/mcp.rs:836-838` |
-| `RUSTSPACE_CLOUD_TELEMETRY` | `SKILLROUTER_CLOUD_TELEMETRY` | `off` | 仅精确值 `on`（去除空白后不区分大小写）会在 `report_task_result` 后发送 `task-reported`，并在 `evolve --apply` 后发送 `evolve-reported`。其他值保持 `off` 并记录一条警告。需要 `RUSTSPACE_CLOUD_MODE=live` 和 `RUSTSPACE_CLOUD_URL`；任一缺失时均不发送。正文包含 `status`、（任务存在时的）`task_id`、`request_id`、`occurred_at` 和原客户端的脱敏默认值；不会发送摘要、详情或任何技能文本。发送失败只记入 debug 日志，不影响工具响应。 | `src/config.rs:152-176`；`src/cloud.rs:692-703`；`src/mcp.rs:565-579`；`src/main.rs:359-372` |
-
-这些设置描述你自己运行或选择的云端服务器；它们本身不会连接任何服务，构建中也没有内置地址。协议与 OpenSpace cloud API 兼容：原项目的服务只是协议来源，不是访问目标。聊天与嵌入同样由你掌握——模型用 `RUSTSPACE_LLM_*`，向量用 `EMBEDDING_*`，与本节无关。
-
-共移植二十项云端操作：密钥校验（`cloud_auth_flow` 的 `verify_agent_key`，`GET /api/v2/smoke`）、包召回与拉取（`recall`、`pull_projection`）、包树浏览（`package_root`、`package_children`、`domain_index`、`subtree_for_upload`）、技能搜索与详情（`search_skills`、`fetch_skill_detail`）、bundle 导入（`import_skill`、`import_package_bundle`）、技能上传（`upload_skill`）、遥测事件发送（`cloud_telemetry`），以及账户与智能体密钥操作（`register_user`、`login_user`、`bootstrap_agent_key`、`list_agents`、`create_agent`、`rotate_agent_key`、`auth_me`）。`subtree_for_upload` 调用 `GET /api/v2/packages/{id}/subtree-for-upload?snapshot_version=`。`cloud_telemetry` 接受事件、`payload` 和可选的 `task_id`/`status`；若缺少 `request_id` 和 `occurred_at`，会自动补上。只有设置 `RUSTSPACE_CLOUD_TELEMETRY=on` 才会在 `report_task_result` 后自动发送 `task-reported`，并在 `evolve --apply` 后发送 `evolve-reported`；发送失败不会影响主要响应。唯一尚未移植的是任务轨迹工件上传（`POST /api/v2/telemetry/task-trace-artifacts`）。本地绑定存储也已移植；`status` 操作会报告模式和缺少的设置。
-
-绑定存储使用原客户端的 `skill_cloud_bindings` 表，保存在旧版存储中（`RUSTSPACE_LEGACY_STORE`，默认为 `skillrouter.db`）。将其指向 `openspace.db`，即可与 Python 客户端共用数据库文件和表。导入会写入绑定；`fix`/`derive` 上传会通过绑定解析 `parent_local_skill_ids`。如果找不到对应记录，上传仍会以 `CLOUD_PARENT_IDS_UNRESOLVED` 结束。首次写入时会通过 `CREATE TABLE IF NOT EXISTS` 创建该表，不改动现有存储中的其他内容。详情请参阅 [MCP 工具文档](MCP_TOOLS.md#local-to-cloud-mapping-store)。
-
-地址可以是 `http://` 或 `https://`：会追加 `/api/v2` 用于读取和登录端点，`/api/v1` 用于智能体调用。使用 `https://` 时，客户端按主机名（或 IP 字面量）发送 SNI，按 `webpki-roots` 校验证书链——这是编译进二进制的 Mozilla 根证书集合，运行时不会读取系统证书库——校验不通过时以 `CLOUD_UNAVAILABLE` 停止并说明 TLS 失败原因。聊天（`RUSTSPACE_LLM_URL`）和嵌入（`EMBEDDING_BASE_URL`）端点共用同一客户端，因此同样支持 `https://`。云端响应从首字节起最多读取 65 MiB；超过限制时返回 `CLOUD_RESPONSE_TOO_LARGE`，不会先缓冲完整响应。`mode` 为 `off` 或没有地址时，任何云端操作都会返回 `cloud is not configured: set RUSTSPACE_CLOUD_URL and RUSTSPACE_CLOUD_MODE=live (see docs/CONFIGURATION.md); the API key is optional and the address is yours to choose`（只列出真正缺少的设置）并且不发送请求。401 或 403 会中性报告为服务器拒绝了请求。密钥只通过 `X-API-Key` 头传递，未设置时完全不发送，也从不写入日志或响应。`cloud_browse_skills` 中的 `local_taxonomy` 和 `local_placement` 保持本地，不需要云端设置。
-
 ## 仪表板访问控制
 
 | `RUSTSPACE_*` 变量 | 备用名称 | 默认值 | 用途和行为 | 读取位置 |
@@ -71,7 +53,7 @@ MCP 令牌保护主 `/mcp` 路由。内部监听器不会接收令牌，因此�
 |---|---|---|---|---|
 | `RUSTSPACE_DIRS` | `SKILLROUTER_DIRS` | `$HOME/.agents/skills,$HOME/.claude/skills,$HOME/.local/optional-skills` | 以逗号分隔的技能根目录，扫描其中的 `SKILL.md`。显式设置为空时不使用任何根目录。 | `src/config.rs:96-110` |
 | `RUSTSPACE_DB` | `SKILLROUTER_DB` | `$XDG_DATA_HOME/rustspace/index.db` | RustSpace 搜索索引数据库。 | `src/config.rs:145`；由 `src/index.rs:61-65` 打开 |
-| `RUSTSPACE_LEGACY_STORE` | `SKILLROUTER_LEGACY_STORE` | `$XDG_DATA_HOME/rustspace/skillrouter.db` | 与 OpenSpace 兼容的注册表、轨迹和云端绑定存储。将其指向 `openspace.db`，即可与 Python 客户端共用存储及 `skill_cloud_bindings` 表。 | `src/config.rs:121-122` |
+| `RUSTSPACE_LEGACY_STORE` | `SKILLROUTER_LEGACY_STORE` | `$XDG_DATA_HOME/rustspace/skillrouter.db` | 与 OpenSpace 兼容的注册表和轨迹存储。将其指向 `openspace.db`，即可与 Python 客户端共用存储。 | `src/config.rs:121-122` |
 | `RUSTSPACE_EVOLUTION_EVIDENCE_DB_PATH` | `SKILLROUTER_EVOLUTION_EVIDENCE_DB_PATH` | 旧版存储旁的 `evidence.db` | 证据和演进数据库路径。 | `src/config.rs:125-132`；`src/dashboard.rs:280-287` |
 | `RUSTSPACE_EVOLUTION_STORAGE_ROOT` | `SKILLROUTER_EVOLUTION_STORAGE_ROOT` | 旧版存储旁的 `evolution` | 基础目录；显式指定根目录时，RustSpace 会追加 `.openspace/evolution`。 | `src/config.rs:133-141` |
 | `RUSTSPACE_WORKFLOW_ROOTS` | `SKILLROUTER_WORKFLOW_ROOTS` | 与记录器写入的根目录相同：`RUSTSPACE_RECORDINGS_DIR`，否则为旧版存储旁的 `recordings` | 以逗号分隔的根目录，用于在仪表板视图中发现工作流记录。显式设置的值会完全替换默认根目录。 | `src/dashboard.rs:306-317` |

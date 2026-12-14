@@ -5,7 +5,6 @@
 //! shelling out to a scratch server.
 
 pub mod analysis;
-pub mod cloud;
 pub mod config;
 pub mod dashboard;
 pub mod evolution;

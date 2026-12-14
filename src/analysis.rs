@@ -803,11 +803,9 @@ For each suggestion, specify:
 - ``category``: ``"tool_guide"`` | ``"workflow"`` | ``"reference"``
 - ``local_category_path``: local package-taxonomy path for the resulting skill,
   e.g. ``"technology/computing/browser-automation"`` or
-  ``"data/apis/weather/geocoding"``. This path uses the same taxonomy style as
-  cloud package paths, but it belongs to the local tree and may diverge from the
-  cloud tree. For ``derived`` and ``captured``, inspect the Local taxonomy tree
-  in the resource info and choose an existing path when it fits, otherwise
-  create a nearby/finer child path.
+  ``"data/apis/weather/geocoding"``. For ``derived`` and ``captured``, inspect
+  the Local taxonomy tree in the resource info and choose an existing path when
+  it fits, otherwise create a nearby/finer child path.
 - ``direction``: 1-2 sentences describing **what** to fix / derive / capture
 - ``divergence``: required for ``derived``, omitted otherwise. One sentence naming
   how the proposed skill **differs from its parent**: what it adds, drops, narrows

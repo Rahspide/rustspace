@@ -16,11 +16,10 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 /// `skillrouter.db` (`skillrouter.db`, `.schema`).
-const STORE_TABLES: [&str; 16] = [
+const STORE_TABLES: [&str; 15] = [
     "execution_analyses",
     "package_cache",
     "package_path_index",
-    "skill_cloud_bindings",
     "skill_events",
     "skill_judgments",
     "skill_lineage_parents",

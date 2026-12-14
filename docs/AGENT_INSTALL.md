@@ -23,7 +23,7 @@ Replace `<directory>` with the path to one or more skill directories (comma-sepa
 
 ## Interactive configuration
 
-Run `./scripts/install.sh --configure` to configure skill directories, ports, token, dashboard authentication, LLM, embeddings, cloud settings, and lexical weight interactively. It writes the settings to `.env` and `.rustspace-install.yml` in the repository root. Without a terminal, it exits with code `2`.
+Run `./scripts/install.sh --configure` to configure skill directories, ports, token, dashboard authentication, LLM, embeddings, and lexical weight interactively. It writes the settings to `.env` and `.rustspace-install.yml` in the repository root. Without a terminal, it exits with code `2`.
 
 ## LLM provider presets
 

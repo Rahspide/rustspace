@@ -371,9 +371,9 @@ mod tests {
     /// A key shaped like a real one, so a leaked copy is obvious in an assertion.
     const KEY: &str = "llm-key-do-not-print";
 
-    /// One-shot HTTP/1.1 server on 127.0.0.1, as in `cloud.rs`: `reply` is the
-    /// raw answer and the second value collects each request, so a test can
-    /// assert on the path, the headers and the body.
+    /// One-shot HTTP/1.1 server on 127.0.0.1: `reply` is the raw answer and
+    /// the second value collects each request, so a test can assert on the
+    /// path, the headers and the body.
     fn serve(reply: &str) -> (String, std::sync::Arc<Mutex<Vec<String>>>) {
         use std::io::{Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

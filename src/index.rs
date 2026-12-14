@@ -1025,7 +1025,7 @@ impl std::fmt::Display for HttpError {
 impl std::error::Error for HttpError {}
 
 /// The ceiling for the callers that expect a small JSON answer (chat,
-/// embeddings); the cloud client passes its own, which has to fit a bundle.
+/// embeddings).
 pub(crate) const MAX_JSON_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
 
 /// One HTTP/1.1 exchange: method, URL, headers, optional body, timeout, and
@@ -1039,29 +1039,10 @@ pub(crate) struct HttpRequest<'a> {
     pub max_body: usize,
 }
 
-/// The raw answer: status, headers, decoded body (chunked or content-length).
+/// The raw answer: status and decoded body (chunked or content-length).
 pub(crate) struct HttpResponse {
     pub status: u16,
-    pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
-}
-
-impl HttpResponse {
-    /// Header value, case-insensitive.
-    pub fn header(&self, name: &str) -> Option<&str> {
-        self.headers
-            .iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case(name))
-            .map(|(_, v)| v.as_str())
-    }
-
-    /// The body as text, cut to `cap` characters for a payload.
-    pub fn text(&self, cap: usize) -> String {
-        String::from_utf8_lossy(&self.body)
-            .chars()
-            .take(cap)
-            .collect()
-    }
 }
 
 /// A parsed absolute URL: scheme, the authority as written (for `Host`), the
@@ -1314,11 +1295,7 @@ fn parse_http_response(raw: &[u8]) -> Result<HttpResponse, HttpError> {
         rest.to_vec()
     };
 
-    Ok(HttpResponse {
-        status,
-        headers,
-        body,
-    })
+    Ok(HttpResponse { status, body })
 }
 
 /// Minimal HTTP/1.1 JSON POST, 120 s. Kept for the embedding, rewrite and chat
