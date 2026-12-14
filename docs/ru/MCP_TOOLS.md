@@ -264,7 +264,7 @@ claude mcp add --transport http rustspace http://127.0.0.1:8081/mcp
 
 ## Инструменты облачной совместимости
 
-Настройки: `RUSTSPACE_CLOUD_URL` (адрес), `RUSTSPACE_CLOUD_API_KEY` (необязательно), `RUSTSPACE_CLOUD_AGENT_NAME` и `RUSTSPACE_CLOUD_MODE`. Адрес не встроен и никакой сервис не подразумевается: сервер запускаете вы и имя даёте вы. Протокол на проводе совместим с OpenSpace cloud API v2 — сервис исходного проекта здесь только источник протокола, и ничто в этой сборке на него не указывает. Перенесено восемь действий: проверка ключа, получение проекций пакетов (`recall` и `pull_projection`), поиск навыка, деталь навыка, импорт пакета навыка и пакета дерева, загрузка навыка. `cloud_auth_flow` с действием `status` сообщает режим и недостающие настройки.
+Настройки: `RUSTSPACE_CLOUD_URL` (адрес), `RUSTSPACE_CLOUD_API_KEY` (необязательно), `RUSTSPACE_CLOUD_AGENT_NAME` и `RUSTSPACE_CLOUD_MODE`. Адрес не встроен и никакой сервис не подразумевается: сервер запускаете вы и имя даёте вы. Протокол на проводе совместим с OpenSpace cloud API v2 — сервис исходного проекта здесь только источник протокола, и ничто в этой сборке на него не указывает. Перенесено одиннадцать действий: проверка ключа, получение проекций пакетов (`recall` и `pull_projection`), просмотр дерева пакетов (`package_root`, `package_children`, `domain_index`), поиск навыка, деталь навыка, импорт пакета навыка и пакета дерева, загрузка навыка. `cloud_auth_flow` с действием `status` сообщает режим и недостающие настройки.
 
 `RUSTSPACE_CLOUD_URL` обязателен для любого вызова, а ключ — нет: собственный сервер может не требовать учётных данных. При режиме `off` или без адреса любое облачное действие останавливается на `cloud is not configured: set RUSTSPACE_CLOUD_URL and RUSTSPACE_CLOUD_MODE=live (see docs/CONFIGURATION.md); the API key is optional and the address is yours to choose` (перечисляются только отсутствующие настройки), и ни один запрос не покидает процесс.
 
@@ -305,7 +305,7 @@ claude mcp add --transport http rustspace http://127.0.0.1:8081/mcp
 {"status":"error","action":"verify_agent_key","ok":false,"message":"сервер отклонил запрос (401/403): the server rejected the request; set RUSTSPACE_CLOUD_API_KEY if it requires one","key_configured":false,"response_code":401,"response":{"status":"error","status_code":401,"code":"UNAUTHORIZED","message":"denied"}}
 ```
 
-Любой другой статус или мёртвое соединение возвращают полезную нагрузку ошибки, описанную выше. Недопустимое действие возвращает полезную нагрузку `status: "error"` со списком допустимых действий. Остальные действия — `bootstrap_agent_key`, `list_agents`, `login_user`, `register_user`, `rotate_agent_key` — по-прежнему проверяют `email` (пустой даёт `email is required`), а затем сообщают `cloud is configured, but this action is not ported into this build: it supports verify_agent_key, recall, pull_projection, search_skills, fetch_skill_detail, import_skill, import_package_bundle and upload_skill over HTTP or HTTPS`. Пароль, имя, агент, сохранение и путь к учётным данным не используются.
+Любой другой статус или мёртвое соединение возвращают полезную нагрузку ошибки, описанную выше. Недопустимое действие возвращает полезную нагрузку `status: "error"` со списком допустимых действий. Остальные действия — `bootstrap_agent_key`, `list_agents`, `login_user`, `register_user`, `rotate_agent_key` — по-прежнему проверяют `email` (пустой даёт `email is required`), а затем сообщают `cloud is configured, but this action is not ported into this build: it supports verify_agent_key, recall, pull_projection, package_root, package_children, domain_index, search_skills, fetch_skill_detail, import_skill, import_package_bundle and upload_skill over HTTP or HTTPS`. Пароль, имя, агент, сохранение и путь к учётным данным не используются.
 
 Пример запроса:
 
@@ -337,8 +337,14 @@ claude mcp add --transport http rustspace http://127.0.0.1:8081/mcp
 | `artifact_filter` | string | Нет | `downloadable_only` |
 | `max_packages_per_pull` | integer | Нет | `40` |
 | `max_skills_per_pull` | integer | Нет | `40` |
+| `child_packages_cursor` | string or null | Нет | `null` |
+| `child_packages_limit` | integer | Нет | `50` |
+| `skills_cursor` | string or null | Нет | `null` |
+| `skills_limit` | integer | Нет | `50` |
 
-Допустимые действия: `local_placement`, `local_taxonomy`, `recall`, `pull_projection`, `search_skills`, `fetch_skill_detail`, `import_skill`, `import_package_bundle`. Для неизвестного действия возвращаются `status: "error"`, код `UNKNOWN_CLOUD_BROWSE_ACTION`, переданное действие, список допустимых действий и рекомендуемая последовательность. Рекомендуемая последовательность: `recall`, `pull_projection`, `search_skills`, `fetch_skill_detail`, `local_placement`, `import_skill`.
+Курсоры и лимиты страниц используются только действием `package_children`, но принимаются инструментом, поскольку опубликованная схема повторяет исходную и не перечисляет эти аргументы.
+
+Допустимые действия: `local_placement`, `local_taxonomy`, `recall`, `pull_projection`, `package_root`, `package_children`, `domain_index`, `search_skills`, `fetch_skill_detail`, `import_skill`, `import_package_bundle`. Действия дерева пакетов добавлены в этой сборке: исходный сервер их не поддерживает, поэтому его ответ о неизвестном действии по-прежнему перечисляет исходные восемь. Рекомендуемая последовательность — `recall`, `pull_projection`, `search_skills`, `fetch_skill_detail`, `local_placement`, `import_skill`; если поисковый запрос неизвестен, вместо первых двух используйте описанную ниже цепочку дерева пакетов. Для неизвестного действия возвращаются `status: "error"`, код `UNKNOWN_CLOUD_BROWSE_ACTION`, переданное действие, список допустимых действий и рекомендуемая последовательность. Рекомендуемая последовательность: `recall`, `pull_projection`, `search_skills`, `fetch_skill_detail`, `local_placement`, `import_skill`.
 
 Для `local_taxonomy` и `local_placement`, если настроенное legacy-хранилище существует, возвращается `{"error":"local taxonomy is not ported: use the dashboard skills list in this build","status":"error"}`. Если хранилище отсутствует или не существует, возвращается `{"error":"unable to open database file","status":"error"}`. Эти два действия остаются локальными и облачных настроек не требуют.
 
@@ -389,6 +395,36 @@ claude mcp add --transport http rustspace http://127.0.0.1:8081/mcp
 Пустые `query` или `search_id`, `limit` вне диапазона 1–50, пустой `package_ids`, пустой ID или более 50 ID отклоняются до отправки запроса с кодом `CLOUD_INVALID_ARGUMENT` и сообщением о нарушенном ограничении.
 
 Цепочка получения и импорта: `recall` → `pull_projection` → `import_package_bundle`.
+
+#### `package_root`, `package_children` и `domain_index`
+
+Дерево пакетов позволяет начать без поискового запроса и показывает размещение для загрузки: `package_root` → `package_children` (постранично) → `import_package_bundle`; для выбора назначения используйте `domain_index` → выбор поддомена → `import_package_bundle`. Каждый ответ возвращается как получен; здесь формируется только запрос.
+
+`package_root` отправляет `GET /api/v2/packages/root` без аргументов: возвращает корень дерева и `package_id` для `package_children`.
+
+Пример запроса:
+
+```json
+{"action":"package_root"}
+```
+
+`package_children` отправляет `GET /api/v2/packages/{package_id}/children`, кодируя ID как `urllib.parse.quote(value, safe="")`. Дочерние пакеты и навыки разбиваются на страницы независимо, с отдельными курсорами и лимитами: `audience` (по умолчанию `requester_visible`), `child_packages_cursor` и `skills_cursor` (в первой странице отсутствуют, затем берутся из предыдущего ответа), `child_packages_limit` и `skills_limit` (от 1 до 200, по умолчанию 50). Пустые курсоры исключаются из запроса.
+
+Пример запроса:
+
+```json
+{"action":"package_children","package_id":"pk_3","audience":"requester_visible","child_packages_limit":50,"skills_limit":50}
+```
+
+`domain_index` отправляет `GET /api/v2/packages/domain-index` без аргументов и возвращает индекс целиком: `snapshot_version` и `nodes[]` с `package_id`, `package_path` и `package_kind` (узлы поддоменов включены отдельно). Эти данные нужны для выбора назначения при загрузке навыка.
+
+Пример запроса:
+
+```json
+{"action":"domain_index"}
+```
+
+Пустой `package_id` или лимит страницы вне диапазона 1–200 отклоняется до отправки запроса с `CLOUD_INVALID_ARGUMENT` и сообщением о допустимой границе. Выбранный пакет импортируется через `import_package_bundle` с его `package_id`.
 
 #### `import_skill` и `import_package_bundle`
 
@@ -469,7 +505,7 @@ claude mcp add --transport http rustspace http://127.0.0.1:8081/mcp
 {"status":"error","code":"SKILL_UPLOAD_REDACTION_BLOCKED","message":"skill upload blocked: secret-like content was found in skill files; remove or redact it before uploading","files":["SKILL.md"],"suggested_action":"remove_or_redact_skill_secrets_then_retry_upload_skill","retryable":false}
 ```
 
-Не перенесено: разрешение `parent_local_skill_ids` в облачные идентификаторы при загрузке `fix` или `derive` (для этого нужно локальное хранилище сопоставлений, которого эта сборка не ведёт), запись сайдкаров `.upload_meta.json` и `.cloud_skill.json` после успеха и навигация по пакетам. Поэтому загрузка `fix`/`derive` останавливается с `CLOUD_PARENT_IDS_UNRESOLVED`.
+Не перенесено: разрешение `parent_local_skill_ids` в облачные идентификаторы при загрузке `fix` или `derive` (для этого нужно локальное хранилище сопоставлений, которого эта сборка не ведёт), запись сайдкаров `.upload_meta.json` и `.cloud_skill.json` после успеха, а также серверный поиск размещения (`GET /packages/{id}/subtree-for-upload`). Описанный выше просмотр дерева — отдельный путь. Поэтому загрузка `fix`/`derive` останавливается с `CLOUD_PARENT_IDS_UNRESOLVED`.
 
 ## Типичные сценарии
 

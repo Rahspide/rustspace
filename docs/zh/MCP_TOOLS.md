@@ -264,7 +264,7 @@ claude mcp add --transport http rustspace http://127.0.0.1:8081/mcp
 
 ## 云端兼容工具
 
-云端设置包括 `RUSTSPACE_CLOUD_URL`（地址）、`RUSTSPACE_CLOUD_API_KEY`（可选）、`RUSTSPACE_CLOUD_AGENT_NAME` 和 `RUSTSPACE_CLOUD_MODE`。地址不内置，也不暗示任何服务：服务器由你运行，名称由你给出。线上协议兼容 OpenSpace cloud API v2——原项目的服务只是协议来源，此构建中的任何内容都不指向它。本次移植八项操作：密钥校验、包召回与拉取（`recall` 和 `pull_projection`）、技能搜索、技能详情、技能包与包树导入、技能上传。`cloud_auth_flow` 的 `status` 操作会报告模式和缺少的设置。
+云端设置包括 `RUSTSPACE_CLOUD_URL`（地址）、`RUSTSPACE_CLOUD_API_KEY`（可选）、`RUSTSPACE_CLOUD_AGENT_NAME` 和 `RUSTSPACE_CLOUD_MODE`。地址不内置，也不暗示任何服务：服务器由你运行，名称由你给出。线上协议兼容 OpenSpace cloud API v2——原项目的服务只是协议来源，此构建中的任何内容都不指向它。本次移植十一项操作：密钥校验、包召回与拉取（`recall` 和 `pull_projection`）、浏览包树（`package_root`、`package_children`、`domain_index`）、技能搜索、技能详情、技能包与包树导入、技能上传。`cloud_auth_flow` 的 `status` 操作会报告模式和缺少的设置。
 
 任何调用都需要 `RUSTSPACE_CLOUD_URL`，而 API 密钥不需要：自建服务器可能不要求凭据。模式为 `off` 或没有地址时，所有云端操作都停在 `cloud is not configured: set RUSTSPACE_CLOUD_URL and RUSTSPACE_CLOUD_MODE=live (see docs/CONFIGURATION.md); the API key is optional and the address is yours to choose`（只列出真正缺少的设置），不会有任何请求离开进程。
 
@@ -305,7 +305,7 @@ claude mcp add --transport http rustspace http://127.0.0.1:8081/mcp
 {"status":"error","action":"verify_agent_key","ok":false,"message":"сервер отклонил запрос (401/403): the server rejected the request; set RUSTSPACE_CLOUD_API_KEY if it requires one","key_configured":false,"response_code":401,"response":{"status":"error","status_code":401,"code":"UNAUTHORIZED","message":"denied"}}
 ```
 
-其他状态码或连接中断会返回上文描述的错误负载。不支持的操作返回 `status: "error"` 负载并列出有效操作。其余操作——`bootstrap_agent_key`、`list_agents`、`login_user`、`register_user`、`rotate_agent_key`——仍会校验 `email`（为空时返回 `email is required`），然后报告 `cloud is configured, but this action is not ported into this build: it supports verify_agent_key, recall, pull_projection, search_skills, fetch_skill_detail, import_skill, import_package_bundle and upload_skill over HTTP or HTTPS`。密码、名称、智能体、持久化和凭据路径值均不被使用。
+其他状态码或连接中断会返回上文描述的错误负载。不支持的操作返回 `status: "error"` 负载并列出有效操作。其余操作——`bootstrap_agent_key`、`list_agents`、`login_user`、`register_user`、`rotate_agent_key`——仍会校验 `email`（为空时返回 `email is required`），然后报告 `cloud is configured, but this action is not ported into this build: it supports verify_agent_key, recall, pull_projection, package_root, package_children, domain_index, search_skills, fetch_skill_detail, import_skill, import_package_bundle and upload_skill over HTTP or HTTPS`。密码、名称、智能体、持久化和凭据路径值均不被使用。
 
 请求示例：
 
@@ -337,8 +337,14 @@ claude mcp add --transport http rustspace http://127.0.0.1:8081/mcp
 | `artifact_filter` | string | 否 | `downloadable_only` |
 | `max_packages_per_pull` | integer | 否 | `40` |
 | `max_skills_per_pull` | integer | 否 | `40` |
+| `child_packages_cursor` | string 或 null | 否 | `null` |
+| `child_packages_limit` | integer | 否 | `50` |
+| `skills_cursor` | string 或 null | 否 | `null` |
+| `skills_limit` | integer | 否 | `50` |
 
-有效操作：`local_placement`、`local_taxonomy`、`recall`、`pull_projection`、`search_skills`、`fetch_skill_detail`、`import_skill`、`import_package_bundle`。未知操作返回 `status: "error"`、代码 `UNKNOWN_CLOUD_BROWSE_ACTION`、所传操作、有效操作列表和建议顺序。建议顺序为 `recall`、`pull_projection`、`search_skills`、`fetch_skill_detail`、`local_placement`、`import_skill`。
+游标和分页上限参数仅供 `package_children` 使用，但由于已发布的工具 schema 沿用上游定义（其中未列出这些参数），此处仍接受它们。
+
+有效操作：`local_placement`、`local_taxonomy`、`recall`、`pull_projection`、`package_root`、`package_children`、`domain_index`、`search_skills`、`fetch_skill_detail`、`import_skill`、`import_package_bundle`。包树操作是此构建新增的；上游服务器没有这些操作，因此它返回的未知操作列表仍只列出原有八项。推荐顺序为 `recall`、`pull_projection`、`search_skills`、`fetch_skill_detail`、`local_placement`、`import_skill`；若尚无搜索词，可用下文的包树流程替代前两步。未知操作返回 `status: "error"`、代码 `UNKNOWN_CLOUD_BROWSE_ACTION`、所传操作、有效操作列表和建议顺序。建议顺序为 `recall`、`pull_projection`、`search_skills`、`fetch_skill_detail`、`local_placement`、`import_skill`。
 
 对于 `local_taxonomy` 和 `local_placement`，如果已配置的旧版存储存在，则返回 `{"error":"local taxonomy is not ported: use the dashboard skills list in this build","status":"error"}`；如果该存储未配置或不存在，则返回 `{"error":"unable to open database file","status":"error"}`。这两项保持本地，不需要云端设置。
 
@@ -389,6 +395,36 @@ claude mcp add --transport http rustspace http://127.0.0.1:8081/mcp
 `query` 或 `search_id` 为空、`limit` 不在 1–50 范围内、`package_ids` 为空、ID 为空或 ID 数量超过 50 时，会在发送请求前拒绝，并返回 `CLOUD_INVALID_ARGUMENT` 及说明限制的消息。
 
 获取并导入包的流程为 `recall` → `pull_projection` → `import_package_bundle`。
+
+#### `package_root`、`package_children` 与 `domain_index`
+
+如果还没有搜索词，可从包树开始浏览；这也是上传时使用的树：`package_root` → `package_children`（逐页浏览）→ `import_package_bundle`。选择目标位置时，可用 `domain_index` → 选择子域 → `import_package_bundle`。各操作会原样返回服务器响应；此处只负责构造请求。
+
+`package_root` 不带参数发送 `GET /api/v2/packages/root`，返回树的根节点及传给 `package_children` 的 `package_id`。
+
+请求示例：
+
+```json
+{"action":"package_root"}
+```
+
+`package_children` 发送 `GET /api/v2/packages/{package_id}/children`，并按 `urllib.parse.quote(value, safe="")` 的方式对 ID 进行百分号编码。子包和技能分别分页，各自使用独立游标和页大小：`audience`（默认 `requester_visible`）、`child_packages_cursor` 和 `skills_cursor`（第一页不传，之后使用前一页响应中的游标）、`child_packages_limit` 和 `skills_limit`（范围 1–200，默认均为 50）。空游标会从请求中省略。
+
+请求示例：
+
+```json
+{"action":"package_children","package_id":"pk_3","audience":"requester_visible","child_packages_limit":50,"skills_limit":50}
+```
+
+`domain_index` 不带参数发送 `GET /api/v2/packages/domain-index`，一次返回完整索引：`snapshot_version` 以及包含 `package_id`、`package_path` 和 `package_kind` 的 `nodes[]`（子域节点也会单独列出）。技能上传需要此索引来指定目标位置。
+
+请求示例：
+
+```json
+{"action":"domain_index"}
+```
+
+`package_id` 为空或页大小超出 1–200 时，会在发送请求前拒绝，并返回 `CLOUD_INVALID_ARGUMENT` 及说明范围的消息。选定包后，使用其 `package_id` 调用 `import_package_bundle`。
 
 #### `import_skill` 与 `import_package_bundle`
 
@@ -469,7 +505,7 @@ claude mcp add --transport http rustspace http://127.0.0.1:8081/mcp
 {"status":"error","code":"SKILL_UPLOAD_REDACTION_BLOCKED","message":"skill upload blocked: secret-like content was found in skill files; remove or redact it before uploading","files":["SKILL.md"],"suggested_action":"remove_or_redact_skill_secrets_then_retry_upload_skill","retryable":false}
 ```
 
-尚未移植：为 `fix` 或 `derive` 上传把 `parent_local_skill_ids` 解析为云端标识（需要本地映射存储，而此构建不维护），成功后写入 `.upload_meta.json` 和 `.cloud_skill.json` 边车文件，以及包导航。因此 `fix`/`derive` 上传会以 `CLOUD_PARENT_IDS_UNRESOLVED` 停止。
+尚未移植：为 `fix` 或 `derive` 上传将 `parent_local_skill_ids` 解析为云端 ID（需要此构建未维护的本地映射存储）、成功后写入 `.upload_meta.json` 和 `.cloud_skill.json` 边车文件，以及服务器端放置位置查询（`GET /packages/{id}/subtree-for-upload`）。上文的包树读取是另一条浏览路径。因此 `fix`/`derive` 上传会以 `CLOUD_PARENT_IDS_UNRESOLVED` 停止。
 
 ## 常见工作流程
 
