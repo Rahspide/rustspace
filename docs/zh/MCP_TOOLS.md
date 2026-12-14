@@ -264,7 +264,7 @@ claude mcp add --transport http rustspace http://127.0.0.1:8081/mcp
 
 ## 云端兼容工具
 
-云端设置包括 `RUSTSPACE_CLOUD_URL`（地址）、`RUSTSPACE_CLOUD_API_KEY`（可选）、`RUSTSPACE_CLOUD_AGENT_NAME` 和 `RUSTSPACE_CLOUD_MODE`。地址不内置，也不暗示任何服务：服务器由你运行，名称由你给出。协议兼容 OpenSpace cloud API——原项目的服务只是协议来源，此构建中的任何内容都不指向它。本次移植十八项操作：账户与智能体密钥相关调用（`register_user`、`login_user`、智能体密钥引导创建、`list_agents`、`create_agent`、`rotate_agent_key`、`auth_me`）、密钥校验、包召回与拉取（`recall` 和 `pull_projection`）、浏览包树（`package_root`、`package_children`、`domain_index`）、技能搜索、技能详情、技能包与包树导入、技能上传。遥测是唯一未移植的功能块。`cloud_auth_flow` 的 `status` 操作会报告模式和缺少的设置。
+云端设置包括 `RUSTSPACE_CLOUD_URL`（地址）、`RUSTSPACE_CLOUD_API_KEY`（可选）、`RUSTSPACE_CLOUD_AGENT_NAME` 和 `RUSTSPACE_CLOUD_MODE`。地址不内置，也不暗示任何服务：服务器由你运行，名称由你给出。协议兼容 OpenSpace cloud API——原项目的服务只是协议来源，此构建中的任何内容都不指向它。本次移植十八项操作：账户与智能体密钥调用（`register_user`、`login_user`、`bootstrap_agent_key`、`list_agents`、`create_agent`、`rotate_agent_key`、`auth_me`）、密钥校验、包召回与拉取（`recall` 和 `pull_projection`）、浏览包树（`package_root`、`package_children`、`domain_index`）、技能搜索与详情查询、bundle 导入及技能上传。本地绑定存储也已移植。遥测和服务器端上传位置查询（`subtree-for-upload`）尚未移植。`cloud_auth_flow` 的 `status` 操作会报告模式和缺少的设置。
 
 所有调用都需要 `RUSTSPACE_CLOUD_URL`，但 API 密钥不是必需项：自建服务器可能不要求凭据。模式为 `off` 或没有地址时，所有云端操作都停在 `cloud is not configured: set RUSTSPACE_CLOUD_URL and RUSTSPACE_CLOUD_MODE=live (see docs/CONFIGURATION.md); the API key is optional and the address is yours to choose`（只列出真正缺少的设置），不会有任何请求离开进程。
 
@@ -274,7 +274,7 @@ claude mcp add --transport http rustspace http://127.0.0.1:8081/mcp
 {"status":"error","code":"CLOUD_UNAVAILABLE","message":"TLS refused by cloud.example:443: invalid peer certificate: UnknownIssuer","retryable":true}
 ```
 
-每个调用都携带 `User-Agent: RustSpace-Client/0.1` 和 `Accept: application/json`；仅在设置了密钥时才发送 `X-API-Key: <RUSTSPACE_CLOUD_API_KEY>`，未设置时不发送授权头。三个登录端点例外：它们不发送任何凭据，即使已配置 API 密钥也一样。智能体调用使用 `login_user` 返回的 `access_token` 发送 `Authorization: Bearer <access_token>`；`auth_me` 则使用 `X-API-Key: <api_key>`。JSON 请求体另外加上 `Content-Type: application/json`。密钥和密码不会写入日志或回显；只有 `api_key_configured` 和 `key_configured` 会报告密钥是否已设置，错误响应中回显的密码会替换为 `<redacted>`。JSON 调用在 30 秒后超时。
+每个调用都携带 `User-Agent: RustSpace-Client/0.1` 和 `Accept: application/json`；仅在设置了密钥时才发送 `X-API-Key: <RUSTSPACE_CLOUD_API_KEY>`，未设置时不发送授权头。三个登录端点例外：它们不发送任何凭据，即使已配置 API 密钥也一样。智能体调用使用 `login_user` 返回的 `access_token` 发送 `Authorization: Bearer <access_token>`；`auth_me` 则使用 `X-API-Key: <api_key>`。JSON 请求体另外加上 `Content-Type: application/json`。密钥和密码不会写入日志、返回或回显；成功和错误响应中包含密钥或密码的字段都会替换为 `<redacted>`。只有 `api_key_configured` 和 `key_configured` 会报告密钥是否已设置。JSON 调用在 30 秒后超时。
 
 服务器错误保留自己的形状：`status: "error"`、`status_code`，以及响应体或响应头中带有的 `code`（`code`、`error_code`、`error`、`type`）、`message`（`message` 或 `detail`）、`retryable`、`field_errors`、`suggested_action`、`request_id`（`request_id`、`trace_id` 或 `X-Request-ID` 头）。5xx 的 `retryable` 默认为 `true`。本地失败（连接被拒绝、超时、非 JSON 响应体）以 `CLOUD_UNAVAILABLE` 或 `CLOUD_NON_JSON_RESPONSE` 报告，并在消息中说明原因。
 
@@ -376,7 +376,7 @@ bootstrap、create 或 rotate 响应中的 `api_key` 是唯一副本：服务器
 
 游标和分页上限参数仅供 `package_children` 使用，但由于已发布的工具 schema 沿用上游定义（其中未列出这些参数），此处仍接受它们。
 
-有效操作：`local_placement`、`local_taxonomy`、`recall`、`pull_projection`、`package_root`、`package_children`、`domain_index`、`search_skills`、`fetch_skill_detail`、`import_skill`、`import_package_bundle`。包树操作是此构建新增的；上游服务器没有这些操作，因此它返回的未知操作列表仍只列出原有八项。推荐顺序为 `recall`、`pull_projection`、`search_skills`、`fetch_skill_detail`、`local_placement`、`import_skill`；若尚无搜索词，可用下文的包树流程替代前两步。未知操作返回 `status: "error"`、代码 `UNKNOWN_CLOUD_BROWSE_ACTION`、所传操作、有效操作列表和建议顺序。建议顺序为 `recall`、`pull_projection`、`search_skills`、`fetch_skill_detail`、`local_placement`、`import_skill`。
+有效操作：`local_placement`、`local_taxonomy`、`recall`、`pull_projection`、`package_root`、`package_children`、`domain_index`、`search_skills`、`fetch_skill_detail`、`import_skill`、`import_package_bundle`。包树操作是此构建新增的；上游服务器没有这些操作，因此它返回的未知操作列表仍只列出上游支持的操作。推荐顺序为 `recall`、`pull_projection`、`search_skills`、`fetch_skill_detail`、`local_placement`、`import_skill`；若尚无搜索词，可用下文的包树流程替代前两步。未知操作返回 `status: "error"`、代码 `UNKNOWN_CLOUD_BROWSE_ACTION`、所传操作、有效操作列表和建议顺序。建议顺序为 `recall`、`pull_projection`、`search_skills`、`fetch_skill_detail`、`local_placement`、`import_skill`。
 
 对于 `local_taxonomy` 和 `local_placement`，如果已配置的旧版存储存在，则返回 `{"error":"local taxonomy is not ported: use the dashboard skills list in this build","status":"error"}`；如果该存储未配置或不存在，则返回 `{"error":"unable to open database file","status":"error"}`。这两项保持本地，不需要云端设置。
 
@@ -462,7 +462,7 @@ bootstrap、create 或 rotate 响应中的 `api_key` 是唯一副本：服务器
 
 两者都会下载 zip 并写入 `target_dir`：`import_skill` 发送 `GET /api/v2/skills/{cloud_skill_id}/bundle?audience=…`（上限 120 秒），`import_package_bundle` 发送 `GET /api/v2/packages/{cloud_package_id}/bundle?audience=…`（上限 180 秒）。`audience` 默认为 `requester_visible`，两个标识符都做百分号编码。未给出 `target_dir` 时，包落在索引数据库旁的 `imports/`（`RUSTSPACE_DB` 所在目录），该目录会被创建。
 
-解压有上限，并拒绝任何可能落到 `target_dir` 之外的内容：绝对名称、`..` 组成、反斜杠、名称中的 `:` 和控制字符，以及符号链接条目。每个名称在写入第一个字节之前就检查，因此恶意包不会在磁盘上留下痕迹。限制：zip 64 MiB、2000 个文件、单文件 32 MiB、解压后总计 64 MiB。解压时会逐个流式处理文件，并根据 ZIP 中央目录检查 CRC-32 和解压后大小。校验和不匹配时返回 `CLOUD_BUNDLE_CRC`（包含文件名、预期值和实际值）；大小不匹配时返回 `CLOUD_BUNDLE_SIZE_MISMATCH`。尚未移植：本地类别分类器。
+解压有上限，并拒绝任何可能落到 `target_dir` 之外的内容：绝对名称、`..` 组成、反斜杠、名称中的 `:` 和控制字符，以及符号链接条目。每个名称在写入第一个字节之前就检查，因此恶意包不会在磁盘上留下痕迹。限制：zip 64 MiB、2000 个文件、单文件 32 MiB、解压后总计 64 MiB；响应从第一个字节起最多读取 65 MiB。若服务器继续发送超限内容，流会以 `CLOUD_RESPONSE_TOO_LARGE` 中止（JSON 响应超限也使用此错误码），不会先缓冲完整响应。解压时会逐个流式处理文件，并根据 ZIP 中央目录检查 CRC-32 和解压后大小。校验和不匹配时返回 `CLOUD_BUNDLE_CRC`（包含文件名、预期值和实际值）；大小不匹配时返回 `CLOUD_BUNDLE_SIZE_MISMATCH`。尚未移植：本地类别分类器。
 
 请求示例：
 
@@ -509,7 +509,7 @@ bootstrap、create 或 rotate 响应中的 `api_key` 是唯一副本：服务器
 
 技能 bundle 作为单个技能绑定（其云端 ID 即请求中的 ID）。包 bundle 则按 `skills/` 下每个以云端技能 ID 命名的目录分别建立绑定，与原客户端读写的布局一致。不符合这两种结构的 bundle 不会建立绑定。
 
-该表使 `fix` 和 `derive` 上传能够工作：通过它将 `parent_local_skill_ids` 解析为请求中的 `requested_parent_cloud_skill_ids`。缺少记录时仍返回 `CLOUD_PARENT_IDS_UNRESOLVED`，并列出 `missing_parent_local_skill_ids`；请先导入或上传父技能。尚未移植的部分包括遥测、服务器端上传位置查询（`subtree-for-upload`），以及原客户端会写在已导入技能旁的 `.cloud_skill.json`/`.upload_meta.json` sidecar 文件。账户和智能体密钥操作已移植，详见上文。
+该表使 `fix` 和 `derive` 上传能够工作：通过它将 `parent_local_skill_ids` 解析为请求中的 `requested_parent_cloud_skill_ids`。缺少记录时仍返回 `CLOUD_PARENT_IDS_UNRESOLVED`，并列出 `missing_parent_local_skill_ids`；请先导入或上传父技能。尚未移植：遥测、服务器端上传位置查询（`subtree-for-upload`），以及原客户端会写在已导入技能旁的 `.cloud_skill.json`/`.upload_meta.json` sidecar 文件。账户和智能体密钥操作已移植，详见上文。
 
 ### `upload_skill`
 
