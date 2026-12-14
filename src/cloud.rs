@@ -24,8 +24,21 @@
 //! `package_children()` (`GET /packages/{id}/children`) and `domain_index()`
 //! (`GET /packages/domain-index`).
 //!
-//! Not ported: telemetry, and the subtree-for-upload read. The key is never
-//! logged and never echoed: only its presence is reported. The local-to-cloud
+//! Account and agent-key calls follow `openspace/cloud/account.py`: the three
+//! sign-in endpoints are v2 and carry no credential at all —
+//! `auth_register()` (`POST /api/v2/auth/users/register`), `auth_login()`
+//! (`POST /api/v2/auth/users/login`) and `agent_bootstrap()` (`POST
+//! /api/v2/auth/agent-bootstrap`, whose one-time `api_key` is the answer) —
+//! while the agent helpers are v1 with a user bearer token: `agents_list()`
+//! (`GET /agents`), `agent_create()` (`POST /agents`), `agent_rotate_key()`
+//! (`POST /agents/{id}/rotate-key`) and `auth_me()` (`GET /auth/me`, bearer or
+//! `X-API-Key`).
+//!
+//! Not ported: telemetry, the subtree-for-upload read, and the flow-level
+//! orchestration around these calls (register-or-reuse, key persistence,
+//! post-bootstrap verification) — each action here is one request. A password
+//! never leaves in a request body it does not belong in and is scrubbed from an
+//! error body; the key is never logged and never echoed. The local-to-cloud
 //! mapping store is kept in the legacy `openspace.db` (`skill_cloud_bindings`,
 //! the original client's schema), written on import and read when a `fix` or
 //! `derive` upload resolves `parent_local_skill_ids`.
@@ -68,15 +81,25 @@ const BUNDLE_LIMITS: Limits = Limits {
     total_bytes: 64 * 1024 * 1024,
 };
 
-/// `{base}/api/v2{path}`, base trimmed of trailing slashes.
-pub(crate) fn api_url(base: &str, path: &str) -> String {
+/// `{base}/api/{version}{path}`, base trimmed of trailing slashes.
+fn versioned_url(base: &str, version: &str, path: &str) -> String {
     let base = base.trim_end_matches('/');
     let path = if path.starts_with('/') {
         path.to_string()
     } else {
         format!("/{path}")
     };
-    format!("{base}/api/v2{path}")
+    format!("{base}/api/{version}{path}")
+}
+
+/// What a call presents as proof. `Configured` is the reads' `X-API-Key` from
+/// the settings; the sign-in endpoints take none at all, not even that one.
+#[derive(Clone, Copy)]
+enum Credential<'a> {
+    Configured,
+    None,
+    Bearer(&'a str),
+    ApiKey(&'a str),
 }
 
 /// A failed call: the HTTP status (0 when nothing answered) and the payload.
@@ -97,14 +120,31 @@ struct Request<'a> {
 }
 
 fn send(cfg: &Config, request: Request<'_>) -> Result<HttpResponse, Failure> {
-    let url = api_url(&cfg.cloud_url, request.path);
+    send_with(cfg, request, "v2", Credential::Configured)
+}
+
+/// `send` with the API version and the credential picked per call.
+fn send_with(
+    cfg: &Config,
+    request: Request<'_>,
+    version: &str,
+    credential: Credential<'_>,
+) -> Result<HttpResponse, Failure> {
+    let url = versioned_url(&cfg.cloud_url, version, request.path);
     let mut headers = vec![
         ("User-Agent".to_string(), USER_AGENT.to_string()),
         ("Accept".to_string(), request.accept.to_string()),
     ];
-    // Optional: a server the operator runs may ask for no key at all.
-    if !cfg.cloud_api_key.is_empty() {
-        headers.push(("X-API-Key".to_string(), cfg.cloud_api_key.clone()));
+    match credential {
+        // Optional: a server the operator runs may ask for no key at all.
+        Credential::Configured if !cfg.cloud_api_key.is_empty() => {
+            headers.push(("X-API-Key".to_string(), cfg.cloud_api_key.clone()));
+        }
+        Credential::Bearer(token) => {
+            headers.push(("Authorization".to_string(), format!("Bearer {token}")));
+        }
+        Credential::ApiKey(key) => headers.push(("X-API-Key".to_string(), key.to_string())),
+        Credential::Configured | Credential::None => {}
     }
     if let Some(content_type) = request.content_type {
         headers.push(("Content-Type".to_string(), content_type.to_string()));
@@ -554,6 +594,214 @@ fn text_arg<'a>(args: &'a JsonObject, name: &str) -> Option<&'a str> {
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
+}
+
+// ------------------------------------------------- account and agent keys
+
+/// `_require_email_password`: the email trimmed and non-empty, the password
+/// kept byte for byte (trimming would change what is signed in with) and
+/// bounded 8..=72 like the original.
+fn email_password(args: &JsonObject) -> Result<(String, String), String> {
+    let email = text_arg(args, "email").ok_or("email is required")?;
+    let password = args
+        .get("password")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if !(8..=72).contains(&password.chars().count()) {
+        return Err("password must be 8 to 72 characters".into());
+    }
+    Ok((email.to_string(), password.to_string()))
+}
+
+/// The v1 agent calls take a user bearer token, never the agent key.
+fn user_token(args: &JsonObject) -> Result<&str, String> {
+    text_arg(args, "access_token").ok_or_else(|| {
+        "access_token is required: run action login_user and pass the access_token it returned"
+            .into()
+    })
+}
+
+/// One account call: the version, the credential, and a JSON body when there is
+/// one.
+fn account_call(
+    cfg: &Config,
+    version: &str,
+    credential: Credential<'_>,
+    method: &str,
+    path: &str,
+    body: Option<&Value>,
+) -> Result<HttpResponse, Failure> {
+    let payload = body.map(|v| v.to_string());
+    send_with(
+        cfg,
+        Request {
+            method,
+            path,
+            accept: "application/json",
+            content_type: payload.is_some().then_some("application/json"),
+            body: payload.as_deref().map(str::as_bytes),
+            timeout: CLOUD_TIMEOUT,
+        },
+        version,
+        credential,
+    )
+}
+
+/// The server's answer as it came, except that a failure has the account
+/// password scrubbed out: a server that echoes it back still does not get it
+/// into a payload.
+fn answered(result: Result<HttpResponse, Failure>, password: &str) -> String {
+    match result {
+        Ok(response) => json_or_error(&response),
+        Err(failure) if password.is_empty() => failure.payload,
+        Err(failure) => failure.payload.replace(password, "<redacted>"),
+    }
+}
+
+/// `register_user`: `POST /api/v2/auth/users/register`, answering the created
+/// user. The original accepts a `name` argument and does not send it; the body
+/// is the email and the password.
+pub(crate) fn auth_register(cfg: &Config, args: &JsonObject) -> String {
+    let (email, password) = match email_password(args) {
+        Ok(pair) => pair,
+        Err(message) => return invalid_argument(message),
+    };
+    let body = json!({"email": email.as_str(), "password": password.as_str()});
+    answered(
+        account_call(
+            cfg,
+            "v2",
+            Credential::None,
+            "POST",
+            "/auth/users/register",
+            Some(&body),
+        ),
+        &password,
+    )
+}
+
+/// `login_user`: `POST /api/v2/auth/users/login`, answering the token pair and
+/// the user. `access_token` from here is what the v1 agent calls need.
+pub(crate) fn auth_login(cfg: &Config, args: &JsonObject) -> String {
+    let (email, password) = match email_password(args) {
+        Ok(pair) => pair,
+        Err(message) => return invalid_argument(message),
+    };
+    let body = json!({"email": email.as_str(), "password": password.as_str()});
+    answered(
+        account_call(
+            cfg,
+            "v2",
+            Credential::None,
+            "POST",
+            "/auth/users/login",
+            Some(&body),
+        ),
+        &password,
+    )
+}
+
+/// `agent_bootstrap`: `POST /api/v2/auth/agent-bootstrap`, no credential at all
+/// — no `Authorization`, no `X-API-Key`, not even the configured key, by the
+/// original's contract. The `api_key` in the answer is the only copy: the
+/// server shows it once, and this build stores nothing.
+pub(crate) fn agent_bootstrap(cfg: &Config, args: &JsonObject) -> String {
+    let (email, password) = match email_password(args) {
+        Ok(pair) => pair,
+        Err(message) => return invalid_argument(message),
+    };
+    let agent_name = match args.get("agent_name").and_then(Value::as_str) {
+        Some(name) if name.trim().is_empty() => {
+            return invalid_argument("agent_name is required");
+        }
+        Some(name) => name.trim().to_string(),
+        // The original's default argument, which the settings also carry.
+        None => cfg.cloud_agent_name.clone(),
+    };
+    let body = json!({
+        "email": email.as_str(),
+        "password": password.as_str(),
+        "agent_name": agent_name.as_str(),
+    });
+    answered(
+        account_call(
+            cfg,
+            "v2",
+            Credential::None,
+            "POST",
+            "/auth/agent-bootstrap",
+            Some(&body),
+        ),
+        &password,
+    )
+}
+
+/// `list_agents`: `GET /api/v1/agents` with the user bearer token; the answer
+/// is the owner's agent array.
+pub(crate) fn agents_list(cfg: &Config, args: &JsonObject) -> String {
+    let token = match user_token(args) {
+        Ok(token) => token,
+        Err(message) => return invalid_argument(message),
+    };
+    answered(
+        account_call(cfg, "v1", Credential::Bearer(token), "GET", "/agents", None),
+        "",
+    )
+}
+
+/// `create_agent`: `POST /api/v1/agents`, answering a second one-time
+/// `api_key`.
+pub(crate) fn agent_create(cfg: &Config, args: &JsonObject) -> String {
+    let token = match user_token(args) {
+        Ok(token) => token,
+        Err(message) => return invalid_argument(message),
+    };
+    let Some(name) = text_arg(args, "name") else {
+        return invalid_argument("name is required for action create_agent");
+    };
+    let body = json!({"name": name});
+    answered(
+        account_call(
+            cfg,
+            "v1",
+            Credential::Bearer(token),
+            "POST",
+            "/agents",
+            Some(&body),
+        ),
+        "",
+    )
+}
+
+/// `rotate_agent_key`: `POST /api/v1/agents/{id}/rotate-key`, answering the new
+/// one-time `api_key` and retiring the old one.
+pub(crate) fn agent_rotate_key(cfg: &Config, args: &JsonObject) -> String {
+    let token = match user_token(args) {
+        Ok(token) => token,
+        Err(message) => return invalid_argument(message),
+    };
+    let Some(id) = text_arg(args, "agent_id") else {
+        return invalid_argument("agent_id is required for action rotate_agent_key");
+    };
+    let path = format!("/agents/{}/rotate-key", percent_encode(id));
+    answered(
+        account_call(cfg, "v1", Credential::Bearer(token), "POST", &path, None),
+        "",
+    )
+}
+
+/// `me`: `GET /api/v1/auth/me`, with exactly one of a user bearer token or an
+/// agent key — the original refuses both and neither.
+pub(crate) fn auth_me(cfg: &Config, args: &JsonObject) -> String {
+    let credential = match (text_arg(args, "access_token"), text_arg(args, "api_key")) {
+        (Some(token), None) => Credential::Bearer(token),
+        (None, Some(key)) => Credential::ApiKey(key),
+        _ => return invalid_argument("provide exactly one of access_token or api_key"),
+    };
+    answered(
+        account_call(cfg, "v1", credential, "GET", "/auth/me", None),
+        "",
+    )
 }
 
 // ---------------------------------------------------------------- bundles
@@ -2031,7 +2279,7 @@ mod tests {
 
     /// `call` with the timeout swapped, so the test does not wait 30 s.
     fn call_with_timeout(cfg: &Config, timeout: Duration) -> String {
-        let url = api_url(&cfg.cloud_url, "/smoke");
+        let url = versioned_url(&cfg.cloud_url, "v2", "/smoke");
         match http_request(&HttpRequest {
             method: "GET",
             url: &url,
@@ -2123,14 +2371,267 @@ mod tests {
     }
 
     #[test]
-    fn api_url_joins_the_version_prefix() {
+    fn versioned_url_joins_the_version_prefix() {
         assert_eq!(
-            api_url("https://cloud.example/", "/skills/search"),
+            versioned_url("https://cloud.example/", "v2", "/skills/search"),
             "https://cloud.example/api/v2/skills/search"
         );
         assert_eq!(
-            api_url("http://127.0.0.1:8080", "smoke"),
+            versioned_url("http://127.0.0.1:8080", "v2", "smoke"),
             "http://127.0.0.1:8080/api/v2/smoke"
+        );
+        // The v1 agent calls share the join.
+        assert_eq!(
+            versioned_url("https://cloud.example/", "v1", "/agents"),
+            "https://cloud.example/api/v1/agents"
+        );
+    }
+
+    // -------------------------------------------------- account and agent keys
+
+    /// The request line and headers, lowercased: a test can then ask about the
+    /// method, the path and a header without caring where it sits.
+    fn request_head(request: &str) -> String {
+        request
+            .split_once("\r\n\r\n")
+            .map(|(head, _)| head)
+            .unwrap_or(request)
+            .to_lowercase()
+    }
+
+    #[test]
+    fn register_posts_email_and_password_and_presents_no_credential() {
+        let seen = Seen::default();
+        let url = serve(
+            Some(http(201, r#"{"user_id":"u_1","email":"a@b.c"}"#)),
+            seen.clone(),
+        );
+        // The configured key is not the account's business and must not travel.
+        let out = payload(&auth_register(
+            &cfg(&url, KEY),
+            &args(json!({"email": " a@b.c ", "password": "long-enough"})),
+        ));
+        assert_eq!(out["user_id"], "u_1");
+        let head = request_head(&seen.last());
+        assert!(
+            head.starts_with("post /api/v2/auth/users/register http/1.1"),
+            "{head}"
+        );
+        assert!(!head.contains("authorization"), "{head}");
+        assert!(!head.contains("x-api-key"), "{head}");
+        assert_eq!(
+            payload(&seen.body()),
+            json!({"email": "a@b.c", "password": "long-enough"})
+        );
+    }
+
+    #[test]
+    fn login_posts_to_the_login_path() {
+        let seen = Seen::default();
+        let url = serve(
+            Some(http(
+                200,
+                r#"{"access_token":"tok","token_type":"bearer","user_id":"u_1"}"#,
+            )),
+            seen.clone(),
+        );
+        let out = payload(&auth_login(
+            &cfg(&url, KEY),
+            &args(json!({"email": "a@b.c", "password": "long-enough"})),
+        ));
+        assert_eq!(out["access_token"], "tok");
+        let head = request_head(&seen.last());
+        assert!(
+            head.starts_with("post /api/v2/auth/users/login http/1.1"),
+            "{head}"
+        );
+        assert!(!head.contains("x-api-key"), "{head}");
+    }
+
+    #[test]
+    fn bootstrap_sends_no_credential_and_returns_the_one_time_key() {
+        let seen = Seen::default();
+        let answer =
+            r#"{"api_key":"sk-one-time","agent":{"agent_id":"ag_1"},"owner":{"email":"a@b.c"}}"#;
+        let url = serve(Some(http(201, answer)), seen.clone());
+        let out = payload(&agent_bootstrap(
+            &cfg(&url, KEY),
+            &args(json!({
+                "email": "a@b.c",
+                "password": "long-enough",
+                "agent_name": "my-agent",
+            })),
+        ));
+        // The key is the answer and is handed back as it came.
+        assert_eq!(out["api_key"], "sk-one-time");
+        let head = request_head(&seen.last());
+        assert!(
+            head.starts_with("post /api/v2/auth/agent-bootstrap http/1.1"),
+            "{head}"
+        );
+        assert!(
+            !head.contains("authorization"),
+            "bootstrap takes no token: {head}"
+        );
+        assert!(
+            !head.contains("x-api-key"),
+            "bootstrap takes no key at all, not even the configured one: {head}"
+        );
+        assert_eq!(
+            payload(&seen.body())["agent_name"],
+            "my-agent",
+            "the name travels"
+        );
+
+        // Absent, the agent name is the configured default, as in the original.
+        let seen = Seen::default();
+        let url = serve(Some(http(201, answer)), seen.clone());
+        let _ = agent_bootstrap(
+            &cfg(&url, KEY),
+            &args(json!({"email": "a@b.c", "password": "long-enough"})),
+        );
+        assert_eq!(
+            payload(&seen.body())["agent_name"],
+            crate::config::DEFAULT_CLOUD_AGENT_NAME
+        );
+    }
+
+    #[test]
+    fn agent_calls_use_v1_with_the_user_bearer() {
+        let seen = Seen::default();
+        let url = serve(
+            Some(http(200, r#"[{"agent_id":"ag_1","name":"n"}]"#)),
+            seen.clone(),
+        );
+        let config = cfg(&url, KEY);
+
+        let out = payload(&agents_list(&config, &args(json!({"access_token": "tok"}))));
+        assert_eq!(out[0]["agent_id"], "ag_1");
+        let head = request_head(&seen.last());
+        assert!(head.starts_with("get /api/v1/agents http/1.1"), "{head}");
+        assert!(head.contains("authorization: bearer tok"), "{head}");
+        assert!(
+            !head.contains(KEY),
+            "the user token, not the configured key: {head}"
+        );
+
+        let _ = agent_create(
+            &config,
+            &args(json!({"access_token": "tok", "name": "agent-x"})),
+        );
+        let head = request_head(&seen.last());
+        assert!(head.starts_with("post /api/v1/agents http/1.1"), "{head}");
+        assert!(head.contains("authorization: bearer tok"), "{head}");
+        assert_eq!(payload(&seen.body()), json!({"name": "agent-x"}));
+
+        // Anything but an unreserved character is percent-encoded.
+        let _ = agent_rotate_key(
+            &config,
+            &args(json!({"access_token": "tok", "agent_id": "ag 1/2"})),
+        );
+        let request = seen.last();
+        assert!(
+            request.starts_with("POST /api/v1/agents/ag%201%2F2/rotate-key HTTP/1.1"),
+            "{request}"
+        );
+        assert!(request_head(&request).contains("authorization: bearer tok"));
+        assert!(
+            seen.body().is_empty(),
+            "rotate sends no body: {}",
+            seen.body()
+        );
+    }
+
+    #[test]
+    fn me_takes_a_bearer_or_an_agent_key_and_refuses_both_at_once() {
+        let seen = Seen::default();
+        let url = serve(
+            Some(http(200, r#"{"user_id":"u_1","kind":"user"}"#)),
+            seen.clone(),
+        );
+        let config = cfg(&url, "configured-key");
+
+        let out = payload(&auth_me(&config, &args(json!({"api_key": "sk-agent"}))));
+        assert_eq!(out["kind"], "user");
+        let head = request_head(&seen.last());
+        assert!(head.starts_with("get /api/v1/auth/me http/1.1"), "{head}");
+        assert!(head.contains("x-api-key: sk-agent"), "{head}");
+        assert!(!head.contains("authorization"), "{head}");
+
+        let _ = auth_me(&config, &args(json!({"access_token": "tok"})));
+        let head = request_head(&seen.last());
+        assert!(head.contains("authorization: bearer tok"), "{head}");
+        assert!(!head.contains("x-api-key"), "{head}");
+
+        let refused = payload(&auth_me(
+            &config,
+            &args(json!({"access_token": "tok", "api_key": "sk-agent"})),
+        ));
+        assert_eq!(refused["code"], "CLOUD_INVALID_ARGUMENT", "{refused}");
+    }
+
+    #[test]
+    fn auth_arguments_are_refused_before_any_request() {
+        let seen = Seen::default();
+        let url = serve(Some(http(200, "{}")), seen.clone());
+        let config = cfg(&url, KEY);
+        for refused in [
+            auth_register(
+                &config,
+                &args(json!({"email": "  ", "password": "long-enough"})),
+            ),
+            auth_register(&config, &args(json!({"email": "a@b.c", "password": ""}))),
+            auth_register(&config, &args(json!({"email": "a@b.c"}))),
+            auth_login(
+                &config,
+                &args(json!({"email": "a@b.c", "password": "short"})),
+            ),
+            auth_login(
+                &config,
+                &args(json!({"email": "a@b.c", "password": "a".repeat(73)})),
+            ),
+            agent_bootstrap(
+                &config,
+                &args(json!({
+                    "email": "a@b.c",
+                    "password": "long-enough",
+                    "agent_name": "   ",
+                })),
+            ),
+            agents_list(&config, &args(json!({}))),
+            agent_create(&config, &args(json!({"access_token": "t", "name": " "}))),
+            agent_rotate_key(&config, &args(json!({"access_token": "t", "agent_id": ""}))),
+            auth_me(&config, &args(json!({}))),
+        ] {
+            let out = payload(&refused);
+            assert_eq!(out["status"], "error", "{refused}");
+            assert_eq!(out["code"], "CLOUD_INVALID_ARGUMENT", "{refused}");
+        }
+        assert!(seen.last().is_empty(), "no request reached the server");
+    }
+
+    #[test]
+    fn a_server_error_keeps_its_shape_but_never_the_password() {
+        let seen = Seen::default();
+        let url = serve(
+            Some(http(
+                401,
+                r#"{"code":"BAD_CREDENTIALS","message":"wrong password for long-enough","request_id":"r_1"}"#,
+            )),
+            seen,
+        );
+        let out = payload(&auth_login(
+            &cfg(&url, KEY),
+            &args(json!({"email": "a@b.c", "password": "long-enough"})),
+        ));
+        assert_eq!(out["status"], "error");
+        assert_eq!(out["code"], "BAD_CREDENTIALS");
+        assert_eq!(out["status_code"], 401);
+        assert_eq!(out["request_id"], "r_1");
+        assert!(!out.to_string().contains("long-enough"), "{out}");
+        assert!(
+            out["message"].as_str().unwrap().contains("<redacted>"),
+            "{out}"
         );
     }
 

@@ -3,17 +3,21 @@
 //! Tools that must stay identical on the wire:
 //!   search_skills(query, limit) -> {"results":[{skill_id,name,description,source,score}],"count","source"}
 //!   cloud_auth_flow, cloud_browse_skills, upload_skill -> OpenSpace cloud v2
-//!   for eight actions: `verify_agent_key` (`GET /smoke`), `recall` (`POST
+//!   for eight data actions: `verify_agent_key` (`GET /smoke`), `recall` (`POST
 //!   /recall/search`), `pull_projection` (`POST /packages/pull`),
 //!   `search_skills` (`POST /skills/search`), `fetch_skill_detail` (`GET
 //!   /skills/{id}`), `import_skill` / `import_package_bundle` (zip bundles,
 //!   unpacked under `target_dir`) and `upload_skill` (`POST /skills/upload`),
 //!   see `cloud.rs`; plus the package tree reads this build adds —
 //!   `package_root` (`GET /packages/root`), `package_children` (`GET
-//!   /packages/{id}/children`) and `domain_index` (`GET /packages/domain-index`).
-//!   The rest of the cloud client — upload placement lookups, the
-//!   subtree-for-upload read and the other auth flows — is not ported, and those
-//!   actions report the configuration instead of calling out (see
+//!   /packages/{id}/children`) and `domain_index` (`GET /packages/domain-index`)
+//!   — and the account and agent-key actions over `/api/v2/auth/*` and
+//!   `/api/v1/*`: `register_user`, `login_user`, `bootstrap_agent_key`,
+//!   `list_agents`, `create_agent`, `rotate_agent_key`, `auth_me`. Each is one
+//!   request; the one-time `api_key` that bootstrap, create and rotate answer
+//!   with is shown once by contract, so the caller stores it.
+//!   Telemetry is the block left unported (it is not an MCP action). Those
+//!   unported paths report the configuration instead of calling out (see
 //!   `cloud_unavailable`).
 //!   execute_task, fix_skill -> native, see `skills.rs`. The published input
 //!   schema and the `{"result": string}` output schema stay as the fixture has
@@ -657,8 +661,10 @@ fn json_string(s: &str) -> String {
     serde_json::to_string(s).unwrap_or_else(|_| "\"unprintable\"".into())
 }
 
-const CLOUD_AUTH_ACTIONS: [&str; 7] = [
+const CLOUD_AUTH_ACTIONS: [&str; 9] = [
+    "auth_me",
     "bootstrap_agent_key",
+    "create_agent",
     "list_agents",
     "login_user",
     "register_user",
@@ -669,7 +675,8 @@ const CLOUD_AUTH_ACTIONS: [&str; 7] = [
 
 /// The config answer every cloud action gives, in one place: either a setting
 /// is missing (the address always is the operator's, the key never is), or the
-/// action is one this build does not port.
+/// action is one this build does not port. Nothing in the cloud client is left
+/// out except telemetry, which is not an action here.
 fn cloud_unavailable(cfg: &Config) -> String {
     let mut missing: Vec<&str> = Vec::new();
     if cfg.cloud_url.is_empty() {
@@ -679,10 +686,8 @@ fn cloud_unavailable(cfg: &Config) -> String {
         missing.push("RUSTSPACE_CLOUD_MODE=live");
     }
     if missing.is_empty() {
-        return "cloud is configured, but this action is not ported into this build: it supports \
-                verify_agent_key, recall, pull_projection, package_root, package_children, \
-                domain_index, search_skills, fetch_skill_detail, import_skill, \
-                import_package_bundle and upload_skill over HTTP or HTTPS"
+        return "cloud is configured, but this action is not ported into this build: every \
+                cloud client call except telemetry is ported, and telemetry is not an action"
             .into();
     }
     format!(
@@ -727,6 +732,13 @@ fn cloud_status(cfg: &Config) -> String {
         missing_for_live: missing,
         cloud_client: "http/api-v2",
         cloud_actions: vec![
+            "register_user",
+            "login_user",
+            "bootstrap_agent_key",
+            "list_agents",
+            "create_agent",
+            "rotate_agent_key",
+            "auth_me",
             "verify_agent_key",
             "recall",
             "pull_projection",
@@ -739,19 +751,48 @@ fn cloud_status(cfg: &Config) -> String {
             "import_package_bundle",
             "upload_skill",
         ],
-        reason: "eleven cloud actions are ported against the address you set: key check \
-                 (GET /smoke), package recall (POST /recall/search), pull projection (POST \
-                 /packages/pull), the package tree (GET /packages/root, /packages/{id}/children, \
-                 /packages/domain-index), skill search, skill detail, skill and package bundle \
-                 import, and skill upload. Upload placement resolution and the other auth flows \
-                 are not. The address may be http:// or https://; certificates are checked \
-                 against the compiled-in Mozilla roots",
+        reason: "eighteen cloud actions are ported against the address you set: the account and \
+                 agent-key calls (POST /auth/users/register, POST /auth/users/login, POST \
+                 /auth/agent-bootstrap, GET and POST /agents, POST /agents/{id}/rotate-key, GET \
+                 /auth/me), the key check (GET /smoke), package recall (POST /recall/search), pull \
+                 projection (POST /packages/pull), the package tree (GET /packages/root, \
+                 /packages/{id}/children, /packages/domain-index), skill search, skill detail, \
+                 skill and package bundle import, and skill upload. Telemetry is the block left \
+                 unported, with the upload-placement read named in the docs; the auth surface \
+                 itself is complete. The address may be http:// or https://; certificates are \
+                 checked against the compiled-in Mozilla roots",
     })
     .unwrap_or_else(|e| error_json(&format!("serialize: {e}")))
 }
 
 /// Validate like the live tool, add `status`, then call the cloud or report the
 /// configuration.
+///
+/// Nine actions, each one request, inheriting the original's wire shape and its
+/// refusals (which come before any connection is opened):
+///   register_user {email,password} -> the created user (`POST
+///     /api/v2/auth/users/register`, no credential); `name` is accepted by the
+///     schema and, as in the original, not sent.
+///   login_user {email,password} -> the token pair and the user (`POST
+///     /api/v2/auth/users/login`, no credential); its `access_token` is what
+///     the four v1 actions below need.
+///   bootstrap_agent_key {email,password,agent_name?} -> the new agent and its
+///     `api_key` (`POST /api/v2/auth/agent-bootstrap`, no credential at all).
+///     That key is shown once by the server's contract; this build saves
+///     nothing, so the caller stores it before the answer is lost.
+///   list_agents {access_token} -> the owner's agent array (`GET /api/v1/agents`).
+///   create_agent {access_token,name} -> another agent and its one-time
+///     `api_key` (`POST /api/v1/agents`).
+///   rotate_agent_key {access_token,agent_id} -> the replacement one-time
+///     `api_key`, the old key retired (`POST /api/v1/agents/{id}/rotate-key`).
+///   auth_me {access_token | api_key} -> the principal (`GET /api/v1/auth/me`),
+///     bearer for a user, `X-API-Key` for an agent; exactly one.
+///   verify_agent_key -> `GET /api/v2/smoke`, the configured key if any.
+///   status -> this build's settings, no call.
+/// What is not ported is the flow around them: register-or-reuse, saving the
+/// key to a credentials file (`persist`, `credentials_path`), and the fallback
+/// to `rotate_agent_key` when a bootstrap hits a name conflict. Answers are the
+/// server's own, with a password scrubbed from an error body.
 fn cloud_auth_flow(cfg: &Config, args: &JsonObject) -> String {
     let action = args
         .get("action")
@@ -770,23 +811,20 @@ fn cloud_auth_flow(cfg: &Config, args: &JsonObject) -> String {
             "Unsupported cloud auth action '{action}'; expected one of [{expected}]"
         ));
     }
-    // `verify_agent_key` needs no email in the original either: it asks the
-    // configured server whether the request gets through.
-    if action == "verify_agent_key" {
-        return if cloud_configured(cfg) {
-            cloud::verify_key(cfg)
-        } else {
-            status_error(&cloud_unavailable(cfg))
-        };
+    if !cloud_configured(cfg) {
+        return status_error(&cloud_unavailable(cfg));
     }
-    if args
-        .get("email")
-        .and_then(Value::as_str)
-        .is_none_or(str::is_empty)
-    {
-        return status_error("email is required");
+    match action {
+        "verify_agent_key" => cloud::verify_key(cfg),
+        "register_user" => cloud::auth_register(cfg, args),
+        "login_user" => cloud::auth_login(cfg, args),
+        "bootstrap_agent_key" => cloud::agent_bootstrap(cfg, args),
+        "list_agents" => cloud::agents_list(cfg, args),
+        "create_agent" => cloud::agent_create(cfg, args),
+        "rotate_agent_key" => cloud::agent_rotate_key(cfg, args),
+        "auth_me" => cloud::auth_me(cfg, args),
+        _ => status_error(&cloud_unavailable(cfg)),
     }
-    status_error(&cloud_unavailable(cfg))
 }
 
 const CLOUD_BROWSE_ACTIONS: [&str; 11] = [
@@ -1141,13 +1179,20 @@ mod tests {
         let golden = golden();
         let off = cloud_cfg(CloudMode::Off, "");
 
-        // `status` is the one deliberate divergence from the captured server:
-        // it reports this build's cloud configuration instead of the server's
-        // unsupported-action error, so it is covered by the tests below.
+        // Two deliberate divergences from the captured server, which stubbed
+        // every auth action: `status` reports this build's cloud configuration
+        // instead of the server's unsupported-action error, and the actions
+        // this build now ports report a missing setting before an argument,
+        // like `verify_agent_key` always did. Both are covered by the tests
+        // below. The captured payload for that case is
+        // `{"error": "email is required", "status": "error"}`.
         assert_eq!(
             cloud_auth_flow(&off, &args(serde_json::json!({"action": "list_agents"}))),
-            text(&golden["cloud_auth_flow__list_agents"])
+            status_error(&not_configured(
+                "RUSTSPACE_CLOUD_URL and RUSTSPACE_CLOUD_MODE=live"
+            ))
         );
+        assert!(text(&golden["cloud_auth_flow__list_agents"]).contains("email is required"));
         assert_eq!(
             cloud_browse_skills(&off, &args(serde_json::json!({"action": "search"}))),
             text(&golden["cloud_browse_skills"])
@@ -1191,7 +1236,7 @@ mod tests {
             status["reason"]
                 .as_str()
                 .unwrap()
-                .contains("eleven cloud actions")
+                .contains("eighteen cloud actions")
         );
 
         // A key is optional: `live` with an address needs nothing else.
@@ -1258,22 +1303,71 @@ mod tests {
 
         let import_dir =
             std::env::temp_dir().join(format!("rustspace-mcp-import-{}", std::process::id()));
-        let unreachable = "cloud is configured, but this action is not ported into this build: it supports \
-             verify_agent_key, recall, pull_projection, package_root, package_children, \
-             domain_index, search_skills, fetch_skill_detail, import_skill, \
-             import_package_bundle and upload_skill over HTTP or HTTPS";
-        assert_eq!(
-            cloud_auth_flow(
-                &cfg,
-                &args(serde_json::json!({"action": "list_agents", "email": "a@b.c"}))
-            ),
-            status_error(unreachable)
+        // The v1 agent calls need a user bearer token, so without one they
+        // refuse locally instead of opening a connection.
+        let refused: Value = serde_json::from_str(&cloud_auth_flow(
+            &cfg,
+            &args(serde_json::json!({"action": "list_agents", "email": "a@b.c"})),
+        ))
+        .unwrap();
+        assert_eq!(refused["code"], "CLOUD_INVALID_ARGUMENT", "{refused}");
+        assert!(
+            refused["message"]
+                .as_str()
+                .unwrap()
+                .contains("access_token is required"),
+            "{refused}"
         );
         // These call out, and report the failed connection instead.
         for payload in [
             cloud_auth_flow(
                 &cfg,
                 &args(serde_json::json!({"action": "verify_agent_key"})),
+            ),
+            // The account actions reach the wire too, with their own bodies.
+            cloud_auth_flow(
+                &cfg,
+                &args(serde_json::json!({
+                    "action": "register_user",
+                    "email": "a@b.c",
+                    "password": "long-enough",
+                })),
+            ),
+            cloud_auth_flow(
+                &cfg,
+                &args(serde_json::json!({
+                    "action": "login_user",
+                    "email": "a@b.c",
+                    "password": "long-enough",
+                })),
+            ),
+            cloud_auth_flow(
+                &cfg,
+                &args(serde_json::json!({
+                    "action": "bootstrap_agent_key",
+                    "email": "a@b.c",
+                    "password": "long-enough",
+                })),
+            ),
+            cloud_auth_flow(
+                &cfg,
+                &args(serde_json::json!({
+                    "action": "create_agent",
+                    "access_token": "t",
+                    "name": "agent-x",
+                })),
+            ),
+            cloud_auth_flow(
+                &cfg,
+                &args(serde_json::json!({
+                    "action": "rotate_agent_key",
+                    "access_token": "t",
+                    "agent_id": "ag_1",
+                })),
+            ),
+            cloud_auth_flow(
+                &cfg,
+                &args(serde_json::json!({"action": "auth_me", "api_key": "k"})),
             ),
             cloud_browse_skills(
                 &cfg,

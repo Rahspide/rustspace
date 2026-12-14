@@ -264,17 +264,17 @@ Example response text:
 
 ## Cloud compatibility tools
 
-Settings are `RUSTSPACE_CLOUD_URL` (the address), `RUSTSPACE_CLOUD_API_KEY` (optional), `RUSTSPACE_CLOUD_AGENT_NAME`, and `RUSTSPACE_CLOUD_MODE`. The address is not baked in and no service is implied: you run the server, you name it. The wire protocol is compatible with the OpenSpace cloud API v2 — the original project's service is the source of the protocol only, and nothing here points at it. This build ports eleven actions: the key check, package recall and pull, the package tree, the skill search, the skill detail, the skill and package bundle import, and the skill upload. `cloud_auth_flow` with action `status` reports the configured mode and what is still missing.
+Settings are `RUSTSPACE_CLOUD_URL` (the address), `RUSTSPACE_CLOUD_API_KEY` (optional), `RUSTSPACE_CLOUD_AGENT_NAME`, and `RUSTSPACE_CLOUD_MODE`. The address is not baked in and no service is implied: you run the server, you name it. The wire protocol is compatible with the OpenSpace cloud API — the original project's service is the source of the protocol only, and nothing here points at it. This build ports eighteen actions: the account and agent-key calls, the key check, package recall and pull, the package tree, the skill search, the skill detail, the skill and package bundle import, and the skill upload. Telemetry is the one block left out. `cloud_auth_flow` with action `status` reports the configured mode and what is still missing.
 
 `RUSTSPACE_CLOUD_URL` is required for any call, and the API key is not: a server of your own may want no credential. With mode `off` or no URL, every cloud action stops at `cloud is not configured: set RUSTSPACE_CLOUD_URL and RUSTSPACE_CLOUD_MODE=live (see docs/CONFIGURATION.md); the API key is optional and the address is yours to choose` (only the missing settings are named) and no request leaves the process.
 
-The base URL may be `http://` or `https://`; the client appends `/api/v2`. HTTPS presents the host as SNI (an IP literal sends none), verifies the chain against the Mozilla roots compiled into the binary (`webpki-roots`), and stops with a message naming the TLS failure when verification does not pass:
+The base URL may be `http://` or `https://`; the client appends `/api/v2` for the reads and the sign-in endpoints and `/api/v1` for the agent calls. HTTPS presents the host as SNI (an IP literal sends none), verifies the chain against the Mozilla roots compiled into the binary (`webpki-roots`), and stops with a message naming the TLS failure when verification does not pass:
 
 ```json
 {"status":"error","code":"CLOUD_UNAVAILABLE","message":"TLS refused by cloud.example:443: invalid peer certificate: UnknownIssuer","retryable":true}
 ```
 
-Every call carries `User-Agent: RustSpace-Client/0.1` and `Accept: application/json`; `X-API-Key: <RUSTSPACE_CLOUD_API_KEY>` is sent only when the key is set, and a call without a key carries no authorization header at all. JSON bodies add `Content-Type: application/json`. The key is never logged, echoed, or returned: only `api_key_configured` and `key_configured` report its presence. JSON calls time out after 30 seconds.
+Every call carries `User-Agent: RustSpace-Client/0.1` and `Accept: application/json`; `X-API-Key: <RUSTSPACE_CLOUD_API_KEY>` is sent only when the key is set, and a call without a key carries no authorization header at all. The three sign-in endpoints are the exception: they send no credential of any kind, not even a configured key. The agent calls send `Authorization: Bearer <access_token>` from `login_user`, or `X-API-Key: <agent api_key>` for `auth_me`. JSON bodies add `Content-Type: application/json`. The key and the password are never logged, echoed, or returned: only `api_key_configured` and `key_configured` report the key's presence, and an error body that echoed the password gets it replaced with `<redacted>`. JSON calls time out after 30 seconds.
 
 A server error keeps its own shape: `status: "error"`, `status_code`, plus whichever of `code` (`code`, `error_code`, `error`, `type`), `message` (`message` or `detail`), `retryable`, `field_errors`, `suggested_action`, and `request_id` (`request_id`, `trace_id`, or the `X-Request-ID` header) the body or headers carry. `retryable` defaults to `true` for a 5xx. A local failure (connection refused, timeout, non-JSON body) reports `code: "CLOUD_UNAVAILABLE"` or `"CLOUD_NON_JSON_RESPONSE"` with a message naming the cause.
 
@@ -291,9 +291,39 @@ A server error keeps its own shape: `status: "error"`, `status_code`, plus which
 | `persist` | boolean | No | `true` |
 | `credentials_path` | string or null | No | `null` |
 
-The `status` action reports the configured mode, whether a URL and a key are set, the agent name, the settings still missing for `live` (`RUSTSPACE_CLOUD_URL` first, `RUSTSPACE_CLOUD_MODE=live` second), and which cloud actions this build ports. The only other action that calls out is `verify_agent_key`, which sends `GET /api/v2/smoke` to the configured address, with the key only if one is set, and needs no `email`.
+The `status` action reports the configured mode, whether a URL and a key are set, the agent name, the settings still missing for `live` (`RUSTSPACE_CLOUD_URL` first, `RUSTSPACE_CLOUD_MODE=live` second), and which cloud actions this build ports.
 
-A successful check returns:
+#### Account and agent keys
+
+Seven actions call the account API, each as one request. The first three are `/api/v2/auth/*` and present no credential; the other four are `/api/v1` with a user bearer token from `login_user`. They add two arguments beyond the table above, because the captured schema has no place for them: `access_token` (the `access_token` a login returned) and `api_key` (an agent key, for `auth_me` only).
+
+| Action | Request | Returns |
+|---|---|---|
+| `register_user` | `POST /api/v2/auth/users/register` with `{email,password}` | the created user; `name` is accepted by the schema and, as in the original, not sent |
+| `login_user` | `POST /api/v2/auth/users/login` with `{email,password}` | the token pair and the user; its `access_token` is what the four agent actions need |
+| `bootstrap_agent_key` | `POST /api/v2/auth/agent-bootstrap` with `{email,password,agent_name}` | the owner and a new agent with its **one-time** `api_key` |
+| `list_agents` | `GET /api/v1/agents`, bearer | the owner's agent array |
+| `create_agent` | `POST /api/v1/agents` with `{name}`, bearer | another agent and its **one-time** `api_key` |
+| `rotate_agent_key` | `POST /api/v1/agents/{agent_id}/rotate-key`, bearer | the replacement **one-time** `api_key`; the old one is retired |
+| `auth_me` | `GET /api/v1/auth/me`, bearer or `X-API-Key` | the principal the credential belongs to |
+
+```json
+{"action":"bootstrap_agent_key","email":"a@b.c","password":"correct horse","agent_name":"my-agent"}
+```
+
+The `api_key` in a bootstrap, create or rotate answer is the only copy: the server shows it once, and this build stores nothing — set `RUSTSPACE_CLOUD_API_KEY` to it yourself if the cloud calls should use it. A bootstrap answer carries the owner and the agent beside the key; `list_agents` never carries a key at all.
+
+Validation happens before any connection opens. `email` is trimmed and must not be empty; `password` is `8` to `72` characters and is otherwise sent untouched; `agent_name` defaults to `RUSTSPACE_CLOUD_AGENT_NAME`, and an explicit blank is refused; `name`, `agent_id` and `access_token` must be non-empty. A refusal is `{"status":"error","code":"CLOUD_INVALID_ARGUMENT","message":"...","retryable":false}`. An `agent_id` is percent-encoded the way `urllib.parse.quote(value, safe="")` encodes it, so `ag 1/2` asks `POST /api/v1/agents/ag%201%2F2/rotate-key`.
+
+Answers are the server's own payload, unchanged. An error keeps its shape and gets the password replaced with `<redacted>`, so a server that echoes a bad password still cannot put it in a transcript:
+
+```json
+{"status":"error","status_code":401,"code":"BAD_CREDENTIALS","message":"wrong password for <redacted>","request_id":"r_1"}
+```
+
+What is not ported is the flow around these calls: register-or-reuse when the email exists, saving the key to a credentials file (`persist`, `credentials_path`), and the fallback to `rotate_agent_key` when a bootstrap reports a name conflict. Run the steps yourself: `login_user`, then `list_agents`, then `rotate_agent_key`.
+
+`verify_agent_key` sends `GET /api/v2/smoke` to the configured address, with the key only if one is set, and needs no `email`. A successful check returns:
 
 ```json
 {"status":"success","action":"verify_agent_key","ok":true,"method":"v2_smoke","key_configured":true,"response_code":200,"body":"{\"principal\":{\"agent_id\":\"agent_01\"}}"}
@@ -305,7 +335,7 @@ A successful check returns:
 {"status":"error","action":"verify_agent_key","ok":false,"message":"сервер отклонил запрос (401/403): the server rejected the request; set RUSTSPACE_CLOUD_API_KEY if it requires one","key_configured":false,"response_code":401,"response":{"status":"error","status_code":401,"code":"UNAUTHORIZED","message":"denied"}}
 ```
 
-Any other status or a dead connection returns the error payload described above. An unsupported action returns a `status: "error"` payload listing valid actions. The remaining actions — `bootstrap_agent_key`, `list_agents`, `login_user`, `register_user`, `rotate_agent_key` — still validate `email` (empty returns `email is required`) and then report `cloud is configured, but this action is not ported into this build: it supports verify_agent_key, recall, pull_projection, package_root, package_children, domain_index, search_skills, fetch_skill_detail, import_skill, import_package_bundle and upload_skill over HTTP or HTTPS`. Password, name, agent, persistence, and credentials-path values are not used.
+Any other status or a dead connection returns the error payload described above. An unsupported action returns a `status: "error"` payload listing valid actions. `persist` and `credentials_path` are accepted by the schema and not used: nothing is written outside the answer.
 
 Example request:
 
@@ -481,7 +511,7 @@ It is written after a successful `import_skill` or `import_package_bundle`: `syn
 
 A skill bundle is bound as one skill (its cloud id is the requested one). A package bundle is bound per directory under `skills/`, each named after its cloud skill id — the layout the original client writes and reads. A bundle with neither shape binds nothing.
 
-The table makes `fix` and `derive` uploads work: `parent_local_skill_ids` are resolved through it to `requested_parent_cloud_skill_ids` on the wire. Without a row the upload still stops with `CLOUD_PARENT_IDS_UNRESOLVED`, now listing `missing_parent_local_skill_ids`, and the fix is to import or upload the parent first. Still missing: telemetry, the account actions, and the `.cloud_skill.json`/`.upload_meta.json` sidecars the original writes next to an imported skill.
+The table makes `fix` and `derive` uploads work: `parent_local_skill_ids` are resolved through it to `requested_parent_cloud_skill_ids` on the wire. Without a row the upload still stops with `CLOUD_PARENT_IDS_UNRESOLVED`, now listing `missing_parent_local_skill_ids`, and the fix is to import or upload the parent first. Still missing: telemetry, the upload-placement read, and the `.cloud_skill.json`/`.upload_meta.json` sidecars the original writes next to an imported skill. The account and agent-key actions are ported (see above).
 
 ### `upload_skill`
 
