@@ -29,3 +29,5 @@ webpki-roots = "1.0"
 # Self-signed certificate for the TLS refusal test: a dev dependency, so the
 # release binary and the image stay unchanged.
 rcgen = "0.14"
+# `oneshot` for the MCP router tests: drive the axum app without a socket.
+tower = { version = "0.5.3", features = ["util"] }

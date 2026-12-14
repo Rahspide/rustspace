@@ -51,7 +51,8 @@ use rmcp::model::{
 };
 use rmcp::service::{RequestContext, RoleServer};
 use rmcp::transport::streamable_http_server::{
-    StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
+    StreamableHttpServerConfig, StreamableHttpService,
+    session::{SessionManager, local::LocalSessionManager},
 };
 use serde_json::Value;
 use std::future::IntoFuture;
@@ -95,9 +96,19 @@ pub async fn serve(cfg: Config, db_path: PathBuf) -> Result<()> {
         None
     };
     tracing::info!("mcp on http://{}/mcp", cfg.mcp_addr);
-    let app = mcp_router(handler.clone(), allowed_hosts.clone(), token);
+    // One session store for both listeners: a session is created on whichever
+    // address the client reached first, and every request that follows may
+    // arrive on either. Two managers would make each listener reject the
+    // other's sessions.
+    let sessions = Arc::new(LocalSessionManager::default());
+    let app = mcp_router(
+        handler.clone(),
+        sessions.clone(),
+        allowed_hosts.clone(),
+        token,
+    );
     if let Some(internal) = internal {
-        let internal_app = mcp_router(handler, allowed_hosts, None);
+        let internal_app = mcp_router(handler, sessions, allowed_hosts, None);
         tokio::try_join!(
             axum::serve(listener, app).into_future(),
             axum::serve(internal, internal_app).into_future()
@@ -108,13 +119,24 @@ pub async fn serve(cfg: Config, db_path: PathBuf) -> Result<()> {
     Ok(())
 }
 
-fn mcp_router(handler: Arc<Mcp>, allowed_hosts: Vec<String>, token: Option<String>) -> Router {
+fn mcp_router(
+    handler: Arc<Mcp>,
+    sessions: Arc<LocalSessionManager>,
+    allowed_hosts: Vec<String>,
+    token: Option<String>,
+) -> Router {
     let service: StreamableHttpService<Mcp, LocalSessionManager> = StreamableHttpService::new(
         move || Ok((*handler).clone()),
-        Default::default(),
+        sessions.clone(),
         StreamableHttpServerConfig::default().with_allowed_hosts(allowed_hosts),
     );
-    let mut mcp = Router::new().route_service("/mcp", service);
+    let mut mcp =
+        Router::new()
+            .route_service("/mcp", service)
+            .layer(middleware::from_fn_with_state(
+                sessions,
+                reject_unknown_session,
+            ));
     if let Some(token) = token {
         mcp = mcp.layer(middleware::from_fn_with_state(
             Arc::new(token),
@@ -122,6 +144,58 @@ fn mcp_router(handler: Arc<Mcp>, allowed_hosts: Vec<String>, token: Option<Strin
         ));
     }
     mcp.route("/healthz", get(healthz))
+}
+
+/// An `Mcp-Session-Id` this process does not know (expired, or from a restarted
+/// server) gets 404 from rmcp with a plain-text body, which a JSON-RPC client
+/// reads as "no answer". Keep the 404 the MCP spec asks for and put a JSON-RPC
+/// error, echoing the caller's id, in the body.
+///
+/// ponytail: a known session costs one extra header read; an unknown one costs
+/// reading the request body, capped at 4 MiB. Lift the cap if a tool ever takes
+/// a larger payload.
+async fn reject_unknown_session(
+    State(sessions): State<Arc<LocalSessionManager>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    // rmcp reads the id before touching the body, so a request without one is
+    // never rejected here.
+    let Some(session_id) = request
+        .headers()
+        .get("mcp-session-id")
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned)
+    else {
+        return next.run(request).await;
+    };
+    if matches!(
+        sessions.has_session(&Arc::from(session_id.as_str())).await,
+        Ok(true)
+    ) {
+        return next.run(request).await;
+    }
+    let id = axum::body::to_bytes(request.into_body(), 4 * 1024 * 1024)
+        .await
+        .ok()
+        .and_then(|body| serde_json::from_slice::<Value>(&body).ok())
+        .and_then(|body| body.get("id").cloned())
+        .unwrap_or(Value::Null);
+    (
+        StatusCode::NOT_FOUND,
+        Json(serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "error": {
+                "code": -32000,
+                "message": format!(
+                    "Session not found: {session_id} is unknown to this server. \
+                     Send initialize without Mcp-Session-Id to start a new session."
+                ),
+            },
+        })),
+    )
+        .into_response()
 }
 
 async fn require_bearer(
@@ -625,12 +699,20 @@ fn json_string(s: &str) -> String {
 mod tests {
     use super::*;
 
+    pub(super) const INIT: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}"#;
+    pub(super) const LIST: &str = r#"{"jsonrpc":"2.0","id":7,"method":"tools/list","params":{}}"#;
+
     #[tokio::test]
     async fn external_auth_and_internal_listener() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-        async fn request(addr: std::net::SocketAddr, path: &str, auth: Option<&str>) -> String {
-            let body = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}"#;
+        async fn request(
+            addr: std::net::SocketAddr,
+            path: &str,
+            auth: Option<&str>,
+            session: Option<&str>,
+            body: &str,
+        ) -> String {
             let (method, body) = if path == "/healthz" {
                 ("GET", "")
             } else {
@@ -640,8 +722,11 @@ mod tests {
             let authorization = auth
                 .map(|value| format!("Authorization: {value}\r\n"))
                 .unwrap_or_default();
+            let session = session
+                .map(|value| format!("mcp-session-id: {value}\r\n"))
+                .unwrap_or_default();
             let request = format!(
-                "{method} {path} HTTP/1.1\r\nHost: localhost\r\nAccept: application/json, text/event-stream\r\nContent-Type: application/json\r\n{authorization}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                "{method} {path} HTTP/1.1\r\nHost: localhost\r\nAccept: application/json, text/event-stream\r\nContent-Type: application/json\r\n{authorization}{session}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
                 body.len()
             );
             stream.write_all(request.as_bytes()).await.unwrap();
@@ -659,13 +744,20 @@ mod tests {
         let external_addr = external.local_addr().unwrap();
         let internal = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let internal_addr = internal.local_addr().unwrap();
-        let external_app = mcp_router(handler.clone(), hosts.clone(), Some("test-token".into()));
-        let internal_app = mcp_router(handler, hosts, None);
+        // Both listeners share one session store, exactly as `serve` wires them.
+        let sessions = Arc::new(LocalSessionManager::default());
+        let external_app = mcp_router(
+            handler.clone(),
+            sessions.clone(),
+            hosts.clone(),
+            Some("test-token".into()),
+        );
+        let internal_app = mcp_router(handler, sessions, hosts, None);
         let external_task =
             tokio::spawn(async move { axum::serve(external, external_app).await.unwrap() });
         let internal_task =
             tokio::spawn(async move { axum::serve(internal, internal_app).await.unwrap() });
-        let missing = request(external_addr, "/mcp", None).await;
+        let missing = request(external_addr, "/mcp", None, None, INIT).await;
         assert!(missing.starts_with("HTTP/1.1 401"), "{missing}");
         assert!(
             missing
@@ -673,25 +765,42 @@ mod tests {
                 .contains("www-authenticate: bearer")
         );
         assert!(
-            request(external_addr, "/mcp", Some("Bearer wrong"))
+            request(external_addr, "/mcp", Some("Bearer wrong"), None, INIT)
                 .await
                 .starts_with("HTTP/1.1 401")
         );
         assert!(
-            request(external_addr, "/mcp", Some("Bearer test-token"))
+            request(external_addr, "/mcp", Some("Bearer test-token"), None, INIT)
                 .await
                 .starts_with("HTTP/1.1 200")
         );
         assert!(
-            request(external_addr, "/healthz", None)
+            request(external_addr, "/healthz", None, None, INIT)
                 .await
                 .starts_with("HTTP/1.1 200")
         );
-        assert!(
-            request(internal_addr, "/mcp", None)
-                .await
-                .starts_with("HTTP/1.1 200")
-        );
+        // A session started without a token on loopback is served on the LAN
+        // listener with one: one server, two addresses.
+        let started = request(internal_addr, "/mcp", None, None, INIT).await;
+        assert!(started.starts_with("HTTP/1.1 200"), "{started}");
+        let session_id = started
+            .lines()
+            .find_map(|line| {
+                line.to_ascii_lowercase()
+                    .starts_with("mcp-session-id:")
+                    .then(|| line.split_once(':').unwrap().1.trim().to_owned())
+            })
+            .unwrap_or_else(|| panic!("no session id in {started}"));
+        let listed = request(
+            external_addr,
+            "/mcp",
+            Some("Bearer test-token"),
+            Some(&session_id),
+            LIST,
+        )
+        .await;
+        assert!(listed.starts_with("HTTP/1.1 200"), "{listed}");
+        assert!(listed.contains("search_skills"), "{listed}");
         external_task.abort();
         internal_task.abort();
     }
@@ -846,5 +955,122 @@ mod tests {
         assert_eq!(page["total"], 2);
         assert_eq!(page["items"][0]["name"], "b");
         assert_eq!(page["items"][0]["is_active"], true);
+    }
+}
+
+#[cfg(test)]
+mod session_tests {
+    use super::tests::{INIT, LIST};
+    use super::*;
+    use axum::body::Body;
+    use std::path::PathBuf;
+    use tower::ServiceExt;
+
+    /// One listener as `serve-mcp` builds it. `Config::from_env` is enough: the
+    /// two methods under test never reach the store.
+    fn listener(sessions: &Arc<LocalSessionManager>) -> Router {
+        let cfg = Config::from_env();
+        let handler = Arc::new(Mcp {
+            cfg: Arc::new(cfg),
+            db_path: Arc::new(PathBuf::from("/nonexistent/index.db")),
+        });
+        mcp_router(
+            handler,
+            sessions.clone(),
+            vec!["127.0.0.1".into(), "192.168.1.134".into()],
+            None,
+        )
+    }
+
+    fn post(session: Option<&str>, body: &str) -> Request {
+        let mut request = Request::post("/mcp")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::ACCEPT, "application/json, text/event-stream")
+            // rmcp validates these once a session exists (2025-06-18 spec).
+            .header("mcp-protocol-version", "2025-03-26")
+            // `oneshot` bypasses hyper, so the Host rmcp validates must be set.
+            .header(header::HOST, "127.0.0.1");
+        if let Some(session) = session {
+            request = request.header("mcp-session-id", session);
+        }
+        request.body(Body::from(body.to_owned())).unwrap()
+    }
+
+    async fn body_bytes(response: Response) -> Vec<u8> {
+        axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .unwrap()
+            .to_vec()
+    }
+
+    /// The half of the flow every other test leans on: `initialize` hands out a
+    /// session id, and the next call on that id is served.
+    async fn start_session(app: &Router) -> String {
+        let response = app.clone().oneshot(post(None, INIT)).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let id = response.headers()["mcp-session-id"]
+            .to_str()
+            .unwrap()
+            .to_owned();
+        drop(response);
+        id
+    }
+
+    #[tokio::test]
+    async fn unknown_session_answers_with_a_jsonrpc_error() {
+        let app = listener(&Arc::new(LocalSessionManager::default()));
+        let response = app
+            .oneshot(post(Some("unknown-session"), LIST))
+            .await
+            .unwrap();
+        // 404 is what the MCP spec asks for; the body must still be JSON-RPC.
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
+        let body = body_bytes(response).await;
+        assert!(!body.is_empty(), "an unknown session must not answer empty");
+        let json: Value = serde_json::from_slice(&body).expect("JSON-RPC body");
+        assert_eq!(json["jsonrpc"], "2.0");
+        assert_eq!(json["id"], 7);
+        assert_eq!(json["error"]["code"], -32000);
+        assert!(
+            json["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("Session not found"),
+        );
+    }
+
+    #[tokio::test]
+    async fn session_started_on_the_loopback_listener_serves_the_lan_listener() {
+        let sessions = Arc::new(LocalSessionManager::default());
+        let (loopback, lan) = (listener(&sessions), listener(&sessions));
+        let id = start_session(&loopback).await;
+
+        let response = lan.oneshot(post(Some(&id), LIST)).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = body_bytes(response).await;
+        let body = String::from_utf8_lossy(&body);
+        assert!(body.contains("search_skills"), "tools/list: {body}");
+    }
+
+    #[tokio::test]
+    async fn session_started_on_the_lan_listener_serves_the_loopback_listener() {
+        let sessions = Arc::new(LocalSessionManager::default());
+        let (loopback, lan) = (listener(&sessions), listener(&sessions));
+        let id = start_session(&lan).await;
+
+        let response = loopback.oneshot(post(Some(&id), LIST)).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn initialize_then_tools_list_through_one_listener() {
+        let app = listener(&Arc::new(LocalSessionManager::default()));
+        let id = start_session(&app).await;
+
+        let response = app.oneshot(post(Some(&id), LIST)).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = String::from_utf8_lossy(&body_bytes(response).await).into_owned();
+        assert!(body.contains("execute_task"), "tools/list: {body}");
     }
 }
