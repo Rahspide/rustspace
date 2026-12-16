@@ -2,24 +2,34 @@
 
 # 技能演进
 
-演进流程以任务结果为输入，并采用可审核的流水线。它不会自动应用候选项。接收在 `report_task_result` 内执行（`src/mcp.rs`）：报告会更新分析行，并立即写入触发任务、数据包和候选项。`evolve --drain` 重试过期分析并编写已准入候选项；只有显式执行 `evolve --apply ID|all` 才会更改活动文件。
+演进流程以任务结果为输入，并采用可审核的流水线。候选项既可通过操作员显式命令，也可通过自动流程进入文件系统；两者经过相同的准入和编写门槛。接收在 `report_task_result` 内执行（`src/mcp.rs`）：报告会更新分析行，并立即写入触发任务、数据包和候选项。`evolve --drain` 重试过期分析并编写已准入候选项；`evolve --apply ID|all` 显式应用暂存操作，而 `evolve --auto` 会自行串联各步骤。
 
 ## 流水线
 
 1. **输入与分析。** `execute_task` 记录任务上下文。`report_task_result` 保存调用方最终结果，同步运行分析器；若该行现在包含建议，则针对该任务调用 `drain_task`。分析失败时会保留原始报告，以便重试。`evolve --drain` 根据 `RUSTSPACE_ANALYZE_RETRY_MINUTES` 重试过期分析；它不会为报告方未分析的任务创建数据包。
 2. **接收与证据。** 接收是 `report_task_result` 的最后阶段，不是 `evolve --drain` 的步骤。建议会形成幂等触发任务、证据包、决策和候选项。接收流程使用会话/任务检查点和合并键来避免重复处理。证据记录会关联源任务和已捕获证据。
-3. **候选策略与准入。** FIX 针对现有技能；DERIVED 提议父技能的变体；CAPTURED 提议新技能。分诊可以拒绝、延期或准入。DERIVED 需要父项/差异证据：分析器会将与父项的差异记录在建议的结构化 `divergence` 字段中，门槛检查读取该字段，而非自由文本 `summary`。FIX 准入需要五个证据引用（`src/evolution_triage.rs`）：`missing_target_skill`、`missing_skill_file_ref`、`missing_skill_lifecycle_ref`、`missing_failure_evidence`，以及针对具体目标的 `unknown_target_skill:<id>`。DERIVED 需要 `missing_parent_skill`、`missing_parent_skill_file_ref` 或 `unknown_parent_skill:<id>`。CAPTURED 需要 `missing_capture_contract` 及契约字段自身的令牌。遇到这些问题时，候选项会以 `admission_rejected` 状态暂停，令牌保存在 `needed_evidence_json` 中。`evolve --admit ID|all` 会重新检查并报告 `selected`、`admitted`、`refused`。显式操作员命令 `evolve --admit <id>` 是针对单个候选项的覆盖操作：无论候选项因何被阻止，都会准入 pending 候选项；各门槛的判定仍作为警告保留在准入记录中，并将候选项设为 `awaiting_authoring`，之后由下一次 `--drain` 执行编写。`evolve --admit all` 仍执行全部门槛，只能选择因 provisional-evolution 原因而暂停的候选项。`--source-validated` 是操作员的明确声明，不是证据。
+3. **候选策略与准入。** FIX 针对现有技能；DERIVED 提议父技能的变体；CAPTURED 提议新技能。分诊可以拒绝、延期或准入。DERIVED 需要父项/差异证据：分析器会将与父项的差异记录在建议的结构化 `divergence` 字段中，门槛检查读取该字段，而非自由文本 `summary`。分析器会将该字段与建议一同持久化，因此 DERIVED 候选项在存储和重新准入时不会丢失差异信息。FIX 准入需要五个证据引用（`src/evolution_triage.rs`）：`missing_target_skill`、`missing_skill_file_ref`、`missing_skill_lifecycle_ref`、`missing_failure_evidence`，以及针对具体目标的 `unknown_target_skill:<id>`。DERIVED 需要 `missing_parent_skill`、`missing_parent_skill_file_ref` 或 `unknown_parent_skill:<id>`。CAPTURED 需要 `missing_capture_contract` 及契约字段自身的令牌。遇到这些问题时，候选项会以 `admission_rejected` 状态暂停，令牌保存在 `needed_evidence_json` 中。`evolve --admit ID|all` 会重新检查并报告 `selected`、`admitted`、`refused`。显式操作员命令 `evolve --admit <id>` 是针对单个候选项的覆盖操作：无论候选项因何被阻止，都会准入 pending 候选项；各门槛的判定仍作为警告保留在准入记录中，并将候选项设为 `awaiting_authoring`，之后由下一次 `--drain` 执行编写。`evolve --admit all` 仍执行全部门槛，只能选择因 provisional-evolution 原因而暂停的候选项；仍不通过父项/差异门槛的 DERIVED 候选项会保持在 `admission_candidate` 或 `awaiting_divergence_evidence` 状态。`--source-validated` 是操作员的明确声明，不是证据。
 4. **编写与验证。** `evolve --drain` 为已准入的候选项编写内容。验证会检查元数据、正文、净化处理和操作专属约束；目标必须位于已配置技能根目录之下。FIX 保留 frontmatter 语义并限制大小。CAPTURED 在应用前必须获得语义批准。FIX 的语义审核可选，且仅产生警告。行为评估默认禁用；内置工作器无法批准内容。
 5. **暂存。** 产物和元数据写入演进存储根目录下的 `staging/stage_<id>/`；证据存储保留编写、验证和操作记录。应用前应审核暂存文件、验证记录和证据。
-6. **显式应用。** `evolve --apply ID|all` 会检查暂存内容和当前基准哈希。FIX 会先备份，再替换 `SKILL.md`；创建操作会拒绝已存在的目标，并通过临时同级目录安装。DERIVED 和 CAPTURED 创建的新技能写入 `RUSTSPACE_EVOLVED_DIR`（旧版存储旁的 `evolved-skills`，Compose 中为 `/data/evolved-skills`），不会写到父技能旁边：已整理的技能根目录保持只读。目标 FIX 位于只读根目录时，会在写入前拒绝并说明路径和原因。应用被拒绝或失败时，错误原因保存在 `evolution_actions.failure_reason`，`commit_status` 设为 `failed`；`evolve --apply ID` 会重试失败操作，而 `--apply all` 只选择 `staged` 操作。应用不会刷新搜索索引；新技能目录已包含在自动扫描根目录中，因此之后运行 `rustspace index` 或等待计划重建索引。
+6. **应用。** `evolve --apply ID|all` 以及 `evolve --auto` 的 `apply all` 步骤都会检查暂存内容和当前基准哈希。FIX 会先备份，再替换 `SKILL.md`；创建操作会拒绝已存在的目标，并通过临时同级目录安装。DERIVED 和 CAPTURED 创建的新技能写入 `RUSTSPACE_EVOLVED_DIR`（旧版存储旁的 `evolved-skills`，Compose 中为 `/data/evolved-skills`），不会写到父技能旁边：已整理的技能根目录保持只读。目标 FIX 位于只读根目录时，会在写入前拒绝并说明路径和原因。应用被拒绝或失败时，错误原因保存在 `evolution_actions.failure_reason`，`commit_status` 设为 `failed`；`evolve --apply ID` 会重试失败操作，而 `--apply all` 只选择 `staged` 操作。应用不会刷新搜索索引；新技能目录已包含在自动扫描根目录中，因此之后运行 `rustspace index` 或等待计划重建索引。
 7. **回滚。** 停止写入程序后恢复记录的文件备份，再协调注册表和证据版本谱系。只恢复文件不会回滚数据库记录。要完整回滚，应恢复一致的数据库和文件快照，再重建索引。
 8. **重试分析。** 过期或失败的分析行可由 `evolve --drain` 再次处理；原始任务报告仍会保留。模型失败会明确报告，不会静默晋级。
+
+## 手动与自动流程
+
+手动流程让每个步骤都由操作员控制：`evolve --drain` 重试过期分析、清空接收队列并编写已准入候选项；`evolve --admit ID|all` 为已暂停的候选项重新打开准入；`evolve --apply ID|all` 将暂存内容写入活动技能文件。每条命令都是一次独立决策。
+
+`evolve --auto [--limit N]` 按固定顺序执行一次流程：drain（重试/接收/编写）、`admit all`、再次 drain 以便编写刚准入的候选项，然后对 `staged` 状态的操作执行 `apply all`。`--limit N` 限制两个 drain 步骤。任一步骤失败会记录日志，其余步骤继续执行；单次 `--auto` 在任一步骤或应用失败时以非零状态退出。`--apply all` 只取 `staged` 状态的操作，因此 `failed` 状态的操作会留给手动 `evolve --apply <id>`，流程会打印 `evolve auto: failed actions=N (retry manually: evolve --apply <id>)`。
+
+`evolve --auto --watch` 立即执行第一次流程，然后等待 `RUSTSPACE_EVOLVE_INTERVAL_MINUTES` 分钟并重复。错误会记录日志，循环继续。`--auto` 不能与 `--drain`、`--apply`、`--admit` 或 `--source-validated` 组合；`--watch` 需要 `--auto`。
+
+自动流程保留全部门槛：`admit all` 绝不覆盖被拒绝的候选项，编写验证会在暂存之前执行。只有 `staged` 状态的操作会到达文件系统，因此自动流程是有界的应用，而不是无条件重写。
 
 ## 检查证据
 
 使用仪表板中的演进任务、数据包、决策、候选项、审核项、操作和证据引用路由。证据数据库保存准入和验证所用的关联及快照。仪表板预览会执行允许根目录检查。路由见 [HTTP API](HTTP_API.md)，备份和定时编写见[运维](OPERATIONS.md)。
 
-索引定时器和演进定时器都不会应用更改。`fix_skill` 是独立的直接验证重写路径，不使用此暂存应用流程。
+除门槛之外，索引定时器和演进服务单元都不会自行应用更改：索引定时器只重建搜索索引，而演进服务单元要么运行手动流程（仅 `--drain`），要么运行会应用暂存操作的 `--auto --watch` 循环（在门槛通过后）。`fix_skill` 是独立的直接验证重写路径，不使用此暂存应用流程。
 
 ## 记录与状态转换
 
@@ -47,4 +57,4 @@ FIX 会更改现有目标，需要确定技能，并提供技能文件和生命�
 
 执行 `evolve --apply` 前，审核确切的暂存文件、候选决策、验证结果、允许的目标路径和基准哈希。应用会拒绝过期内容或冲突的目标。应用被拒绝或失败时，错误原因保存在 `evolution_actions.failure_reason`，`commit_status` 设为 `failed`；`evolve --apply ID` 会重试失败操作，而 `--apply all` 只选择 `staged` 操作。FIX 会在替换前创建带时间戳的备份；创建操作通过临时同级目录安装，并拒绝已存在的目标。进行多文件运维变更前，保存数据库和技能根目录备份。回滚时先停止相互竞争的写入程序，再恢复匹配的文件备份；若还需回退版本谱系，则恢复一致的数据库快照。应用或恢复后都要重新索引，以协调搜索数据。
 
-计划的演进服务只运行 drain/编写流程，无法更改活动技能文件。只有操作员显式发出应用命令，才会越过暂存边界。
+仓库中的 `deploy/rustspace-evolve.service` 运行 `evolve --auto --watch`，因此会在门槛通过后应用暂存操作；只运行 `--drain` 的服务永远不会越过暂存边界。两条路径都只通过相同的应用检查到达文件系统。

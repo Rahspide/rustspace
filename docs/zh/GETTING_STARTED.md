@@ -135,7 +135,7 @@ CLI 会为每个命中项输出评分和技能名称。默认数量限制为 10�
 {"task_id":"task-id-from-execute","status":"success","summary":"Added the validation and tests."}
 ```
 
-任务未成功时使用 `failed`。`report_task_result` 会记录结果，并可能启动分析。演进暂存需要操作员明确下达命令；应用已暂存的更改绝不会自动进行。
+任务未成功时使用 `failed`。`report_task_result` 会记录结果，并可能启动分析。演进暂存发生在该报告内部；应用已暂存的更改既可通过显式 `evolve --apply`，也可通过运行相同门槛的 `evolve --auto` 自动流程。
 
 ## 后续步骤
 

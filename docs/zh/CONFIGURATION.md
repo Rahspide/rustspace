@@ -85,6 +85,7 @@ RustSpace 只读取一次词法权重，并在进程中缓存。更改该值后�
 | `RUSTSPACE_ANALYZE_RETRY_MINUTES` | `SKILLROUTER_ANALYZE_RETRY_MINUTES` | `30` 分钟 | `evolve --drain` 重试失败或过期分析时使用的时间阈值。 | `src/analysis.rs` |
 | `RUSTSPACE_ANALYZE_RETRY_LIMIT` | `SKILLROUTER_ANALYZE_RETRY_LIMIT` | `10` 条 | 单次重试可交给模型的行数，受 drain 的 `--limit` 限制；连续三次失败后该轮也会停止。 | `src/analysis.rs` |
 | `RUSTSPACE_SESSION_ID` | `SKILLROUTER_SESSION_ID` | `local` | 演进证据接收幂等性的会话范围。 | `src/evolution.rs` |
+| `RUSTSPACE_EVOLVE_INTERVAL_MINUTES` | `SKILLROUTER_EVOLVE_INTERVAL_MINUTES` | `30` 分钟 | `evolve --auto --watch` 两次流程之间的等待时间；仅由 `--watch` 读取。 | `src/evolution.rs` |
 | `RUSTSPACE_EVOLUTION_SEMANTIC` | `SKILLROUTER_EVOLUTION_SEMANTIC` | `false` | 启用演进内容编写的可选语义审核路径。 | `src/evolution_authoring.rs` |
 | `RUSTSPACE_EVOLUTION_BEHAVIOR_EVAL` | `SKILLROUTER_EVOLUTION_BEHAVIOR_EVAL` | `false` | 启用演进内容编写的行为评估路径。 | `src/evolution_authoring.rs` |
 | `RUST_LOG` | 无 | `info` | CLI 进程使用的追踪过滤器。 | `src/main.rs` |
@@ -161,6 +162,8 @@ Compose 会从主机变量获取模型 URL 和模型名称，缺少时传入空�
 ## 分析和演进开关
 
 `RUSTSPACE_ANALYZE_RETRY_MINUTES` 接受正整数。缺失、无效或非正值会使用编译时设定的 30 分钟重试窗口。`RUSTSPACE_ANALYZE_RETRY_LIMIT` 接受正整数，默认值为 10。命令 `evolve --drain` 会在清空待处理演进工作前重试过期分析条目。
+
+`RUSTSPACE_EVOLVE_INTERVAL_MINUTES` 设置 `evolve --auto --watch` 两次流程之间的等待时间，仅由 `--watch` 读取；单独的 `--auto` 只执行一次流程后返回。该值接受不超过 525600（一年）的正整数。缺失、无效、非正值或超出上限时使用默认值 30 分钟。Compose 以 `RUSTSPACE_EVOLVE_INTERVAL_MINUTES: ${RUSTSPACE_EVOLVE_INTERVAL_MINUTES:-30}` 传入容器，`.env.example` 中包含被注释的示例。
 
 `RUSTSPACE_EVOLUTION_SEMANTIC` 和 `RUSTSPACE_EVOLUTION_BEHAVIOR_EVAL` 是可选开关。解析器会在去除空格后识别区分大小写的字符串 `1`、`true` 和 `yes`。缺少值或其他所有字符串都会解析为 false。这些设置用于选择演进内容编写路径，本身不会运行演进命令。
 

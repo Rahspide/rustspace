@@ -85,6 +85,7 @@ RustSpace считывает вес лексического вклада оди
 | `RUSTSPACE_ANALYZE_RETRY_MINUTES` | `SKILLROUTER_ANALYZE_RETRY_MINUTES` | `30` минут | Возрастной порог для повторного анализа ошибок или устаревших записей при `evolve --drain`. | `src/analysis.rs` |
 | `RUSTSPACE_ANALYZE_RETRY_LIMIT` | `SKILLROUTER_ANALYZE_RETRY_LIMIT` | `10` записей | Сколько записей один проход повторных попыток может передать модели; ограничивается флагом `--limit` команды drain. Проход также останавливается после трёх ошибок подряд. | `src/analysis.rs` |
 | `RUSTSPACE_SESSION_ID` | `SKILLROUTER_SESSION_ID` | `local` | Область сеанса, используемая для идемпотентности при приёме доказательств эволюции. | `src/evolution.rs` |
+| `RUSTSPACE_EVOLVE_INTERVAL_MINUTES` | `SKILLROUTER_EVOLVE_INTERVAL_MINUTES` | `30` минут | Интервал между проходами `evolve --auto --watch`; читается только флагом `--watch`. | `src/evolution.rs` |
 | `RUSTSPACE_EVOLUTION_SEMANTIC` | `SKILLROUTER_EVOLUTION_SEMANTIC` | `false` | Включает необязательную проверку на основе семантического анализа при подготовке эволюции. | `src/evolution_authoring.rs` |
 | `RUSTSPACE_EVOLUTION_BEHAVIOR_EVAL` | `SKILLROUTER_EVOLUTION_BEHAVIOR_EVAL` | `false` | Включает оценку поведения при подготовке эволюции. | `src/evolution_authoring.rs` |
 | `RUST_LOG` | Нет | `info` | Фильтр трассировки для процесса CLI. | `src/main.rs` |
@@ -161,6 +162,8 @@ Compose задаёт внутри контейнера `RUSTSPACE_MCP_ADDR=0.0.0
 ## Переключатели анализа и эволюции
 
 `RUSTSPACE_ANALYZE_RETRY_MINUTES` принимает положительное целое число. Если значение отсутствует, некорректно или не положительно, используется заданное при компиляции окно повторных попыток в 30 минут. `RUSTSPACE_ANALYZE_RETRY_LIMIT` принимает положительное целое число и по умолчанию равен 10. Команда `evolve --drain` повторно обрабатывает устаревшие записи анализа перед разбором ожидающих задач эволюции.
+
+`RUSTSPACE_EVOLVE_INTERVAL_MINUTES` задаёт паузу между проходами `evolve --auto --watch` и читается только флагом `--watch`; `--auto` без `--watch` выполняет один проход и завершается. Принимается положительное целое число не больше 525600 (один год). Отсутствующее, некорректное, неположительное или большее значение даёт 30 минут по умолчанию. Compose передаёт в контейнер `RUSTSPACE_EVOLVE_INTERVAL_MINUTES: ${RUSTSPACE_EVOLVE_INTERVAL_MINUTES:-30}`, а `.env.example` содержит закомментированный пример.
 
 `RUSTSPACE_EVOLUTION_SEMANTIC` и `RUSTSPACE_EVOLUTION_BEHAVIOR_EVAL` — необязательные переключатели. После удаления пробелов по краям анализатор распознаёт регистрозависимые строки `1`, `true` и `yes`. Если значение отсутствует или содержит любую другую строку, результат — `false`. Эти настройки выбирают режимы подготовки эволюции, но сами по себе не запускают команду эволюции.
 

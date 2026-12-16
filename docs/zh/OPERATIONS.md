@@ -13,12 +13,12 @@
 | 服务单元 | 功能 |
 |---|---|
 | `rustspace-index.service` / `.timer` | 定期运行 `rustspace index`。 |
-| `rustspace-evolve.service` / `.timer` | 运行 `evolve --drain`；不会应用操作。 |
+| `rustspace-evolve.service` | 运行 `evolve --auto --watch`；在门槛通过后编写并应用暂存操作。没有定时器：服务循环在两次流程之间等待 `RUSTSPACE_EVOLVE_INTERVAL_MINUTES`。 |
 | `rustspace-metrics.service` / `.timer` | 输出指标及可选的 StatsD 数据。 |
 | `rustspace-parity.service` / `.timer` | 针对已配置的基线运行一致性测试框架。 |
 | `rustspace-dashboard-local.service` | 在其配置的本地地址上仅运行仪表板监听器。 |
 
-启用前，检查服务单元文件中的实际定时计划。不要在同一地址启动相互冲突的监听器。索引和演进操作相互独立；应用始终需要显式 CLI 命令。
+启用前，检查服务单元文件中的实际定时计划。不要在同一地址启动相互冲突的监听器。索引和演进是相互独立的服务单元；演进服务会自行应用暂存操作，因此索引定时器不能作为应用步骤。`deploy/rustspace-evolve.service` 使用 `Type=simple`、`Restart=on-failure` 和 `RestartSec=10`：循环自行控制节奏，不需要定时器激活。
 
 ## 指标与一致性测试
 
@@ -36,16 +36,17 @@
 
 ## 服务单元清单与计划
 
-已提交的服务单元只是模板，不会自行安装。复制到服务管理器前，检查每个服务的 `ExecStart`、环境、用户和路径。配套定时器定义在 `deploy/` 中：
+已提交的服务单元只是模板，不会自行安装。复制到服务管理器前，检查每个服务的 `ExecStart`、环境、用户和路径。定时器定义在 `deploy/` 中；演进服务没有定时器，因为 `evolve --auto --watch` 自行控制流程节奏：
 
 | 定时器 | 服务单元中的计划 | 服务操作 |
 |---|---|---|
 | `rustspace-index.timer` | 启动后 2 分钟运行，此后每次激活后 5 分钟运行 | `rustspace index` |
-| `rustspace-evolve.timer` | 启动后 5 分钟运行，此后每次激活后 30 分钟运行 | `evolve --drain`；不应用更改 |
 | `rustspace-metrics.timer` | 启动后 60 秒运行，此后每 60 秒运行；精度 1 秒 | 输出指标 |
 | `rustspace-parity.timer` | 每天 00、06、12、18 点运行；启动后也会在 10 分钟运行；随机延迟最多 5 分钟 | 比较一致性基线 |
 
-索引和 evolve 定时器设置 `Persistent=false`；一致性定时器设置 `Persistent=true`。启用前应同时检查服务和定时器：定时器激活并不意味着端点、基线或数据路径已正确配置。`rustspace-dashboard-local.service` 仅用于仪表板。避免在已绑定的地址上启用第二个进程。
+索引和指标定时器设置 `Persistent=false`；一致性定时器设置 `Persistent=true`。启用前应同时检查服务和定时器：定时器激活并不意味着端点、基线或数据路径已正确配置。`rustspace-dashboard-local.service` 仅用于仪表板。避免在已绑定的地址上启用第二个进程。
+
+`rustspace-evolve.service` 在前台运行 `evolve --auto --watch`，失败时自行重启，因此容器化部署以 `docker exec rustspace /usr/local/bin/rustspace evolve --auto --watch` 运行相同的循环，并停用旧定时器。不要为同一存储同时启用定时器驱动的 drain 和 watch 循环：两个写入者会争用同一批暂存操作。
 
 `deploy/cutover.sh` 只会打印部署提醒，不会安装或启用服务单元。本地部署必须自行定义服务管理器的所有权、文件权限、环境加载方式和回滚点。
 

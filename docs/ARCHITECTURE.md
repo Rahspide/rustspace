@@ -33,7 +33,7 @@ The legacy `skillrouter.db` contains the OpenSpace-compatible registry and relat
 
 A search request enters through the dashboard search route or MCP tool. Both call the shared search implementation against `index.db`; that implementation reads active/enabled docs and optional vectors. Search returns name, description, ID, and score without mutating skill files. `execute_task` selects an eligible result, records context in the legacy store, and returns it to the caller. A later `report_task_result` persists the outcome before analysis runs.
 
-Analysis suggestions enter evolution intake and produce evidence-linked jobs/candidates in `evidence.db`. Triage and authoring act on that evidence; validated output stays staged until explicit apply. Applying changes files under configured roots and records the action. It does not update the search index; run indexing afterward.
+Analysis suggestions enter evolution intake and produce evidence-linked jobs/candidates in `evidence.db`. Triage and authoring act on that evidence; validated output stays staged until an apply — an explicit `evolve --apply` or an `evolve --auto` pass. Applying changes files under configured roots and records the action. It does not update the search index; run indexing afterward.
 
 ## Failures and concurrency
 
@@ -43,4 +43,4 @@ Task reports persist before analysis so failed analysis can be retried. Stale an
 
 ## HTTP surfaces
 
-The MCP listener serves `/mcp` and `/healthz`. The dashboard serves `/search`, `/api/v1/*`, and an optional frontend distribution configured by `RUSTSPACE_DASHBOARD_DIST`. Dashboard and MCP listeners have separate addresses and authentication settings. Dashboard health and MCP health are open; protect other exposed routes according to configuration. Chat and embeddings use `RUSTSPACE_LLM_*` and `EMBEDDING_*`. Evolution authoring never applies automatically; explicit apply checks staged content and base hashes. See [Troubleshooting](TROUBLESHOOTING.md).
+The MCP listener serves `/mcp` and `/healthz`. The dashboard serves `/search`, `/api/v1/*`, and an optional frontend distribution configured by `RUSTSPACE_DASHBOARD_DIST`. Dashboard and MCP listeners have separate addresses and authentication settings. Dashboard health and MCP health are open; protect other exposed routes according to configuration. Chat and embeddings use `RUSTSPACE_LLM_*` and `EMBEDDING_*`. Evolution authoring applies staged actions either on an explicit `evolve --apply` or inside an `evolve --auto` pass; both check staged content and base hashes before writing. See [Troubleshooting](TROUBLESHOOTING.md).

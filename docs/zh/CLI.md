@@ -80,14 +80,22 @@ rustspace evolution [--limit N] [--dry-run]
 rustspace evolve --drain [--limit N]
 rustspace evolve --admit CANDIDATE_ID|all [--source-validated]
 rustspace evolve --apply ACTION_ID|all
+rustspace evolve --auto [--limit N]
+rustspace evolve --auto --watch
 ```
 
 `--limit N` 设置工作数量限制（默认值为 100）。`--drain` 会重试过期分析，清空接收队列并将候选项写入暂存区；不会应用暂存操作。`--admit ID|all` 准入所选候选项。`--source-validated` 仅可与 `--admit` 同用，并记录操作员对来源已验证的声明。`--apply ID|all` 应用一个或所有暂存操作；每次成功都会报告操作、技能、代次、哈希前缀、备份和活动路径。没有可应用项时会提示当前没有暂存内容。单项应用失败会输出到 stderr；如果任何操作被拒绝，命令会在处理完所选项后以错误退出。命令必须且只能指定一种操作模式；组合无效或缺少值时会在 stderr 返回错误。
+
+`--auto` 按固定顺序执行一次流程：drain（重试/接收/编写）、`admit all`、再次 drain 以便编写刚准入的候选项，然后对 `staged` 状态的操作执行 `apply all`。`--limit N` 限制两个 drain 步骤。任一步骤或操作失败会输出到 stderr，其余步骤继续执行；若任一步骤失败，流程随后以非零状态退出。`--apply all` 只取 `staged` 状态的操作，因此 `failed` 操作会留给手动 `evolve --apply <id>`；存在此类操作时，流程会打印 `evolve auto: failed actions=N (retry manually: evolve --apply <id>)`。
+
+`--auto --watch` 立即执行第一次流程，打印 `evolve auto: every <N> min`，然后等待 `RUSTSPACE_EVOLVE_INTERVAL_MINUTES` 分钟并重复。步骤失败会输出为 `evolve auto: <N> step(s) failed; next pass in <N> min`，循环继续。`--auto` 与 `--drain`、`--apply`、`--admit` 和 `--source-validated` 互斥；`--watch` 需要 `--auto`。`--watch` 会一直运行直到被中断，不返回退出状态。
 
 ```sh
 rustspace evolve --drain --limit 20
 rustspace evolve --admit CANDIDATE_ID --source-validated
 rustspace evolve --apply ACTION_ID
+rustspace evolve --auto --limit 50
+rustspace evolve --auto --watch
 ```
 
 ## 配置查找顺序
@@ -112,6 +120,6 @@ rustspace evolve --apply ACTION_ID
 
 ## 输出和退出状态
 
-命令将正常结果发送到 stdout。`anyhow` 诊断信息和逐项拒绝消息输出到 stderr；追踪输出遵循已配置的追踪订阅器和 `RUST_LOG` 过滤器（默认 `info`）。CLI 不定义自定义数字退出码：成功完成返回状态码 0，传播错误则返回非零状态码。长时间运行的服务器命令会持续运行，直到服务器任务退出或失败。
+命令将正常结果发送到 stdout。`anyhow` 诊断信息和逐项拒绝消息输出到 stderr；追踪输出遵循已配置的追踪订阅器和 `RUST_LOG` 过滤器（默认 `info`）。CLI 不定义自定义数字退出码：成功完成返回状态码 0，传播错误则返回非零状态码。`evolve --auto` 在任一步骤或应用失败时返回非零状态码；`--auto --watch` 则继续运行。长时间运行的服务器命令会持续运行，直到服务器任务退出或失败。
 
 未知命令会在错误中打印可接受的命令名称。准入和应用行为见[演进](EVOLUTION.md)，仪表板端点见 [HTTP API](HTTP_API.md)。

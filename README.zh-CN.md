@@ -17,7 +17,7 @@ RustSpace 是一个用 Rust 编写的服务，供开发者通过 MCP 和 Web 仪
 - 通过 Streamable HTTP MCP 提供技能搜索、任务执行、任务结果上报和技能修复。
 - 为安装程序查找本地模型服务器：运行 `./scripts/find-llm.sh` 扫描本机，添加 `--network` 扫描本地 `/24` 网段，或使用 `./scripts/install.sh --llm-provider auto`。
 - 提供仪表板，用于查看技能、运行、证据和演进候选；仪表板资源包约 700 KB。
-- 记录任务证据，并将提议的技能变更暂存以供显式审查；应用暂存的变更需要显式执行 `evolve --apply` 命令。
+- 记录任务证据，并暂存提议的技能变更以供审查；暂存变更通过显式 `evolve --apply` 或运行相同门槛与间隔设置的 `evolve --auto` 循环进入文件系统。
 - 提供用于索引、搜索、指标和演进流程的 CLI 命令。
 
 ## 需求

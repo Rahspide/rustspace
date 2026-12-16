@@ -135,7 +135,7 @@ The tool returns guidance for the caller and, on success, a `task_id`. The calle
 {"task_id":"task-id-from-execute","status":"success","summary":"Added the validation and tests."}
 ```
 
-Use `failed` when the task did not succeed. `report_task_result` records the result and may start analysis. Evolution staging requires an explicit operator command; applying a staged change is never automatic.
+Use `failed` when the task did not succeed. `report_task_result` records the result and may start analysis. Evolution staging happens inside that report; applying staged changes is either an explicit `evolve --apply` or an `evolve --auto` pass that runs the same gates.
 
 ## What next
 

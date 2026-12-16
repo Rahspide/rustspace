@@ -85,6 +85,7 @@ RustSpace reads the lexical weight once and caches it for the process. Restart t
 | `RUSTSPACE_ANALYZE_RETRY_MINUTES` | `SKILLROUTER_ANALYZE_RETRY_MINUTES` | `30` minutes | Age threshold used when retrying failed or stale analyses during `evolve --drain`. | `src/analysis.rs` |
 | `RUSTSPACE_ANALYZE_RETRY_LIMIT` | `SKILLROUTER_ANALYZE_RETRY_LIMIT` | `10` rows | Rows one retry pass may hand to the model, capped by the drain `--limit`; the pass also stops after three failures in a row. | `src/analysis.rs` |
 | `RUSTSPACE_SESSION_ID` | `SKILLROUTER_SESSION_ID` | `local` | Session scope used for evolution evidence intake idempotency. | `src/evolution.rs` |
+| `RUSTSPACE_EVOLVE_INTERVAL_MINUTES` | `SKILLROUTER_EVOLVE_INTERVAL_MINUTES` | `30` minutes | Minutes between `evolve --auto --watch` passes; read only by `--watch`. | `src/evolution.rs` |
 | `RUSTSPACE_EVOLUTION_SEMANTIC` | `SKILLROUTER_EVOLUTION_SEMANTIC` | `false` | Enables the optional semantic review path for evolution authoring. | `src/evolution_authoring.rs` |
 | `RUSTSPACE_EVOLUTION_BEHAVIOR_EVAL` | `SKILLROUTER_EVOLUTION_BEHAVIOR_EVAL` | `false` | Enables the behavior-evaluation path for evolution authoring. | `src/evolution_authoring.rs` |
 | `RUST_LOG` | None | `info` | Tracing filter used by the CLI process. | `src/main.rs` |
@@ -166,6 +167,8 @@ The metrics snapshot reads the index database read-only. It reports `rustspace_u
 ## Analysis and evolution switches
 
 `RUSTSPACE_ANALYZE_RETRY_MINUTES` accepts a positive integer. Missing, invalid, or non-positive values use the compiled retry window of 30 minutes. `RUSTSPACE_ANALYZE_RETRY_LIMIT` accepts a positive integer and defaults to 10. The command `evolve --drain` retries stale analysis entries before draining pending evolution work.
+
+`RUSTSPACE_EVOLVE_INTERVAL_MINUTES` sets the wait between `evolve --auto --watch` passes and is read only by `--watch`; `--auto` alone runs one pass and returns. It accepts a positive integer up to 525600 (one year). Missing, invalid, non-positive, or larger values use the default of 30 minutes. Compose passes `RUSTSPACE_EVOLVE_INTERVAL_MINUTES: ${RUSTSPACE_EVOLVE_INTERVAL_MINUTES:-30}` into the container, and `.env.example` carries a commented example.
 
 `RUSTSPACE_EVOLUTION_SEMANTIC` and `RUSTSPACE_EVOLUTION_BEHAVIOR_EVAL` are opt-in switches. The parser recognizes the case-sensitive strings `1`, `true`, and `yes` after trimming whitespace. Missing values and all other strings evaluate to false. These settings select paths within evolution authoring; they do not themselves run an evolution command.
 

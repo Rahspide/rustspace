@@ -13,12 +13,12 @@ The deployment directory contains these services and timers:
 | Unit | Function |
 |---|---|
 | `rustspace-index.service` / `.timer` | Run `rustspace index` periodically. |
-| `rustspace-evolve.service` / `.timer` | Run `evolve --drain`; it does not apply actions. |
+| `rustspace-evolve.service` | Run `evolve --auto --watch`; it authors and applies staged actions after the gates pass. It has no timer: the service loop sleeps `RUSTSPACE_EVOLVE_INTERVAL_MINUTES` between passes. |
 | `rustspace-metrics.service` / `.timer` | Emit metrics and optional StatsD output. |
 | `rustspace-parity.service` / `.timer` | Run the parity harness against a configured baseline. |
 | `rustspace-dashboard-local.service` | Dashboard-only listener on its configured local address. |
 
-Inspect actual timer schedules with the unit files before enabling them. Do not start competing listeners on the same address. Index and evolution actions are separate; an apply always requires an explicit CLI command.
+Inspect actual timer schedules with the unit files before enabling them. Do not start competing listeners on the same address. Index and evolution are separate units; the evolve service applies staged actions itself, so the index timer must not be used as an apply step. `deploy/rustspace-evolve.service` is `Type=simple` with `Restart=on-failure` and `RestartSec=10`: the loop owns its own cadence and does not need a timer activation.
 
 ## Metrics and parity
 
@@ -36,16 +36,17 @@ Back up the index, legacy registry, and evidence databases consistently, along w
 
 ## Unit inventory and schedule
 
-The checked-in units are templates; they do not install themselves. Review each service's `ExecStart`, environment, user, and paths before copying it into a service manager. The paired timers are defined in `deploy/`:
+The checked-in units are templates; they do not install themselves. Review each service's `ExecStart`, environment, user, and paths before copying it into a service manager. The timers are defined in `deploy/`; the evolve service has none, because `evolve --auto --watch` paces its own passes:
 
 | Timer | Schedule in the unit | Service action |
 |---|---|---|
 | `rustspace-index.timer` | 2 minutes after boot, then 5 minutes after each activation | `rustspace index` |
-| `rustspace-evolve.timer` | 5 minutes after boot, then 30 minutes after each activation | `evolve --drain`; no apply |
 | `rustspace-metrics.timer` | 60 seconds after boot and every 60 seconds; 1-second accuracy | Emit metrics |
 | `rustspace-parity.timer` | Calendar hours 00, 06, 12, 18; also 10 minutes after boot; up to 5 minutes randomized delay | Compare parity baseline |
 
-Index and evolve timers set `Persistent=false`; parity sets `Persistent=true`. Inspect the service and timer together before enabling: timer activation does not imply the correct endpoint, baseline, or data path is configured. `rustspace-dashboard-local.service` is dashboard-only. Avoid enabling a second process on an already-bound address.
+Index and metrics timers set `Persistent=false`; parity sets `Persistent=true`. Inspect the service and timer together before enabling: timer activation does not imply the correct endpoint, baseline, or data path is configured. `rustspace-dashboard-local.service` is dashboard-only. Avoid enabling a second process on an already-bound address.
+
+`rustspace-evolve.service` runs `evolve --auto --watch` in the foreground and restarts itself on failure, so a container deployment runs the same loop as `docker exec rustspace /usr/local/bin/rustspace evolve --auto --watch` and disables the old timer. Do not enable both a timer-driven drain and the watch loop for the same store: two writers race on the same staged actions.
 
 `deploy/cutover.sh` prints a deployment reminder; it does not install or enable units. A local deployment must define its own service-manager ownership, file permissions, environment loading, and rollback point.
 
