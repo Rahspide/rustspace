@@ -60,7 +60,7 @@ The configuration loader checks `RUSTSPACE_<suffix>` first and reads the old `SK
 4. Review MCP and dashboard bind/authentication settings. An unset MCP token is unauthenticated; keep the listener private or configure authentication before exposure.
 5. Run `rustspace init` if required by the deployment, then `rustspace index`. Verify indexed docs, embeddings where configured, and the dashboard's legacy `skill_records` rows.
 6. Compare representative MCP searches with the parity harness and inspect its report. Confirm task events and recordings land in the expected store/directories.
-7. Enable the index and metrics timers only after verifying their service paths and logs. Enable evolution drain only after reviewing its gates; it stages artifacts but never applies them.
+7. Enable the index and metrics timers only after verifying their service paths and logs. Review the evolution gates before turning evolution on: `--drain` only stages artifacts, `--apply` applies them, and `evolve --auto` (`--auto --watch` in the service) applies staged actions itself.
 8. Keep Python disabled until the Rust deployment passes health, search, data, and parity checks. Retain the Python executable and matching backups for rollback; do not let both generations write the same SQLite databases concurrently.
 
 The original OpenSpace project is attributed to Data Intelligence Lab@HKU and distributed under the MIT license; retain the repository's `NOTICE` and `LICENSE` when redistributing derived work.
