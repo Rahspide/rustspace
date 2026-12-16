@@ -314,7 +314,7 @@ fn main() -> Result<()> {
                 (true, None, None) => {
                     let chat: std::sync::Arc<dyn rustspace::llm::Chat> =
                         std::sync::Arc::new(rustspace::llm::HttpChat::new(&cfg));
-                    drain_once(&cfg, &chat, &engine, &evidence, limit);
+                    let _ = drain_once(&cfg, &chat, &engine, &evidence, limit);
                     Ok(())
                 }
                 (false, Some(what), None) => {
@@ -461,13 +461,15 @@ fn print_command_help(position: usize) {
 }
 
 /// Intake and authoring drain, printing the same lines as `evolve --drain`.
+/// Returns the number of failed retry tasks, failed intake tasks and failed
+/// authoring candidates.
 fn drain_once(
     cfg: &Config,
     chat: &std::sync::Arc<dyn rustspace::llm::Chat>,
     engine: &Store,
     evidence: &Store,
     limit: usize,
-) {
+) -> usize {
     // Self-healing first: a report row whose analysis timed out
     // or came back garbled is offered to the analyzer again, so
     // one bad model turn stops being a life sentence.
@@ -481,14 +483,17 @@ fn drain_once(
     // A run with nothing to do is explained by its numbers:
     // `pending` is what this drain was offered, the rest is
     // what it wrote.
+    let mut errors = retried.failed;
     let pending = match evolution::pending_tasks(engine, evidence, limit) {
         Ok(count) => count.to_string(),
         Err(error) => {
+            errors += 1;
             tracing::warn!("evolve --drain: cannot count pending analyses: {error}");
             "?".to_string()
         }
     };
     let intake = evolution::drain(engine, evidence, limit);
+    errors += intake.failed;
     println!(
         "evolve intake: pending={pending} tasks={} jobs={} packets={} candidates={} merged={} rejected={} skipped={}",
         intake.tasks,
@@ -499,25 +504,29 @@ fn drain_once(
         intake.rejected,
         intake.skipped
     );
-    authoring_once(cfg, chat, engine, evidence, limit);
+    errors += authoring_once(cfg, chat, engine, evidence, limit);
+    errors
 }
 
+/// Returns how many candidates authoring failed on.
 fn authoring_once(
     cfg: &Config,
     chat: &std::sync::Arc<dyn rustspace::llm::Chat>,
     engine: &Store,
     evidence: &Store,
     limit: usize,
-) {
+) -> usize {
     let report = rustspace::evolution_authoring::drain(cfg, chat.as_ref(), engine, evidence, limit);
     println!(
         "evolve drain: authored={} staged={} rejected={} failed={}",
         report.authored, report.staged, report.rejected, report.failed
     );
+    report.failed
 }
 
 /// Apply each staged action, logging failures to stderr; returns how many
-/// were refused.
+/// were refused. A refused action becomes `failed` and stays for a manual
+/// `evolve --apply <id>`; auto passes never retry it.
 fn apply_actions(cfg: &Config, engine: &Store, evidence: &Store, ids: Vec<String>) -> usize {
     let mut refused = 0usize;
     for id in ids {
@@ -549,7 +558,8 @@ fn apply_actions(cfg: &Config, engine: &Store, evidence: &Store, ids: Vec<String
 /// override), author candidates just admitted, then apply every staged action.
 /// A failing step or action is logged and the rest still runs; returns the
 /// number of failures so one-shot `--auto` can exit nonzero and `--watch` can
-/// keep looping.
+/// keep looping. Actions left `failed` are reported, not retried: only an
+/// explicit `evolve --apply <id>` retries one.
 fn evolve_auto_pass(
     cfg: &Config,
     chat: &std::sync::Arc<dyn rustspace::llm::Chat>,
@@ -557,8 +567,7 @@ fn evolve_auto_pass(
     evidence: &Store,
     limit: usize,
 ) -> usize {
-    let mut errors = 0usize;
-    drain_once(cfg, chat, engine, evidence, limit);
+    let mut errors = drain_once(cfg, chat, engine, evidence, limit);
     match evolution_triage::admit(engine, evidence, "all", false) {
         Ok(report) => println!(
             "evolve --admit: selected={} admitted={} refused={}",
@@ -569,7 +578,7 @@ fn evolve_auto_pass(
             eprintln!("evolve --admit: {error}");
         }
     }
-    authoring_once(cfg, chat, engine, evidence, limit);
+    errors += authoring_once(cfg, chat, engine, evidence, limit);
     match rustspace::evolution_authoring::staged_actions(evidence) {
         Ok(ids) if ids.is_empty() => println!("evolve --apply: nothing staged"),
         Ok(ids) => errors += apply_actions(cfg, engine, evidence, ids),
@@ -577,6 +586,14 @@ fn evolve_auto_pass(
             errors += 1;
             eprintln!("evolve --apply: {error}");
         }
+    }
+    match rustspace::evolution_authoring::failed_actions(evidence) {
+        Ok(failed) if !failed.is_empty() => println!(
+            "evolve auto: failed actions={} (retry manually: evolve --apply <id>)",
+            failed.len()
+        ),
+        Ok(_) => {}
+        Err(error) => tracing::warn!("evolve auto: cannot list failed actions: {error}"),
     }
     errors
 }

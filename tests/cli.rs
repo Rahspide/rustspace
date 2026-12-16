@@ -140,3 +140,79 @@ fn evolve_rejects_watch_without_auto_and_auto_mixing() {
         assert!(stderr.contains(needle), "{args:?}: {stderr}");
     }
 }
+
+#[test]
+fn evolve_auto_exits_nonzero_when_a_step_fails_and_reports_failed_actions() {
+    let dir = scratch("auto-failure");
+    let run = || {
+        Command::new(binary())
+            .args(["evolve", "--auto"])
+            .env("HOME", &dir)
+            .env("XDG_DATA_HOME", dir.join("data"))
+            .env("RUSTSPACE_LEGACY_STORE", dir.join("skillrouter.db"))
+            .env("RUSTSPACE_LLM_URL", "")
+            .output()
+            .expect("spawn rustspace")
+    };
+    let first = run();
+    assert!(
+        first.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+
+    // A stale report row with no model endpoint fails the retry step.
+    let store = rusqlite::Connection::open(dir.join("skillrouter.db")).unwrap();
+    store
+        .execute(
+            "INSERT INTO execution_analyses (task_id, timestamp, analyzed_by, analyzed_at)
+             VALUES ('task_stale', '2026-01-01T00:00:00', 'report_task_result',
+                     '2026-01-01T00:00:00')",
+            [],
+        )
+        .unwrap();
+    drop(store);
+    let failed = run();
+    let stdout = String::from_utf8_lossy(&failed.stdout);
+    let stderr = String::from_utf8_lossy(&failed.stderr);
+    assert!(
+        !failed.status.success(),
+        "a failed step must exit nonzero: {stdout}"
+    );
+    assert!(stdout.contains("failed=1"), "{stdout}");
+    assert!(
+        stderr.contains("evolve --auto: 1 step(s) failed"),
+        "{stderr}"
+    );
+
+    // A failed action from an earlier pass is shown, not retried by --auto.
+    let store = rusqlite::Connection::open(dir.join("skillrouter.db")).unwrap();
+    store
+        .execute(
+            "DELETE FROM execution_analyses WHERE task_id = 'task_stale'",
+            [],
+        )
+        .unwrap();
+    drop(store);
+    let evidence = rusqlite::Connection::open(dir.join("evidence.db")).unwrap();
+    evidence
+        .execute(
+            "INSERT INTO evolution_actions
+                (action_id, decision_id, trigger_job_id, authoring_id, validation_id,
+                 action_type, commit_status, staging_dir, active_target_dir, created_at)
+             VALUES ('act_failed', 'dec_1', 'job_1', 'auth_1', 'val_1', 'FIX', 'failed',
+                     '/tmp/staging', '/tmp/active', '2026-01-01T00:00:00')",
+            [],
+        )
+        .unwrap();
+    drop(evidence);
+    let reported = run();
+    let stdout = String::from_utf8_lossy(&reported.stdout);
+    let stderr = String::from_utf8_lossy(&reported.stderr);
+    assert!(reported.status.success(), "{stdout}\n{stderr}");
+    assert!(
+        stdout.contains("evolve auto: failed actions=1 (retry manually: evolve --apply <id>)"),
+        "{stdout}"
+    );
+    std::fs::remove_dir_all(dir).ok();
+}

@@ -1830,6 +1830,25 @@ pub fn staged_actions(evidence: &Store) -> Result<Vec<String>, String> {
         .map_err(|e| e.to_string())
 }
 
+/// The actions left `failed` by an earlier apply attempt, oldest first. They
+/// are not picked up by `staged_actions`; only an explicit
+/// `evolve --apply <id>` retries one.
+pub fn failed_actions(evidence: &Store) -> Result<Vec<String>, String> {
+    let conn = evidence.connect().map_err(|e| e.to_string())?;
+    let mut stmt = conn
+        .prepare(
+            "SELECT action_id FROM evolution_actions
+              WHERE commit_status = 'failed'
+              ORDER BY created_at",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([], |r| r.get::<_, String>(0))
+        .map_err(|e| e.to_string())?;
+    rows.collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(|e| e.to_string())
+}
+
 /// Apply one staged action. FIX rewrites an active file; DERIVED and CAPTURED
 /// create a new directory in `RUSTSPACE_EVOLVED_DIR`. Never runs on its own.
 /// A `failed` action is retried: the error that stopped it is kept in

@@ -32,16 +32,21 @@ pub const SUBPROFILE: &str = "task_finished";
 /// `RUSTSPACE_EVOLVE_INTERVAL_MINUTES` overrides it.
 pub const EVOLVE_INTERVAL_MINUTES: i64 = 30;
 
+/// Upper bound for `RUSTSPACE_EVOLVE_INTERVAL_MINUTES`: one year in minutes.
+/// Anything above is treated like junk and falls back to the default.
+pub const EVOLVE_INTERVAL_MAX_MINUTES: i64 = 525_600;
+
 /// How often `evolve --auto --watch` repeats its pass:
-/// `RUSTSPACE_EVOLVE_INTERVAL_MINUTES` when it parses to a positive integer,
-/// [`EVOLVE_INTERVAL_MINUTES`] otherwise.
+/// `RUSTSPACE_EVOLVE_INTERVAL_MINUTES` when it parses to a positive integer
+/// no greater than [`EVOLVE_INTERVAL_MAX_MINUTES`], [`EVOLVE_INTERVAL_MINUTES`]
+/// otherwise.
 pub fn evolve_interval_minutes() -> i64 {
     evolve_interval_minutes_of(env_var("EVOLVE_INTERVAL_MINUTES").as_deref())
 }
 
 fn evolve_interval_minutes_of(raw: Option<&str>) -> i64 {
     raw.and_then(|value| value.trim().parse::<i64>().ok())
-        .filter(|minutes| *minutes > 0)
+        .filter(|minutes| *minutes > 0 && *minutes <= EVOLVE_INTERVAL_MAX_MINUTES)
         .unwrap_or(EVOLVE_INTERVAL_MINUTES)
 }
 
@@ -91,6 +96,8 @@ pub struct DrainReport {
     pub merged: usize,
     pub rejected: usize,
     pub skipped: usize,
+    /// Tasks that could not be read, or that intake left for the next drain.
+    pub failed: usize,
 }
 
 /// `analysis:task_finished:<session>:<task>` — the ANALYSIS policy's key.
@@ -129,6 +136,7 @@ fn run(engine: &Store, evidence: &Store, task: Option<&str>, limit: usize) -> Dr
         Ok(rows) => rows,
         Err(error) => {
             tracing::warn!("evolution intake: cannot read analyses: {error}");
+            report.failed += 1;
             return report;
         }
     };
@@ -143,10 +151,13 @@ fn run(engine: &Store, evidence: &Store, task: Option<&str>, limit: usize) -> Dr
                 report.merged += done.merged;
                 report.rejected += done.rejected;
             }
-            Err(error) => tracing::warn!(
-                "evolution intake: task {} left for the next drain: {error}",
-                analysis.task_id
-            ),
+            Err(error) => {
+                report.failed += 1;
+                tracing::warn!(
+                    "evolution intake: task {} left for the next drain: {error}",
+                    analysis.task_id
+                );
+            }
         }
     }
     report
@@ -858,6 +869,18 @@ mod tests {
         );
         assert_eq!(
             evolve_interval_minutes_of(Some("")),
+            EVOLVE_INTERVAL_MINUTES
+        );
+        assert_eq!(
+            evolve_interval_minutes_of(Some("525600")),
+            EVOLVE_INTERVAL_MAX_MINUTES
+        );
+        assert_eq!(
+            evolve_interval_minutes_of(Some("525601")),
+            EVOLVE_INTERVAL_MINUTES
+        );
+        assert_eq!(
+            evolve_interval_minutes_of(Some("999999999999999999999999")),
             EVOLVE_INTERVAL_MINUTES
         );
     }
