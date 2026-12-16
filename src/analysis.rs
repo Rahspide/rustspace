@@ -1022,9 +1022,10 @@ fn parse(raw: &Value, ctx: &Context) -> Result<Parsed, String> {
 
 /// One suggestion in the engine's `EvolutionSuggestion.to_dict()` shape
 /// (`type`, `target_skills`, legacy `target_skill`, `category`,
-/// `local_category_path`, `direction`, `capture_contract`). Types and
-/// categories are the enum's wire values; anything else is dropped rather than
-/// invented.
+/// `local_category_path`, `direction`, `divergence`, `capture_contract`).
+/// Types and categories are the enum's wire values; anything else is dropped
+/// rather than invented. `divergence` is only meaningful for `derived` and is
+/// empty otherwise.
 fn suggestion(item: &Value, skills: &[Skill]) -> Option<Value> {
     let entry = item.as_object()?;
     let kind = entry
@@ -1073,6 +1074,16 @@ fn suggestion(item: &Value, skills: &[Skill]) -> Option<Value> {
         return None;
     }
 
+    let divergence = if kind == "derived" {
+        entry
+            .get("divergence")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+    } else {
+        ""
+    };
+
     Some(json!({
         "type": kind,
         "target_skills": targets,
@@ -1088,6 +1099,7 @@ fn suggestion(item: &Value, skills: &[Skill]) -> Option<Value> {
             .and_then(Value::as_str)
             .unwrap_or("")
             .trim(),
+        "divergence": divergence,
         "capture_contract": contract,
     }))
 }
@@ -1550,6 +1562,8 @@ mod tests {
         assert_eq!(by, ANALYZER);
         assert!(suggestions.contains("\"type\":\"fix\""));
         assert!(suggestions.contains("\"target_skill\":\"alpha__imp_1\""));
+        // divergence is a DERIVED-only field; other types store it empty.
+        assert!(suggestions.contains("\"divergence\":\"\""));
         assert_eq!(candidate, 1);
 
         let conn = store.connect().unwrap();
@@ -1576,6 +1590,40 @@ mod tests {
             )
             .unwrap();
         assert_eq!(completions, 1);
+
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn a_derived_suggestion_keeps_its_divergence_through_storage() {
+        let (dir, store) = store("derived-divergence");
+        report_result(&store, "task_x", true, "it worked", None).unwrap();
+
+        let model = json!({
+            "task_completed": true,
+            "execution_note": "A release variant was explored.",
+            "evolution_suggestions": [{
+                "type": "derived",
+                "target_skills": ["alpha__imp_1"],
+                "category": "workflow",
+                "local_category_path": "engineering/release",
+                "direction": "Add a dry-run release path.",
+                "divergence": "  adds a dry-run step the parent lacks  ",
+                "capture_contract": null
+            }]
+        });
+        let chat: Arc<dyn Chat> = Scripted::new(vec![Ok(reply(&model.to_string()))]);
+        assert!(analyze(&store, &chat, "task_x").analyzed);
+
+        let (_completed, _note, _issues, _by, suggestions, candidate) = row(&store);
+        assert_eq!(candidate, 1);
+        let parsed: Value = serde_json::from_str(&suggestions).unwrap();
+        assert_eq!(parsed[0]["type"], "derived");
+        assert_eq!(
+            parsed[0]["divergence"],
+            "adds a dry-run step the parent lacks"
+        );
+        assert!(parsed[0]["capture_contract"].is_null());
 
         std::fs::remove_dir_all(dir).ok();
     }
