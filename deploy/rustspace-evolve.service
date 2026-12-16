@@ -1,10 +1,12 @@
 [Unit]
-Description=RustSpace evolve --drain
+Description=RustSpace evolve --auto --watch
 After=network-online.target
 
 [Service]
-Type=oneshot
-ExecStart=%h/.local/bin/rustspace evolve --drain
+Type=simple
+ExecStart=%h/.local/bin/rustspace evolve --auto --watch
+Restart=on-failure
+RestartSec=10
 
 [Install]
 WantedBy=default.target

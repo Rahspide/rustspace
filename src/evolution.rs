@@ -28,6 +28,23 @@ use std::path::Path;
 pub const PROFILE: &str = "analysis_current_task";
 pub const SUBPROFILE: &str = "task_finished";
 
+/// Default wait between `evolve --auto --watch` passes, in minutes.
+/// `RUSTSPACE_EVOLVE_INTERVAL_MINUTES` overrides it.
+pub const EVOLVE_INTERVAL_MINUTES: i64 = 30;
+
+/// How often `evolve --auto --watch` repeats its pass:
+/// `RUSTSPACE_EVOLVE_INTERVAL_MINUTES` when it parses to a positive integer,
+/// [`EVOLVE_INTERVAL_MINUTES`] otherwise.
+pub fn evolve_interval_minutes() -> i64 {
+    evolve_interval_minutes_of(env_var("EVOLVE_INTERVAL_MINUTES").as_deref())
+}
+
+fn evolve_interval_minutes_of(raw: Option<&str>) -> i64 {
+    raw.and_then(|value| value.trim().parse::<i64>().ok())
+        .filter(|minutes| *minutes > 0)
+        .unwrap_or(EVOLVE_INTERVAL_MINUTES)
+}
+
 /// Reason tags that must not split a merge key: they describe this run, not
 /// the proposal (`candidates.py` `_VOLATILE_TAGS`).
 pub(super) const VOLATILE_TAGS: [&str; 5] = [
@@ -170,7 +187,8 @@ impl Suggestion {
     }
 
     /// The analyzer's stored shape (`analysis::suggestion`): `type`,
-    /// `target_skills`, `direction`, `capture_contract`, `local_category_path`.
+    /// `target_skills`, `direction`, `divergence`, `capture_contract`,
+    /// `local_category_path`.
     fn parse(item: &Value) -> Option<Self> {
         let entry = item.as_object()?;
         let action = ActionType::parse(entry.get("type").and_then(Value::as_str)?)?;
@@ -815,4 +833,55 @@ fn trust_counts(conn: &Connection, skills: &[(String, String, String)]) -> Value
         out.insert(skill_id.to_string(), Value::Object(row));
     }
     Value::Object(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_evolve_interval_reads_the_env_override_and_ignores_junk() {
+        assert_eq!(evolve_interval_minutes_of(None), EVOLVE_INTERVAL_MINUTES);
+        assert_eq!(evolve_interval_minutes_of(Some("5")), 5);
+        assert_eq!(evolve_interval_minutes_of(Some(" 120 ")), 120);
+        assert_eq!(
+            evolve_interval_minutes_of(Some("0")),
+            EVOLVE_INTERVAL_MINUTES
+        );
+        assert_eq!(
+            evolve_interval_minutes_of(Some("-5")),
+            EVOLVE_INTERVAL_MINUTES
+        );
+        assert_eq!(
+            evolve_interval_minutes_of(Some("thirty")),
+            EVOLVE_INTERVAL_MINUTES
+        );
+        assert_eq!(
+            evolve_interval_minutes_of(Some("")),
+            EVOLVE_INTERVAL_MINUTES
+        );
+    }
+
+    #[test]
+    fn suggestion_parse_reads_the_structural_divergence_field() {
+        let parsed = Suggestion::parse(&json!({
+            "type": "derived",
+            "target_skills": ["alpha__imp_1"],
+            "local_category_path": "workflow/alpha",
+            "direction": "split the release workflow out",
+            "divergence": "  adds a dry-run step the parent lacks ",
+            "capture_contract": null
+        }))
+        .expect("derived suggestion parses");
+        assert_eq!(parsed.action, ActionType::Derived);
+        assert_eq!(parsed.divergence, "adds a dry-run step the parent lacks");
+
+        let fix = Suggestion::parse(&json!({
+            "type": "fix",
+            "target_skills": ["alpha__imp_1"],
+            "direction": "stop passing --force"
+        }))
+        .expect("fix suggestion parses");
+        assert_eq!(fix.divergence, "");
+    }
 }

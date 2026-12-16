@@ -22,6 +22,9 @@
 //!                              (never applies)
 //!   evolve --apply <id>|all     apply one staged action, or every one, with an
 //!                              explicit command; refuses a stale base sha256
+//!   evolve --auto               one pass: drain, admit all, drain, apply staged
+//!   evolve --auto --watch       repeat --auto every RUSTSPACE_EVOLVE_INTERVAL_MINUTES
+//!                              (default 30)
 
 use anyhow::{Context, Result, bail};
 use rustspace::config::Config;
@@ -237,6 +240,8 @@ fn main() -> Result<()> {
             let mut apply: Option<String> = None;
             let mut admit: Option<String> = None;
             let mut source_validated = false;
+            let mut auto = false;
+            let mut watch = false;
             let mut it = args.iter().skip(1);
             while let Some(arg) = it.next() {
                 match arg.as_str() {
@@ -253,10 +258,45 @@ fn main() -> Result<()> {
                         )
                     }
                     "--source-validated" => source_validated = true,
+                    "--auto" => auto = true,
+                    "--watch" => watch = true,
                     other => bail!("unknown evolve flag {other}"),
                 }
             }
+            if watch && !auto {
+                bail!("evolve: --watch requires --auto");
+            }
+            if auto && (drain || apply.is_some() || admit.is_some()) {
+                bail!("evolve: --auto cannot be combined with --drain, --apply or --admit");
+            }
+            if source_validated && (auto || admit.is_none()) {
+                bail!("evolve: --source-validated only applies to --admit");
+            }
             let (engine, evidence) = engine_stores(&cfg)?;
+            if auto {
+                let chat: std::sync::Arc<dyn rustspace::llm::Chat> =
+                    std::sync::Arc::new(rustspace::llm::HttpChat::new(&cfg));
+                if watch {
+                    let minutes = rustspace::evolution::evolve_interval_minutes();
+                    println!("evolve auto: every {minutes} min");
+                    loop {
+                        let errors = evolve_auto_pass(&cfg, &chat, &engine, &evidence, limit);
+                        if errors > 0 {
+                            eprintln!(
+                                "evolve auto: {errors} step(s) failed; next pass in {minutes} min"
+                            );
+                        }
+                        std::thread::sleep(std::time::Duration::from_secs(
+                            (minutes as u64).saturating_mul(60),
+                        ));
+                    }
+                }
+                let errors = evolve_auto_pass(&cfg, &chat, &engine, &evidence, limit);
+                if errors > 0 {
+                    bail!("evolve --auto: {errors} step(s) failed");
+                }
+                return Ok(());
+            }
             match (drain, apply, admit) {
                 (false, None, None) if source_validated => {
                     bail!("evolve: --source-validated only applies to --admit")
@@ -274,50 +314,7 @@ fn main() -> Result<()> {
                 (true, None, None) => {
                     let chat: std::sync::Arc<dyn rustspace::llm::Chat> =
                         std::sync::Arc::new(rustspace::llm::HttpChat::new(&cfg));
-                    // Self-healing first: a report row whose analysis timed out
-                    // or came back garbled is offered to the analyzer again, so
-                    // one bad model turn stops being a life sentence.
-                    let retried = rustspace::analysis::retry_stale(&engine, &chat, limit);
-                    println!(
-                        "evolve retry: window={}m analyzed={} failed={}",
-                        rustspace::analysis::retry_minutes(),
-                        retried.analyzed,
-                        retried.failed
-                    );
-                    // A run with nothing to do is explained by its numbers:
-                    // `pending` is what this drain was offered, the rest is
-                    // what it wrote.
-                    let pending = match evolution::pending_tasks(&engine, &evidence, limit) {
-                        Ok(count) => count.to_string(),
-                        Err(error) => {
-                            tracing::warn!(
-                                "evolve --drain: cannot count pending analyses: {error}"
-                            );
-                            "?".to_string()
-                        }
-                    };
-                    let intake = evolution::drain(&engine, &evidence, limit);
-                    println!(
-                        "evolve intake: pending={pending} tasks={} jobs={} packets={} candidates={} merged={} rejected={} skipped={}",
-                        intake.tasks,
-                        intake.jobs,
-                        intake.packets,
-                        intake.candidates,
-                        intake.merged,
-                        intake.rejected,
-                        intake.skipped
-                    );
-                    let report = rustspace::evolution_authoring::drain(
-                        &cfg,
-                        chat.as_ref(),
-                        &engine,
-                        &evidence,
-                        limit,
-                    );
-                    println!(
-                        "evolve drain: authored={} staged={} rejected={} failed={}",
-                        report.authored, report.staged, report.rejected, report.failed
-                    );
+                    drain_once(&cfg, &chat, &engine, &evidence, limit);
                     Ok(())
                 }
                 (false, Some(what), None) => {
@@ -331,29 +328,7 @@ fn main() -> Result<()> {
                         println!("evolve --apply: nothing staged");
                         return Ok(());
                     }
-                    let mut refused = 0usize;
-                    for id in ids {
-                        match rustspace::evolution_authoring::apply(&cfg, &engine, &evidence, &id) {
-                            Ok(done) => {
-                                println!(
-                                    "evolve --apply {}: skill={} generation={} sha256={} backup={} path={}",
-                                    done.action_id,
-                                    done.skill_id,
-                                    done.generation,
-                                    &done.sha256[..16],
-                                    done.backup
-                                        .as_deref()
-                                        .map(|path| path.display().to_string())
-                                        .unwrap_or_else(|| "-".into()),
-                                    done.active_path.display()
-                                )
-                            }
-                            Err(error) => {
-                                refused += 1;
-                                eprintln!("evolve --apply {id}: {error}");
-                            }
-                        }
-                    }
+                    let refused = apply_actions(&cfg, &engine, &evidence, ids);
                     if refused > 0 {
                         bail!("evolve --apply: {refused} action(s) refused");
                     }
@@ -444,6 +419,11 @@ const COMMANDS: &[CommandHelp] = &[
                 "with --admit: operator asserts source validity",
             ),
             ("--apply ID|all", "apply staged actions"),
+            ("--auto", "one pass: drain, admit all, drain, apply staged"),
+            (
+                "--watch",
+                "with --auto: repeat every RUSTSPACE_EVOLVE_INTERVAL_MINUTES (default 30)",
+            ),
             ("--limit N", "work limit (default 100)"),
         ],
     },
@@ -478,6 +458,127 @@ fn print_command_help(position: usize) {
     for (flag, meaning) in command.flags {
         println!("  {flag:<24} {meaning}");
     }
+}
+
+/// Intake and authoring drain, printing the same lines as `evolve --drain`.
+fn drain_once(
+    cfg: &Config,
+    chat: &std::sync::Arc<dyn rustspace::llm::Chat>,
+    engine: &Store,
+    evidence: &Store,
+    limit: usize,
+) {
+    // Self-healing first: a report row whose analysis timed out
+    // or came back garbled is offered to the analyzer again, so
+    // one bad model turn stops being a life sentence.
+    let retried = rustspace::analysis::retry_stale(engine, chat, limit);
+    println!(
+        "evolve retry: window={}m analyzed={} failed={}",
+        rustspace::analysis::retry_minutes(),
+        retried.analyzed,
+        retried.failed
+    );
+    // A run with nothing to do is explained by its numbers:
+    // `pending` is what this drain was offered, the rest is
+    // what it wrote.
+    let pending = match evolution::pending_tasks(engine, evidence, limit) {
+        Ok(count) => count.to_string(),
+        Err(error) => {
+            tracing::warn!("evolve --drain: cannot count pending analyses: {error}");
+            "?".to_string()
+        }
+    };
+    let intake = evolution::drain(engine, evidence, limit);
+    println!(
+        "evolve intake: pending={pending} tasks={} jobs={} packets={} candidates={} merged={} rejected={} skipped={}",
+        intake.tasks,
+        intake.jobs,
+        intake.packets,
+        intake.candidates,
+        intake.merged,
+        intake.rejected,
+        intake.skipped
+    );
+    authoring_once(cfg, chat, engine, evidence, limit);
+}
+
+fn authoring_once(
+    cfg: &Config,
+    chat: &std::sync::Arc<dyn rustspace::llm::Chat>,
+    engine: &Store,
+    evidence: &Store,
+    limit: usize,
+) {
+    let report = rustspace::evolution_authoring::drain(cfg, chat.as_ref(), engine, evidence, limit);
+    println!(
+        "evolve drain: authored={} staged={} rejected={} failed={}",
+        report.authored, report.staged, report.rejected, report.failed
+    );
+}
+
+/// Apply each staged action, logging failures to stderr; returns how many
+/// were refused.
+fn apply_actions(cfg: &Config, engine: &Store, evidence: &Store, ids: Vec<String>) -> usize {
+    let mut refused = 0usize;
+    for id in ids {
+        match rustspace::evolution_authoring::apply(cfg, engine, evidence, &id) {
+            Ok(done) => {
+                println!(
+                    "evolve --apply {}: skill={} generation={} sha256={} backup={} path={}",
+                    done.action_id,
+                    done.skill_id,
+                    done.generation,
+                    &done.sha256[..16],
+                    done.backup
+                        .as_deref()
+                        .map(|path| path.display().to_string())
+                        .unwrap_or_else(|| "-".into()),
+                    done.active_path.display()
+                )
+            }
+            Err(error) => {
+                refused += 1;
+                eprintln!("evolve --apply {id}: {error}");
+            }
+        }
+    }
+    refused
+}
+
+/// One autonomous pass: drain (retry/intake/authoring), admit all gates (no
+/// override), author candidates just admitted, then apply every staged action.
+/// A failing step or action is logged and the rest still runs; returns the
+/// number of failures so one-shot `--auto` can exit nonzero and `--watch` can
+/// keep looping.
+fn evolve_auto_pass(
+    cfg: &Config,
+    chat: &std::sync::Arc<dyn rustspace::llm::Chat>,
+    engine: &Store,
+    evidence: &Store,
+    limit: usize,
+) -> usize {
+    let mut errors = 0usize;
+    drain_once(cfg, chat, engine, evidence, limit);
+    match evolution_triage::admit(engine, evidence, "all", false) {
+        Ok(report) => println!(
+            "evolve --admit: selected={} admitted={} refused={}",
+            report.selected, report.admitted, report.refused
+        ),
+        Err(error) => {
+            errors += 1;
+            eprintln!("evolve --admit: {error}");
+        }
+    }
+    authoring_once(cfg, chat, engine, evidence, limit);
+    match rustspace::evolution_authoring::staged_actions(evidence) {
+        Ok(ids) if ids.is_empty() => println!("evolve --apply: nothing staged"),
+        Ok(ids) => errors += apply_actions(cfg, engine, evidence, ids),
+        Err(error) => {
+            errors += 1;
+            eprintln!("evolve --apply: {error}");
+        }
+    }
+    errors
 }
 
 /// Both stores for the commands whose whole job is to write. Unlike `provision`
