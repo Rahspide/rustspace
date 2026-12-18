@@ -71,6 +71,8 @@ pub fn router(cfg: Config, db_path: PathBuf) -> Router {
             "/settings/evolution-interval",
             get(evolution_interval_setting).put(put_evolution_interval_setting),
         )
+        .route("/settings/llm", get(llm_setting).put(put_llm_setting))
+        .route("/settings/llm/test", post(test_llm_setting))
         .route("/search", get(api_search))
         .route("/overview", get(overview))
         .route("/skills", get(list_skills))
@@ -2401,6 +2403,221 @@ async fn put_evolution_interval_setting(
         )
     })?;
     Ok(Json(json!({ "minutes": minutes, "source": "file" })))
+}
+
+fn llm_settings_payload(cfg: &Config) -> Value {
+    let effective = crate::evolution::effective_llm(cfg);
+    json!({
+        "provider": effective.provider,
+        "protocol": effective.protocol.as_str(),
+        "url": effective.url,
+        "model": effective.model,
+        "key_configured": effective.key_configured(),
+        "trust_semantic": effective.trust_semantic,
+        "trust_simulate": effective.trust_simulate,
+    })
+}
+
+async fn llm_setting(State(state): State<Arc<AppState>>) -> Result<Json<Value>, ApiError> {
+    Ok(Json(llm_settings_payload(&state.cfg)))
+}
+
+const LLM_SETTING_KEYS: [&str; 8] = [
+    "provider",
+    "protocol",
+    "url",
+    "model",
+    "key",
+    "clear_key",
+    "trust_semantic",
+    "trust_simulate",
+];
+
+/// `null` or a blank string resets the override; a non-empty string sets it.
+fn reset_string(raw: &Value, field: &str) -> Result<Option<String>, ApiError> {
+    let invalid = || {
+        ApiError::new(
+            StatusCode::BAD_REQUEST,
+            format!("{field} must be a string or null"),
+        )
+    };
+    match raw {
+        Value::Null => Ok(None),
+        Value::String(text) => {
+            let text = text.trim();
+            Ok((!text.is_empty()).then(|| text.to_string()))
+        }
+        _ => Err(invalid()),
+    }
+}
+
+fn reset_bool(raw: &Value, field: &str) -> Result<Option<bool>, ApiError> {
+    match raw {
+        Value::Null => Ok(None),
+        Value::Bool(value) => Ok(Some(*value)),
+        _ => Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            format!("{field} must be a boolean or null"),
+        )),
+    }
+}
+
+fn parse_llm_patch(body: &[u8]) -> Result<crate::evolution::LlmSettingsPatch, ApiError> {
+    let bad = |message: &str| ApiError::new(StatusCode::BAD_REQUEST, message.to_string());
+    let value: Value = serde_json::from_slice(body)
+        .map_err(|_| bad("expected a JSON object with llm settings"))?;
+    let object = value
+        .as_object()
+        .ok_or_else(|| bad("expected a JSON object with llm settings"))?;
+    if let Some(unknown) = object
+        .keys()
+        .find(|key| !LLM_SETTING_KEYS.contains(&key.as_str()))
+    {
+        return Err(bad(&format!("unknown setting: {unknown}")));
+    }
+    let mut patch = crate::evolution::LlmSettingsPatch::default();
+    if let Some(raw) = object.get("provider") {
+        let provider = reset_string(raw, "provider")?;
+        if let Some(name) = &provider
+            && !crate::evolution::LLM_PROVIDERS.contains(&name.as_str())
+        {
+            return Err(bad("provider must be one of the known presets or null"));
+        }
+        patch.provider = Some(provider);
+    }
+    if let Some(raw) = object.get("protocol") {
+        let protocol = reset_string(raw, "protocol")?;
+        if let Some(name) = &protocol
+            && !matches!(name.as_str(), "openai" | "anthropic")
+        {
+            return Err(bad("protocol must be openai, anthropic or null"));
+        }
+        patch.protocol = Some(protocol);
+    }
+    if let Some(raw) = object.get("url") {
+        let url = reset_string(raw, "url")?;
+        if let Some(url) = &url
+            && !(url.starts_with("http://") || url.starts_with("https://"))
+        {
+            return Err(bad("url must start with http:// or https://, or be null"));
+        }
+        patch.url = Some(url);
+    }
+    if let Some(raw) = object.get("model") {
+        patch.model = Some(reset_string(raw, "model")?);
+    }
+    if let Some(raw) = object.get("key") {
+        let Value::String(key) = raw else {
+            return Err(bad("key must be a string"));
+        };
+        let key = key.trim();
+        patch.key = (!key.is_empty()).then(|| key.to_string());
+    }
+    if let Some(raw) = object.get("clear_key") {
+        let Value::Bool(clear) = raw else {
+            return Err(bad("clear_key must be a boolean"));
+        };
+        patch.clear_key = *clear;
+    }
+    if let Some(raw) = object.get("trust_semantic") {
+        patch.trust_semantic = Some(reset_bool(raw, "trust_semantic")?);
+    }
+    if let Some(raw) = object.get("trust_simulate") {
+        patch.trust_simulate = Some(reset_bool(raw, "trust_simulate")?);
+    }
+    Ok(patch)
+}
+
+async fn put_llm_setting(
+    State(state): State<Arc<AppState>>,
+    body: axum::body::Bytes,
+) -> Result<Json<Value>, ApiError> {
+    let patch = parse_llm_patch(&body)?;
+    let path = crate::evolution::settings_path(&state.cfg.evolution_root);
+    crate::evolution::apply_llm_patch(&path, &patch).map_err(|err| {
+        ApiError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("cannot write settings: {err}"),
+        )
+    })?;
+    Ok(Json(llm_settings_payload(&state.cfg)))
+}
+
+struct LlmTestResult {
+    ok: bool,
+    latency_ms: Option<u64>,
+    error: Option<String>,
+}
+
+/// Never echo the key: a misbehaving endpoint could put it in an error body.
+fn redact_key(message: &str, key: &str) -> String {
+    if key.is_empty() {
+        message.to_string()
+    } else {
+        message.replace(key, "[REDACTED]")
+    }
+}
+
+/// One tiny completion against the effective settings, bounded to 20 s. The
+/// blocking transport (120 s socket timeout) runs on its own thread so a hung
+/// endpoint cannot hold the request or a runtime worker that long.
+fn check_llm_connection(cfg: &Config) -> LlmTestResult {
+    let effective = crate::evolution::effective_llm(cfg);
+    if effective.url.trim().is_empty() || effective.model.trim().is_empty() {
+        return LlmTestResult {
+            ok: false,
+            latency_ms: None,
+            error: Some("not configured".into()),
+        };
+    }
+    let key = effective.key().to_string();
+    let chat = crate::llm::HttpChat::effective(cfg);
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let started = std::time::Instant::now();
+        let outcome = crate::llm::chat(
+            &chat,
+            "You are a health check. Answer with one short word.",
+            "Reply OK.",
+        )
+        .map(|_| started.elapsed().as_millis() as u64)
+        .map_err(|error| redact_key(&format!("{error}"), &key));
+        let _ = tx.send(outcome);
+    });
+    match rx.recv_timeout(std::time::Duration::from_secs(20)) {
+        Ok(Ok(latency_ms)) => LlmTestResult {
+            ok: true,
+            latency_ms: Some(latency_ms),
+            error: None,
+        },
+        Ok(Err(error)) => LlmTestResult {
+            ok: false,
+            latency_ms: None,
+            error: Some(error),
+        },
+        Err(_) => LlmTestResult {
+            ok: false,
+            latency_ms: None,
+            error: Some("timeout after 20s".into()),
+        },
+    }
+}
+
+async fn test_llm_setting(State(state): State<Arc<AppState>>) -> Result<Json<Value>, ApiError> {
+    let cfg = state.cfg.clone();
+    let outcome = tokio::task::spawn_blocking(move || check_llm_connection(&cfg))
+        .await
+        .unwrap_or_else(|err| LlmTestResult {
+            ok: false,
+            latency_ms: None,
+            error: Some(format!("task join: {err}")),
+        });
+    let body = match (outcome.ok, outcome.latency_ms, outcome.error) {
+        (true, Some(latency_ms), _) => json!({"ok": true, "latency_ms": latency_ms}),
+        (_, _, Some(error)) => json!({"ok": false, "error": error}),
+        _ => json!({"ok": false, "error": "unknown error"}),
+    };
+    Ok(Json(body))
 }
 
 async fn reject_candidate(
@@ -6116,6 +6333,334 @@ mod tests {
         assert!(beta["trust_state"].is_null(), "{beta}");
         assert!(beta["trust_successes"].is_null(), "{beta}");
         assert!(beta["trust_failures"].is_null(), "{beta}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    static LLM_SETTINGS_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    fn clear_llm_settings_env() {
+        // SAFETY: guarded by `LLM_SETTINGS_LOCK` in these tests.
+        unsafe {
+            for name in [
+                "RUSTSPACE_DASHBOARD_AUTH",
+                "SKILLROUTER_DASHBOARD_AUTH",
+                "RUSTSPACE_LLM_URL",
+                "SKILLROUTER_LLM_URL",
+                "RUSTSPACE_LLM_PROTOCOL",
+                "SKILLROUTER_LLM_PROTOCOL",
+                "RUSTSPACE_LLM_MODEL",
+                "SKILLROUTER_LLM_MODEL",
+                "RUSTSPACE_LLM_KEY",
+                "SKILLROUTER_LLM_KEY",
+                "RUSTSPACE_LLM_PROVIDER",
+                "SKILLROUTER_LLM_PROVIDER",
+                "RUSTSPACE_TRUST_SEMANTIC",
+                "SKILLROUTER_TRUST_SEMANTIC",
+                "RUSTSPACE_TRUST_SIMULATE",
+                "SKILLROUTER_TRUST_SIMULATE",
+            ] {
+                std::env::remove_var(name);
+            }
+        }
+    }
+
+    async fn settings_call(
+        app: &Router,
+        method: &str,
+        uri: &str,
+        body: Option<String>,
+    ) -> (StatusCode, Value, String) {
+        let request = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(body.map(Body::from).unwrap_or_else(Body::empty))
+            .unwrap();
+        let response = app.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        let value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+        (status, value, text)
+    }
+
+    fn serve_once(reply: String) -> String {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let Ok((mut stream, _)) = listener.accept() else {
+                return;
+            };
+            let mut request = Vec::new();
+            let mut buf = [0u8; 4096];
+            loop {
+                let Ok(n) = stream.read(&mut buf) else { return };
+                if n == 0 {
+                    break;
+                }
+                request.extend_from_slice(&buf[..n]);
+                let text = String::from_utf8_lossy(&request).to_string();
+                if let Some((head, body)) = text.split_once("\r\n\r\n") {
+                    let len = head
+                        .lines()
+                        .find_map(|line| {
+                            let (name, value) = line.split_once(':')?;
+                            name.eq_ignore_ascii_case("content-length")
+                                .then(|| value.trim().parse::<usize>().ok())?
+                        })
+                        .unwrap_or(0);
+                    if body.len() >= len {
+                        break;
+                    }
+                }
+            }
+            let _ = stream.write_all(reply.as_bytes());
+        });
+        format!("http://{addr}")
+    }
+
+    fn http_reply(status: u16, body: &str) -> String {
+        format!(
+            "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    }
+
+    #[tokio::test]
+    async fn llm_settings_get_put_validation_and_secret_never_echoed() {
+        let _guard = LLM_SETTINGS_LOCK.lock().await;
+        clear_llm_settings_env();
+        let dir = std::env::temp_dir().join(crate::store::mint_id("settings_route", "llm"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let legacy = dir.join("store.db");
+        crate::schema::init_store(&legacy).unwrap();
+        let db = dir.join("index.db");
+        crate::index::open(&db).unwrap();
+        let mut cfg = Config::from_env();
+        cfg.legacy_store = Some(legacy);
+        cfg.evolution_root = dir.join("evolution");
+        cfg.llm_url.clear();
+        cfg.llm_model.clear();
+        cfg.llm_key.clear();
+        cfg.llm_protocol = crate::config::LlmProtocol::Openai;
+        let app = router(cfg, db);
+        let uri = "/api/v1/settings/llm";
+
+        let (status, body, _) = settings_call(&app, "GET", uri, None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            body,
+            json!({
+                "provider": null,
+                "protocol": "openai",
+                "url": "",
+                "model": "",
+                "key_configured": false,
+                "trust_semantic": false,
+                "trust_simulate": false,
+            })
+        );
+
+        let secret = "super-secret-key-123";
+        let put = json!({
+            "provider": "openai",
+            "protocol": "anthropic",
+            "url": "https://example.test/v1",
+            "model": "m1",
+            "key": secret,
+            "trust_semantic": true,
+            "trust_simulate": true,
+        })
+        .to_string();
+        let (status, body, raw) = settings_call(&app, "PUT", uri, Some(put)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            body,
+            json!({
+                "provider": "openai",
+                "protocol": "anthropic",
+                "url": "https://example.test/v1",
+                "model": "m1",
+                "key_configured": true,
+                "trust_semantic": true,
+                "trust_simulate": true,
+            })
+        );
+        assert!(!raw.contains(secret), "PUT response leaked the key: {raw}");
+        let file = dir.join("rustspace-settings.json");
+        let file_text = std::fs::read_to_string(&file).unwrap();
+        assert!(file_text.contains(secret), "the key is stored in the file");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&file).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+        let (status, body, raw) = settings_call(&app, "GET", uri, None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["key_configured"], true);
+        assert_eq!(body["protocol"], "anthropic");
+        assert!(!raw.contains(secret), "GET response leaked the key: {raw}");
+
+        // Null/blank resets the file override; key survives until clear_key.
+        let reset = json!({
+            "provider": null,
+            "protocol": "",
+            "url": null,
+            "model": "",
+            "trust_semantic": null,
+            "trust_simulate": null,
+        })
+        .to_string();
+        let (status, body, _) = settings_call(&app, "PUT", uri, Some(reset)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["provider"], Value::Null);
+        assert_eq!(body["protocol"], "openai");
+        assert_eq!(body["url"], "");
+        assert_eq!(body["model"], "");
+        assert_eq!(body["key_configured"], true);
+        assert_eq!(body["trust_semantic"], false);
+        assert_eq!(body["trust_simulate"], false);
+
+        // A blank key leaves the stored key alone.
+        let (status, body, raw) =
+            settings_call(&app, "PUT", uri, Some(json!({"key": ""}).to_string())).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["key_configured"], true);
+        assert!(!raw.contains(secret));
+        let (status, body, _) = settings_call(
+            &app,
+            "PUT",
+            uri,
+            Some(json!({"clear_key": true}).to_string()),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["key_configured"], false);
+
+        // The interval written earlier (or later) shares the file and survives.
+        let (status, _, _) = settings_call(
+            &app,
+            "PUT",
+            "/api/v1/settings/evolution-interval",
+            Some(json!({"minutes": 9}).to_string()),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, _, _) =
+            settings_call(&app, "PUT", uri, Some(json!({"model": "m2"}).to_string())).await;
+        assert_eq!(status, StatusCode::OK);
+        let raw_file: Value =
+            serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(raw_file["evolve_interval_minutes"], 9);
+        assert_eq!(raw_file["llm_model"], "m2");
+
+        for bad in [
+            json!({"protocol": "bedrock"}),
+            json!({"protocol": 5}),
+            json!({"provider": "unknown-provider"}),
+            json!({"provider": 7}),
+            json!({"url": "ftp://example.test"}),
+            json!({"url": 5}),
+            json!({"model": 5}),
+            json!({"key": null}),
+            json!({"key": 5}),
+            json!({"clear_key": "yes"}),
+            json!({"trust_semantic": "yes"}),
+            json!({"trust_simulate": 1}),
+            json!({"minutes": 15}),
+            json!([]),
+        ] {
+            let (status, body, _) = settings_call(&app, "PUT", uri, Some(bad.to_string())).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}");
+            assert!(body["error"].is_string(), "{body}");
+        }
+        let (status, _, _) = settings_call(&app, "PUT", uri, Some("not json".into())).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        let raw_file: Value =
+            serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(raw_file["llm_model"], "m2", "rejected PUTs write nothing");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn llm_settings_test_endpoint_reports_ok_failure_and_not_configured() {
+        let _guard = LLM_SETTINGS_LOCK.lock().await;
+        clear_llm_settings_env();
+        let dir = std::env::temp_dir().join(crate::store::mint_id("settings_route", "llm_test"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("index.db");
+        crate::index::open(&db).unwrap();
+        let mut cfg = Config::from_env();
+        cfg.legacy_store = Some(dir.join("store.db"));
+        cfg.evolution_root = dir.join("evolution");
+        cfg.llm_url.clear();
+        cfg.llm_model.clear();
+        cfg.llm_key.clear();
+        let app = router(cfg, db);
+        let test_uri = "/api/v1/settings/llm/test";
+        let uri = "/api/v1/settings/llm";
+
+        let (status, body, _) = settings_call(&app, "POST", test_uri, None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body, json!({"ok": false, "error": "not configured"}));
+
+        // Local OpenAI-compatible endpoint: ok with a latency.
+        let url = serve_once(http_reply(
+            200,
+            r#"{"choices":[{"message":{"role":"assistant","content":"OK"}}]}"#,
+        ));
+        let (status, _, _) = settings_call(
+            &app,
+            "PUT",
+            uri,
+            Some(json!({"url": url, "model": "test-model", "key": "test-secret-key"}).to_string()),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, body, raw) = settings_call(&app, "POST", test_uri, None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["ok"], true, "{body}");
+        assert!(body["latency_ms"].is_u64(), "{body}");
+        assert!(!raw.contains("test-secret-key"));
+
+        // Endpoint answers 401 and echoes the key in its body: the error must
+        // not carry it back.
+        let leak = "leak-secret-key";
+        let bad_url = serve_once(http_reply(401, &format!("bad key {leak}")));
+        let (status, _, _) = settings_call(
+            &app,
+            "PUT",
+            uri,
+            Some(json!({"url": bad_url, "model": "m", "key": leak}).to_string()),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, body, raw) = settings_call(&app, "POST", test_uri, None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["ok"], false, "{body}");
+        assert!(body["error"].is_string(), "{body}");
+        assert!(!raw.contains(leak), "error leaked the key: {raw}");
+
+        // Unreachable endpoint fails without a key.
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let closed_addr = closed.local_addr().unwrap();
+        drop(closed);
+        let (status, _, _) = settings_call(
+            &app,
+            "PUT",
+            uri,
+            Some(json!({"url": format!("http://{closed_addr}"), "model": "m"}).to_string()),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, body, _) = settings_call(&app, "POST", test_uri, None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["ok"], false, "{body}");
+        assert!(body["error"].is_string(), "{body}");
         std::fs::remove_dir_all(&dir).ok();
     }
 }

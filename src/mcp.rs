@@ -527,7 +527,7 @@ fn record_report(
     // The analyzer runs here, synchronously: the caller's report is the
     // signal, and its answer says whether the row was upgraded. A report
     // that already carries a final row only skips the model.
-    let chat: Arc<dyn Chat> = Arc::new(HttpChat::new(cfg));
+    let chat: Arc<dyn Chat> = Arc::new(HttpChat::effective(cfg));
     let analyzed = analysis::analyze(&store, &chat, task_id);
     if !analyzed.analyzed {
         tracing::warn!(

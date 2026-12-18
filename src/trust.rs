@@ -5,7 +5,7 @@
 //! dangerous-command scan and a judge. Failures demote in
 //! `analysis::report_result`; this pass is the way back up.
 
-use crate::config::{Config, env_var};
+use crate::config::Config;
 use crate::evolution_authoring::validate_existing;
 use crate::llm::{self, Chat};
 use crate::model::SearchHit;
@@ -50,25 +50,6 @@ pub struct Options {
     /// Most candidates that may reach the model gate in this pass; `None` = no
     /// cap (the manual `--trust` path).
     pub max_llm: Option<usize>,
-}
-
-impl Options {
-    /// `RUSTSPACE_TRUST_SIMULATE` truthy turns the simulation on, no model cap.
-    pub fn from_env() -> Self {
-        Self {
-            simulate: flag("TRUST_SIMULATE"),
-            max_llm: None,
-        }
-    }
-}
-
-fn flag(name: &'static str) -> bool {
-    env_var(name).is_some_and(|v| {
-        matches!(
-            v.trim().to_ascii_lowercase().as_str(),
-            "1" | "true" | "yes" | "on"
-        )
-    })
 }
 
 struct Provisional {
@@ -139,7 +120,7 @@ impl<'a> Runner<'a> {
                 return report;
             }
         };
-        let gate = semantic_gate(self.chat);
+        let gate = semantic_gate(self.cfg, self.chat);
         let mut candidates = 0usize;
         for skill in provisional {
             if candidates >= limit {
@@ -544,14 +525,14 @@ enum Gate {
     Ready,
 }
 
-fn semantic_gate(chat: Option<&dyn Chat>) -> Gate {
-    let raw = env_var("TRUST_SEMANTIC")
-        .map(|v| v.trim().to_ascii_lowercase())
-        .filter(|v| !v.is_empty());
-    match raw.as_deref() {
-        Some("0" | "false" | "no" | "off") => Gate::Off,
-        _ if chat.is_some() => Gate::Ready,
-        _ => Gate::Unavailable("llm_not_configured"),
+fn semantic_gate(cfg: &Config, chat: Option<&dyn Chat>) -> Gate {
+    if crate::evolution::trust_semantic_override(cfg) == Some(false) {
+        return Gate::Off;
+    }
+    if chat.is_some() {
+        Gate::Ready
+    } else {
+        Gate::Unavailable("llm_not_configured")
     }
 }
 
@@ -1963,6 +1944,56 @@ mod tests {
         let mut untouched = vec![SearchHit::new("alpha__imp_1", "alpha", "demo", 0.9)];
         attach_trust(None, &mut untouched);
         assert_eq!(untouched[0].trust_state, None);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn trust_semantic_from_the_file_overrides_env() {
+        let _env = env_guard();
+        let (dir, cfg, store) = fixture("semantic-file");
+        let path = write_skill(&dir, VALID);
+        add_skill(&store, &path);
+        observe(&store, "task_a", "success");
+        observe(&store, "task_b", "success");
+        // Env says on, file says off: static only, no model call.
+        // SAFETY: `_env` serializes the trust env names.
+        unsafe { std::env::set_var("RUSTSPACE_TRUST_SEMANTIC", "1") };
+        let settings = crate::evolution::settings_path(&cfg.evolution_root);
+        crate::evolution::apply_llm_patch(
+            &settings,
+            &crate::evolution::LlmSettingsPatch {
+                trust_semantic: Some(Some(false)),
+                ..crate::evolution::LlmSettingsPatch::default()
+            },
+        )
+        .unwrap();
+        let chat = MockChat::approving();
+        let report = promote_pass(&cfg, &store, Some(&chat), Options::default());
+        assert_eq!(report, counts(1, 1, 0, 0, 0, 0));
+        assert_eq!(chat.calls(), 0, "file off must win over env on");
+        std::fs::remove_dir_all(dir).ok();
+
+        // Env says off, file says on: the model gate still runs.
+        let (dir, cfg, store) = fixture("semantic-file-on");
+        let path = write_skill(&dir, VALID);
+        add_skill(&store, &path);
+        observe(&store, "task_a", "success");
+        observe(&store, "task_b", "success");
+        // SAFETY: as above.
+        unsafe { std::env::set_var("RUSTSPACE_TRUST_SEMANTIC", "0") };
+        let settings = crate::evolution::settings_path(&cfg.evolution_root);
+        crate::evolution::apply_llm_patch(
+            &settings,
+            &crate::evolution::LlmSettingsPatch {
+                trust_semantic: Some(Some(true)),
+                ..crate::evolution::LlmSettingsPatch::default()
+            },
+        )
+        .unwrap();
+        let chat = MockChat::approving();
+        let report = promote_pass(&cfg, &store, Some(&chat), Options::default());
+        assert_eq!(report, counts(1, 1, 0, 0, 0, 0));
+        assert_eq!(chat.calls(), 1, "file on must win over env off");
         std::fs::remove_dir_all(dir).ok();
     }
 }

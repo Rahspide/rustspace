@@ -341,7 +341,7 @@ pub async fn fix_skill(cfg: &Config, db_path: &Path, args: &JsonObject) -> Strin
         }
     };
 
-    let chat = llm::HttpChat::new(cfg);
+    let chat = llm::HttpChat::effective(cfg);
     let original_for_model = original.clone();
     let direction_for_model = direction.to_string();
     // Blocking socket, 120 s timeout: keep it off the async workers.

@@ -299,10 +299,11 @@ fn main() -> Result<()> {
                 } else {
                     rustspace::trust::MAX_CANDIDATES
                 };
-                let chat: Option<rustspace::llm::HttpChat> =
-                    (!cfg.llm_url.trim().is_empty()).then(|| rustspace::llm::HttpChat::new(&cfg));
+                let effective = rustspace::evolution::effective_llm(&cfg);
+                let chat: Option<rustspace::llm::HttpChat> = (!effective.url.trim().is_empty())
+                    .then(|| rustspace::llm::HttpChat::effective(&cfg));
                 let options = rustspace::trust::Options {
-                    simulate: simulate || rustspace::trust::Options::from_env().simulate,
+                    simulate: simulate || rustspace::evolution::trust_simulate(&cfg),
                     max_llm: None,
                 };
                 let report = rustspace::trust::promote_pass_with_limit(
@@ -327,12 +328,13 @@ fn main() -> Result<()> {
                 return Ok(());
             }
             if auto {
-                let chat: std::sync::Arc<dyn rustspace::llm::Chat> =
-                    std::sync::Arc::new(rustspace::llm::HttpChat::new(&cfg));
                 if watch {
                     let mut minutes = rustspace::evolution::evolve_interval_minutes(&cfg);
                     println!("evolve auto: every {minutes} min (idle wait after each pass)");
                     loop {
+                        // Rebuilt every pass: a settings change applies here too.
+                        let chat: std::sync::Arc<dyn rustspace::llm::Chat> =
+                            std::sync::Arc::new(rustspace::llm::HttpChat::effective(&cfg));
                         let errors = evolve_auto_pass(&cfg, &chat, &engine, &evidence, limit);
                         if errors > 0 {
                             eprintln!(
@@ -356,6 +358,8 @@ fn main() -> Result<()> {
                         }
                     }
                 }
+                let chat: std::sync::Arc<dyn rustspace::llm::Chat> =
+                    std::sync::Arc::new(rustspace::llm::HttpChat::effective(&cfg));
                 let errors = evolve_auto_pass(&cfg, &chat, &engine, &evidence, limit);
                 if errors > 0 {
                     bail!("evolve --auto: {errors} step(s) failed");
@@ -378,7 +382,7 @@ fn main() -> Result<()> {
                 }
                 (true, None, None) => {
                     let chat: std::sync::Arc<dyn rustspace::llm::Chat> =
-                        std::sync::Arc::new(rustspace::llm::HttpChat::new(&cfg));
+                        std::sync::Arc::new(rustspace::llm::HttpChat::effective(&cfg));
                     let _ = drain_once(&cfg, &chat, &engine, &evidence, limit);
                     Ok(())
                 }
@@ -664,7 +668,7 @@ fn evolve_auto_pass(
         }
     }
     let options = rustspace::trust::Options {
-        simulate: rustspace::trust::Options::from_env().simulate,
+        simulate: rustspace::evolution::trust_simulate(cfg),
         max_llm: Some(rustspace::trust::AUTO_LLM_BUDGET),
     };
     let trust = rustspace::trust::promote_pass_with_limit(

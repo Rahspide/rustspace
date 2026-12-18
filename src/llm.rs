@@ -51,12 +51,25 @@ pub struct HttpChat {
 }
 
 impl HttpChat {
+    /// Env/config only, no settings file. Kept for callers that pin a config.
     pub fn new(cfg: &Config) -> Self {
         Self {
             url: cfg.llm_url.trim().trim_end_matches('/').to_string(),
             model: cfg.llm_model.clone(),
             key: cfg.llm_key.clone(),
             protocol: cfg.llm_protocol,
+        }
+    }
+
+    /// Runtime config: settings file -> env -> defaults, re-read on every call
+    /// so a dashboard change applies without restarting the service.
+    pub fn effective(cfg: &Config) -> Self {
+        let effective = crate::evolution::effective_llm(cfg);
+        Self {
+            url: effective.url.trim().trim_end_matches('/').to_string(),
+            model: effective.model.clone(),
+            key: effective.key().to_string(),
+            protocol: effective.protocol,
         }
     }
 
@@ -594,5 +607,48 @@ mod tests {
         let chat = Scripted::new(vec![Ok(json_reply("```json\n{\"ok\": true}\n```"))]);
         let value: serde_json::Value = chat_json(&chat, "s", "u").unwrap();
         assert_eq!(value["ok"], true);
+    }
+
+    #[test]
+    fn effective_chat_reads_the_settings_file_over_env() {
+        let (url, seen) = serve(&http(200, &json_reply("from-file")));
+        let dir = std::env::temp_dir().join(crate::store::mint_id("llm_effective", "file"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut cfg = Config::from_env();
+        cfg.evolution_root = dir.join("evolution");
+        cfg.llm_url = "http://env.invalid/v1".into();
+        cfg.llm_model = "env-model".into();
+        cfg.llm_key = "env-key".into();
+        cfg.llm_protocol = LlmProtocol::Anthropic;
+        let path = crate::evolution::settings_path(&cfg.evolution_root);
+        crate::evolution::apply_llm_patch(
+            &path,
+            &crate::evolution::LlmSettingsPatch {
+                protocol: Some(Some("openai".into())),
+                url: Some(Some(url)),
+                model: Some(Some("file-model".into())),
+                key: Some(KEY.into()),
+                ..crate::evolution::LlmSettingsPatch::default()
+            },
+        )
+        .unwrap();
+        let chat = HttpChat::effective(&cfg);
+        assert_eq!(
+            chat_with_delay(&chat, "sys", "hi", Duration::ZERO).unwrap(),
+            "from-file"
+        );
+        let (head, body) = seen_request(&seen);
+        assert!(
+            head.starts_with("POST /chat/completions HTTP/1.1\r\n"),
+            "{head}"
+        );
+        assert!(
+            head.contains(&format!("Authorization: Bearer {KEY}")),
+            "{head}"
+        );
+        assert!(body.contains("\"model\":\"file-model\""), "{body}");
+        // `new` still follows the passed config only.
+        assert_eq!(HttpChat::new(&cfg).url, "http://env.invalid/v1");
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

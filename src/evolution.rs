@@ -18,9 +18,10 @@
 //! when the caller exported it, else the literal `local`.
 
 use crate::analysis::ANALYZER;
-use crate::config::{Config, env_var};
+use crate::config::{Config, LlmProtocol, env_var};
 use crate::store::{Store, sha256_hex, stamp_iso};
 use rusqlite::{Connection, OptionalExtension, params};
+use serde_json::{Map, Value, json};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
@@ -96,15 +97,24 @@ pub fn settings_path(evolution_root: &Path) -> PathBuf {
         .join("rustspace-settings.json")
 }
 
-/// Write `{"evolve_interval_minutes": N}` atomically: temp file in the same
-/// directory, then rename. Creates the parent directory if needed.
-pub fn write_evolve_interval(path: &Path, minutes: i64) -> std::io::Result<()> {
-    if !valid_interval(minutes) {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            format!("minutes must be between 1 and {EVOLVE_INTERVAL_MAX_MINUTES}"),
-        ));
-    }
+/// The settings file as a JSON object; a missing, unreadable or non-object
+/// file reads as empty. Callers only touch their own keys, so fields written
+/// by another feature (or a newer binary) survive.
+fn read_settings_map(path: &Path) -> Map<String, Value> {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .and_then(|value| match value {
+            Value::Object(map) => Some(map),
+            _ => None,
+        })
+        .unwrap_or_default()
+}
+
+/// Write the whole settings map atomically: temp file in the same directory
+/// (0600, it may hold an API key; showing up on disk only after the rename),
+/// then rename. Creates the parent directory if needed.
+fn write_settings_map(path: &Path, map: &Map<String, Value>) -> std::io::Result<()> {
     let dir = path.parent().unwrap_or_else(|| Path::new("."));
     std::fs::create_dir_all(dir)?;
     let tmp = dir.join(format!(
@@ -112,12 +122,260 @@ pub fn write_evolve_interval(path: &Path, minutes: i64) -> std::io::Result<()> {
         std::process::id(),
         crate::store::mint_id("w", "settings")
     ));
-    let body = serde_json::json!({ "evolve_interval_minutes": minutes }).to_string();
-    let result = std::fs::write(&tmp, body).and_then(|()| std::fs::rename(&tmp, path));
+    let body = Value::Object(map.clone()).to_string();
+    let result = std::fs::write(&tmp, body)
+        .and_then(|()| set_private_permissions(&tmp))
+        .and_then(|()| std::fs::rename(&tmp, path));
     if result.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
     result
+}
+
+#[cfg(unix)]
+fn set_private_permissions(path: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+}
+
+#[cfg(not(unix))]
+fn set_private_permissions(_path: &Path) -> std::io::Result<()> {
+    Ok(())
+}
+
+/// Write `{"evolve_interval_minutes": N}` atomically, keeping every other
+/// field already in the file.
+pub fn write_evolve_interval(path: &Path, minutes: i64) -> std::io::Result<()> {
+    if !valid_interval(minutes) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("minutes must be between 1 and {EVOLVE_INTERVAL_MAX_MINUTES}"),
+        ));
+    }
+    let mut map = read_settings_map(path);
+    map.insert("evolve_interval_minutes".into(), json!(minutes));
+    write_settings_map(path, &map)
+}
+
+// ---------------------------------------------------------------------------
+// Curator LLM settings: stored in the same file, resolved file -> env ->
+// default on every read so a dashboard change applies without a restart.
+// ---------------------------------------------------------------------------
+
+/// Providers the dashboard may store as `llm_provider`.
+pub const LLM_PROVIDERS: [&str; 15] = [
+    "openai",
+    "anthropic",
+    "gemini",
+    "mistral",
+    "deepseek",
+    "openrouter",
+    "groq",
+    "xai",
+    "together",
+    "fireworks",
+    "ollama",
+    "lmstudio",
+    "vllm",
+    "llamacpp",
+    "custom",
+];
+
+/// A partial update of the LLM section. `None` = leave the file field alone;
+/// `Some(None)` = remove the override (fall back to env/default);
+/// `Some(Some(v))` = write `v`.
+#[derive(Clone, Default)]
+pub struct LlmSettingsPatch {
+    pub provider: Option<Option<String>>,
+    pub protocol: Option<Option<String>>,
+    pub url: Option<Option<String>>,
+    pub model: Option<Option<String>>,
+    /// Non-empty key to store; `None` (or a blank value) leaves it alone.
+    pub key: Option<String>,
+    /// Remove a key previously stored in the settings file.
+    pub clear_key: bool,
+    pub trust_semantic: Option<Option<bool>>,
+    pub trust_simulate: Option<Option<bool>>,
+}
+
+impl std::fmt::Debug for LlmSettingsPatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LlmSettingsPatch")
+            .field("provider", &self.provider)
+            .field("protocol", &self.protocol)
+            .field("url", &self.url)
+            .field("model", &self.model)
+            .field("key", &self.key.as_ref().map(|_| "<redacted>".to_string()))
+            .field("clear_key", &self.clear_key)
+            .field("trust_semantic", &self.trust_semantic)
+            .field("trust_simulate", &self.trust_simulate)
+            .finish()
+    }
+}
+
+fn set_or_remove(map: &mut Map<String, Value>, key: &str, patch: &Option<Option<String>>) {
+    match patch {
+        None => {}
+        Some(None) => {
+            map.remove(key);
+        }
+        Some(Some(value)) => {
+            map.insert(key.into(), json!(value));
+        }
+    }
+}
+
+fn set_or_remove_bool(map: &mut Map<String, Value>, key: &str, patch: &Option<Option<bool>>) {
+    match patch {
+        None => {}
+        Some(None) => {
+            map.remove(key);
+        }
+        Some(Some(value)) => {
+            map.insert(key.into(), json!(value));
+        }
+    }
+}
+
+/// Merge a validated patch into the settings file, keeping interval and other
+/// sibling fields, and write it atomically with mode 0600.
+pub fn apply_llm_patch(path: &Path, patch: &LlmSettingsPatch) -> std::io::Result<()> {
+    let mut map = read_settings_map(path);
+    set_or_remove(&mut map, "llm_provider", &patch.provider);
+    set_or_remove(&mut map, "llm_protocol", &patch.protocol);
+    set_or_remove(&mut map, "llm_url", &patch.url);
+    set_or_remove(&mut map, "llm_model", &patch.model);
+    if patch.clear_key {
+        map.remove("llm_key");
+    }
+    if let Some(key) = patch
+        .key
+        .as_deref()
+        .map(str::trim)
+        .filter(|key| !key.is_empty())
+    {
+        map.insert("llm_key".into(), json!(key));
+    }
+    set_or_remove_bool(&mut map, "trust_semantic", &patch.trust_semantic);
+    set_or_remove_bool(&mut map, "trust_simulate", &patch.trust_simulate);
+    write_settings_map(path, &map)
+}
+
+fn file_string(map: &Map<String, Value>, key: &str) -> Option<String> {
+    map.get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+}
+
+fn env_bool(name: &'static str) -> Option<bool> {
+    env_var(name).and_then(|raw| match raw.trim().to_ascii_lowercase().as_str() {
+        "1" | "true" | "yes" | "on" => Some(true),
+        "0" | "false" | "no" | "off" => Some(false),
+        _ => None,
+    })
+}
+
+fn semantic_override(map: &Map<String, Value>) -> Option<bool> {
+    map.get("trust_semantic")
+        .and_then(Value::as_bool)
+        .or_else(|| env_bool("TRUST_SEMANTIC"))
+}
+
+fn simulate_override(map: &Map<String, Value>) -> Option<bool> {
+    map.get("trust_simulate")
+        .and_then(Value::as_bool)
+        .or_else(|| env_bool("TRUST_SIMULATE"))
+}
+
+/// Effective curator LLM configuration: non-empty settings-file fields, then
+/// env (`RUSTSPACE_LLM_*` via [`Config`]), then defaults. `Debug` never shows
+/// the key.
+#[derive(Clone, PartialEq, Eq)]
+pub struct EffectiveLlm {
+    pub provider: Option<String>,
+    pub protocol: LlmProtocol,
+    pub url: String,
+    pub model: String,
+    key: String,
+    /// Effective trust gate flag: file bool -> env -> on when an LLM url is
+    /// configured.
+    pub trust_semantic: bool,
+    /// Effective simulation flag: file bool -> env -> off.
+    pub trust_simulate: bool,
+}
+
+impl EffectiveLlm {
+    pub fn key(&self) -> &str {
+        &self.key
+    }
+
+    pub fn key_configured(&self) -> bool {
+        !self.key.trim().is_empty()
+    }
+}
+
+impl std::fmt::Debug for EffectiveLlm {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EffectiveLlm")
+            .field("provider", &self.provider)
+            .field("protocol", &self.protocol)
+            .field("url", &self.url)
+            .field("model", &self.model)
+            .field("key", &self.key_configured().then_some("<redacted>"))
+            .field("trust_semantic", &self.trust_semantic)
+            .field("trust_simulate", &self.trust_simulate)
+            .finish()
+    }
+}
+
+/// Resolve the curator LLM settings from the file, env and defaults.
+pub fn effective_llm(cfg: &Config) -> EffectiveLlm {
+    let map = read_settings_map(&settings_path(&cfg.evolution_root));
+    let provider = file_string(&map, "llm_provider").or_else(|| env_string("LLM_PROVIDER"));
+    let protocol = match file_string(&map, "llm_protocol").as_deref() {
+        Some("anthropic") => LlmProtocol::Anthropic,
+        Some("openai") => LlmProtocol::Openai,
+        _ => cfg.llm_protocol,
+    };
+    let url = file_string(&map, "llm_url")
+        .unwrap_or_else(|| cfg.llm_url.trim().trim_end_matches('/').to_string());
+    let model = file_string(&map, "llm_model").unwrap_or_else(|| cfg.llm_model.trim().to_string());
+    let key = file_string(&map, "llm_key").unwrap_or_else(|| cfg.llm_key.clone());
+    let configured = !url.trim().is_empty();
+    let trust_semantic = semantic_override(&map).unwrap_or(configured);
+    let trust_simulate = simulate_override(&map).unwrap_or(false);
+    EffectiveLlm {
+        provider,
+        protocol,
+        url,
+        model,
+        key,
+        trust_semantic,
+        trust_simulate,
+    }
+}
+
+fn env_string(name: &'static str) -> Option<String> {
+    env_var(name)
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+}
+
+/// Explicit trust-semantic override: settings-file bool, then
+/// `RUSTSPACE_TRUST_SEMANTIC`. `None` keeps the trust pass default (gate on
+/// when a chat is available, fail-closed otherwise).
+pub fn trust_semantic_override(cfg: &Config) -> Option<bool> {
+    let map = read_settings_map(&settings_path(&cfg.evolution_root));
+    semantic_override(&map)
+}
+
+/// Effective trust simulation flag: settings-file bool, then
+/// `RUSTSPACE_TRUST_SIMULATE`, then off.
+pub fn trust_simulate(cfg: &Config) -> bool {
+    let map = read_settings_map(&settings_path(&cfg.evolution_root));
+    simulate_override(&map).unwrap_or(false)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -774,8 +1032,6 @@ fn write_packet(
     .map_err(|e| e.to_string())
 }
 
-use serde_json::{Value, json};
-
 /// One packet reference (`resource_refs` row, materialised view only).
 struct Ref {
     ref_id: String,
@@ -1191,5 +1447,241 @@ mod tests {
         }))
         .expect("fix suggestion parses");
         assert_eq!(fix.divergence, "");
+    }
+
+    fn clear_llm_env() {
+        // SAFETY: guarded by `EVOLVE_ENV_LOCK` in these tests.
+        unsafe {
+            for name in [
+                "RUSTSPACE_LLM_URL",
+                "SKILLROUTER_LLM_URL",
+                "RUSTSPACE_LLM_PROTOCOL",
+                "SKILLROUTER_LLM_PROTOCOL",
+                "RUSTSPACE_LLM_MODEL",
+                "SKILLROUTER_LLM_MODEL",
+                "RUSTSPACE_LLM_KEY",
+                "SKILLROUTER_LLM_KEY",
+                "RUSTSPACE_LLM_PROVIDER",
+                "SKILLROUTER_LLM_PROVIDER",
+                "RUSTSPACE_TRUST_SEMANTIC",
+                "SKILLROUTER_TRUST_SEMANTIC",
+                "RUSTSPACE_TRUST_SIMULATE",
+                "SKILLROUTER_TRUST_SIMULATE",
+            ] {
+                std::env::remove_var(name);
+            }
+        }
+    }
+
+    fn patch(
+        provider: Option<Option<&str>>,
+        protocol: Option<Option<&str>>,
+        url: Option<Option<&str>>,
+        model: Option<Option<&str>>,
+    ) -> LlmSettingsPatch {
+        LlmSettingsPatch {
+            provider: provider.map(|v| v.map(str::to_string)),
+            protocol: protocol.map(|v| v.map(str::to_string)),
+            url: url.map(|v| v.map(str::to_string)),
+            model: model.map(|v| v.map(str::to_string)),
+            ..LlmSettingsPatch::default()
+        }
+    }
+
+    #[test]
+    fn llm_settings_resolve_file_then_env_then_default() {
+        let _guard = EVOLVE_ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        clear_evolve_env();
+        clear_llm_env();
+        let (mut cfg, dir) = interval_cfg("llm-priority");
+        cfg.llm_url = String::new();
+        cfg.llm_model = String::new();
+        cfg.llm_key = String::new();
+        cfg.llm_protocol = LlmProtocol::Openai;
+        let path = settings_path(&cfg.evolution_root);
+
+        // Defaults: nothing configured.
+        let effective = effective_llm(&cfg);
+        assert_eq!(effective.provider, None);
+        assert_eq!(effective.protocol, LlmProtocol::Openai);
+        assert_eq!(effective.url, "");
+        assert_eq!(effective.model, "");
+        assert!(!effective.key_configured());
+        assert!(!effective.trust_semantic);
+        assert!(!effective.trust_simulate);
+        assert_eq!(trust_semantic_override(&cfg), None);
+        assert!(!trust_simulate(&cfg));
+
+        // Env/config values are the fallback.
+        cfg.llm_url = "http://env.test/v1".into();
+        cfg.llm_model = "env-model".into();
+        cfg.llm_key = "env-secret-key".into();
+        cfg.llm_protocol = LlmProtocol::Anthropic;
+        let effective = effective_llm(&cfg);
+        assert_eq!(effective.url, "http://env.test/v1");
+        assert_eq!(effective.model, "env-model");
+        assert_eq!(effective.protocol, LlmProtocol::Anthropic);
+        assert_eq!(effective.key(), "env-secret-key");
+        assert!(effective.key_configured());
+        assert!(
+            effective.trust_semantic,
+            "default semantic follows configured"
+        );
+
+        // File fields win over env.
+        apply_llm_patch(
+            &path,
+            &LlmSettingsPatch {
+                provider: Some(Some("openai".into())),
+                protocol: Some(Some("openai".into())),
+                url: Some(Some("https://file.test/v1".into())),
+                model: Some(Some("file-model".into())),
+                key: Some("file-secret-key".into()),
+                ..LlmSettingsPatch::default()
+            },
+        )
+        .unwrap();
+        let effective = effective_llm(&cfg);
+        assert_eq!(effective.provider.as_deref(), Some("openai"));
+        assert_eq!(effective.protocol, LlmProtocol::Openai);
+        assert_eq!(effective.url, "https://file.test/v1");
+        assert_eq!(effective.model, "file-model");
+        assert_eq!(effective.key(), "file-secret-key");
+        assert!(!format!("{effective:?}").contains("file-secret-key"));
+
+        // null resets the override: env wins again.
+        apply_llm_patch(
+            &path,
+            &patch(Some(None), Some(None), Some(None), Some(None)),
+        )
+        .unwrap();
+        let effective = effective_llm(&cfg);
+        assert_eq!(effective.provider, None);
+        assert_eq!(effective.protocol, LlmProtocol::Anthropic);
+        assert_eq!(effective.url, "http://env.test/v1");
+        assert_eq!(effective.model, "env-model");
+        assert_eq!(
+            effective.key(),
+            "file-secret-key",
+            "key reset only by clear_key"
+        );
+
+        // clear_key removes the file key: env key applies again.
+        apply_llm_patch(
+            &path,
+            &LlmSettingsPatch {
+                clear_key: true,
+                ..LlmSettingsPatch::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(effective_llm(&cfg).key(), "env-secret-key");
+
+        // A real env variable is picked up by Config::from_env and used too.
+        // SAFETY: guarded by `EVOLVE_ENV_LOCK`.
+        unsafe { std::env::set_var("RUSTSPACE_LLM_URL", "http://real-env.test/v1") };
+        cfg.llm_url = Config::from_env().llm_url;
+        assert_eq!(effective_llm(&cfg).url, "http://real-env.test/v1");
+        clear_llm_env();
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn llm_settings_preserve_foreign_fields_are_private_and_keep_the_interval() {
+        let _guard = EVOLVE_ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        clear_evolve_env();
+        clear_llm_env();
+        let (cfg, dir) = interval_cfg("llm-file");
+        let path = settings_path(&cfg.evolution_root);
+        write_evolve_interval(&path, 11).unwrap();
+        apply_llm_patch(
+            &path,
+            &LlmSettingsPatch {
+                model: Some(Some("m".into())),
+                key: Some("top-secret-key".into()),
+                ..LlmSettingsPatch::default()
+            },
+        )
+        .unwrap();
+        let raw: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(raw["evolve_interval_minutes"], 11);
+        assert_eq!(raw["llm_model"], "m");
+        assert_eq!(raw["llm_key"], "top-secret-key");
+        assert_eq!(evolve_interval(&cfg).minutes, 11);
+        // Writing the interval again keeps the LLM fields.
+        write_evolve_interval(&path, 12).unwrap();
+        let raw: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(raw["evolve_interval_minutes"], 12);
+        assert_eq!(raw["llm_model"], "m");
+        assert_eq!(raw["llm_key"], "top-secret-key");
+        // The secret is not in any Debug output.
+        let effective = effective_llm(&cfg);
+        assert!(!format!("{effective:?}").contains("top-secret-key"));
+        let debug_patch = format!(
+            "{:?}",
+            LlmSettingsPatch {
+                key: Some("top-secret-key".into()),
+                ..LlmSettingsPatch::default()
+            }
+        );
+        assert!(!debug_patch.contains("top-secret-key"), "{debug_patch}");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn trust_flags_from_the_file_override_env() {
+        let _guard = EVOLVE_ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        clear_evolve_env();
+        clear_llm_env();
+        let (mut cfg, dir) = interval_cfg("trust-flags-file");
+        cfg.llm_url = "http://env.test/v1".into();
+        let path = settings_path(&cfg.evolution_root);
+        // SAFETY: guarded by `EVOLVE_ENV_LOCK`.
+        unsafe {
+            std::env::set_var("RUSTSPACE_TRUST_SEMANTIC", "0");
+            std::env::set_var("RUSTSPACE_TRUST_SIMULATE", "0");
+        }
+        assert_eq!(trust_semantic_override(&cfg), Some(false));
+        assert!(!trust_simulate(&cfg));
+        apply_llm_patch(
+            &path,
+            &LlmSettingsPatch {
+                trust_semantic: Some(Some(true)),
+                trust_simulate: Some(Some(true)),
+                ..LlmSettingsPatch::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(trust_semantic_override(&cfg), Some(true));
+        assert!(trust_simulate(&cfg));
+        let effective = effective_llm(&cfg);
+        assert!(effective.trust_semantic);
+        assert!(effective.trust_simulate);
+        // Resetting the file flags falls back to env.
+        apply_llm_patch(
+            &path,
+            &LlmSettingsPatch {
+                trust_semantic: Some(None),
+                trust_simulate: Some(None),
+                ..LlmSettingsPatch::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(trust_semantic_override(&cfg), Some(false));
+        assert!(!trust_simulate(&cfg));
+        clear_llm_env();
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

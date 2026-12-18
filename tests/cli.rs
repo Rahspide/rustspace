@@ -494,3 +494,85 @@ fn evolve_simulate_requires_trust_and_reports_deferred() {
     drop(store);
     std::fs::remove_dir_all(dir).ok();
 }
+
+#[test]
+fn evolve_simulate_flag_forces_simulation_over_the_settings_file() {
+    let dir = scratch("trust-simulate-force");
+    let run = |args: &[&str]| {
+        Command::new(binary())
+            .args(args)
+            .env("HOME", &dir)
+            .env("XDG_DATA_HOME", dir.join("data"))
+            .env("RUSTSPACE_LEGACY_STORE", dir.join("skillrouter.db"))
+            .env("RUSTSPACE_LLM_URL", "")
+            .env("RUSTSPACE_TRUST_SEMANTIC", "0")
+            .output()
+            .expect("spawn rustspace")
+    };
+    assert!(run(&["evolve", "--trust"]).status.success());
+    let store = rusqlite::Connection::open(dir.join("skillrouter.db")).unwrap();
+    for skill_id in ["alpha", "beta"] {
+        let path = dir.join(format!("skills/{skill_id}/SKILL.md"));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &path,
+            format!("---\nname: {skill_id}\ndescription: Use when running the {skill_id} demo skill.\n---\n\n# {skill_id}\n\n1. Run it.\n\n```bash\necho ok\n```\n"),
+        )
+        .unwrap();
+        store
+            .execute(
+                "INSERT INTO skill_records
+                     (skill_id, name, path, trust_state, lineage_origin,
+                      lineage_created_at, first_seen, last_updated)
+                 VALUES (?1, ?1, ?2, 'provisional', 'FIXED',
+                         '2026-12-06T00:00:00', '2026-12-06T00:00:00', '2026-12-06T00:00:00')",
+                rusqlite::params![skill_id, path.display().to_string()],
+            )
+            .unwrap();
+        for task in ["task_a", "task_b"] {
+            store
+                .execute(
+                    "INSERT INTO skill_trust_observations
+                         (skill_id, observation_id, task_id, outcome, source, created_at)
+                     VALUES (?1, ?2, ?3, 'success', 'task_result', '2026-12-06T00:00:00')",
+                    rusqlite::params![skill_id, format!("{skill_id}:task:{task}"), task],
+                )
+                .unwrap();
+        }
+    }
+    drop(store);
+    std::fs::write(
+        dir.join("rustspace-settings.json"),
+        r#"{"trust_simulate":false}"#,
+    )
+    .unwrap();
+
+    // File says no simulation: the gate is static-only and promotes.
+    let plain = run(&["evolve", "--trust", "--limit", "1"]);
+    let stdout = String::from_utf8_lossy(&plain.stdout);
+    assert!(plain.status.success(), "{stdout}");
+    assert!(stdout.contains("checked=1 promoted=1"), "{stdout}");
+    assert!(stdout.contains("deferred=0"), "{stdout}");
+
+    // `--simulate` forces the simulation layer for this run even though the
+    // file says off; with no chat it fails closed as deferred.
+    let forced = run(&["evolve", "--trust", "--simulate", "--limit", "1"]);
+    let stdout = String::from_utf8_lossy(&forced.stdout);
+    assert!(forced.status.success(), "{stdout}");
+    assert!(stdout.contains("promoted=0"), "{stdout}");
+    assert!(stdout.contains("deferred=1"), "{stdout}");
+    let store = rusqlite::Connection::open(dir.join("skillrouter.db")).unwrap();
+    let metadata: String = store
+        .query_row(
+            "SELECT metadata FROM skill_events
+              WHERE event_type = 'trust_evaluated' ORDER BY id DESC LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let metadata: serde_json::Value = serde_json::from_str(&metadata).unwrap();
+    assert_eq!(metadata["simulate_requested"], true);
+    assert_eq!(metadata["checks"]["simulation"]["verdict"], "error");
+    drop(store);
+    std::fs::remove_dir_all(dir).ok();
+}
