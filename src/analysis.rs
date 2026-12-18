@@ -210,21 +210,68 @@ fn write_skill_rows(
         ],
     )?;
     // Trust observations carry a FK to skill_records; a skill the store does
-    // not know simply gets none.
-    conn.execute(
-        "INSERT OR IGNORE INTO skill_trust_observations
-             (skill_id, observation_id, task_id, outcome, source, evidence_refs_json, created_at)
-         SELECT ?1, ?2, ?3, ?4, 'task_result', ?5, ?6
-          WHERE EXISTS (SELECT 1 FROM skill_records WHERE skill_id = ?1)",
-        params![
-            skill_id,
-            format!("task:{task_id}"),
-            task_id,
-            if completed { "success" } else { "failure" },
-            json!([format!("analysis:{task_id}")]).to_string(),
-            now
-        ],
+    // not know simply gets none. A success with no summary or details is not
+    // evidence (the caller reported nothing); a failure is always one.
+    if !completed || !note.is_empty() {
+        conn.execute(
+            "INSERT OR IGNORE INTO skill_trust_observations
+                 (skill_id, observation_id, task_id, outcome, source, evidence_refs_json, created_at)
+             SELECT ?1, ?2, ?3, ?4, 'task_result', ?5, ?6
+              WHERE EXISTS (SELECT 1 FROM skill_records WHERE skill_id = ?1)",
+            params![
+                skill_id,
+                format!("task:{task_id}"),
+                task_id,
+                if completed { "success" } else { "failure" },
+                json!([format!("analysis:{task_id}")]).to_string(),
+                now
+            ],
+        )?;
+    }
+    if !completed {
+        demote_if_trusted(conn, skill_id, task_id, now)?;
+    }
+    Ok(())
+}
+
+/// A failure takes a trusted skill back to provisional, except an imported
+/// skill that was never promoted here (the 2543 imported rows stay trusted).
+/// The event is written only when the row actually moved.
+fn demote_if_trusted(
+    conn: &Connection,
+    skill_id: &str,
+    task_id: &str,
+    now: &str,
+) -> rusqlite::Result<()> {
+    let changed = conn.execute(
+        "UPDATE skill_records
+            SET trust_state = 'provisional'
+          WHERE skill_id = ?1
+            AND trust_state = 'trusted'
+            AND (lineage_origin <> 'imported'
+                 OR EXISTS (SELECT 1 FROM skill_events
+                             WHERE skill_id = ?1 AND event_type = 'trust_promoted'))",
+        [skill_id],
     )?;
+    if changed == 1 {
+        conn.execute(
+            "INSERT INTO skill_events
+                 (skill_id, skill_name, event_type, source, task_id, metadata, created_at)
+             VALUES (?1, COALESCE((SELECT name FROM skill_records WHERE skill_id = ?1), ?1),
+                     'trust_demoted', 'task_result', ?2, ?3, ?4)",
+            params![
+                skill_id,
+                task_id,
+                json!({
+                    "task_id": task_id,
+                    "observation_id": format!("task:{task_id}"),
+                    "reason": "task_failure",
+                })
+                .to_string(),
+                now
+            ],
+        )?;
+    }
     Ok(())
 }
 
@@ -1291,6 +1338,8 @@ mod tests {
             description TEXT NOT NULL DEFAULT '',
             category TEXT NOT NULL DEFAULT 'workflow',
             path TEXT NOT NULL DEFAULT '',
+            trust_state TEXT NOT NULL DEFAULT 'trusted',
+            lineage_origin TEXT NOT NULL DEFAULT 'imported',
             total_selections INTEGER NOT NULL DEFAULT 0,
             total_applied INTEGER NOT NULL DEFAULT 0,
             total_completions INTEGER NOT NULL DEFAULT 0,
@@ -1483,6 +1532,153 @@ mod tests {
             )
             .unwrap();
         assert_eq!((analyses, events, fallbacks), (1, 1, 1));
+
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn a_success_without_evidence_writes_no_observation() {
+        let (dir, store) = store("empty-success");
+        report_result(&store, "task_x", true, "   ", None).unwrap();
+        let conn = store.connect().unwrap();
+        let observations: i64 = conn
+            .query_row("SELECT count(*) FROM skill_trust_observations", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(observations, 0);
+        // A failure is evidence even with an empty note; use a second task so
+        // the first is not already recorded.
+        drop(conn);
+        let conn = store.connect().unwrap();
+        conn.execute(
+            "INSERT INTO skill_events (skill_id, skill_name, event_type, source, task_id, created_at)
+             VALUES ('alpha__imp_1', 'alpha', 'invoked', 'mcp_execute_task', 'task_y',
+                     '2026-12-06T00:00:00')",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+        report_result(&store, "task_y", false, "", None).unwrap();
+        let conn = store.connect().unwrap();
+        let (observation_id, outcome): (String, String) = conn
+            .query_row(
+                "SELECT observation_id, outcome FROM skill_trust_observations",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            (observation_id.as_str(), outcome.as_str()),
+            ("task:task_y", "failure")
+        );
+
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn a_failure_demotes_trusted_skills_except_unpromoted_imports() {
+        let (dir, store) = store("demote");
+        let conn = store.connect().unwrap();
+        // Default row is an imported trusted skill: untouched.
+        drop(conn);
+        report_result(&store, "task_x", false, "it broke", None).unwrap();
+        let conn = store.connect().unwrap();
+        let state: String = conn
+            .query_row(
+                "SELECT trust_state FROM skill_records WHERE skill_id = 'alpha__imp_1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(state, "trusted");
+        let demotions: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM skill_events WHERE event_type = 'trust_demoted'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(demotions, 0);
+
+        // A locally evolved (non-imported) trusted skill is demoted.
+        conn.execute(
+            "UPDATE skill_records SET lineage_origin = 'FIXED' WHERE skill_id = 'alpha__imp_1'",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO skill_events (skill_id, skill_name, event_type, source, task_id, created_at)
+             VALUES ('alpha__imp_1', 'alpha', 'invoked', 'mcp_execute_task', 'task_y',
+                     '2026-12-06T00:00:00')",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+        report_result(&store, "task_y", false, "still broke", None).unwrap();
+        let conn = store.connect().unwrap();
+        let state: String = conn
+            .query_row(
+                "SELECT trust_state FROM skill_records WHERE skill_id = 'alpha__imp_1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(state, "provisional");
+        let metadata: String = conn
+            .query_row(
+                "SELECT metadata FROM skill_events WHERE event_type = 'trust_demoted'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let value: serde_json::Value = serde_json::from_str(&metadata).unwrap();
+        assert_eq!(value["task_id"], "task_y");
+        assert_eq!(value["observation_id"], "task:task_y");
+        assert_eq!(value["reason"], "task_failure");
+
+        // Back to trusted with a trust_promoted event: an imported origin is
+        // then demoted too (it was promoted here).
+        conn.execute(
+            "UPDATE skill_records SET trust_state = 'trusted', lineage_origin = 'imported'
+              WHERE skill_id = 'alpha__imp_1'",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO skill_events (skill_id, skill_name, event_type, source, created_at)
+             VALUES ('alpha__imp_1', 'alpha', 'trust_promoted', 'trust_pass',
+                     '2026-12-06T00:00:00')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO skill_events (skill_id, skill_name, event_type, source, task_id, created_at)
+             VALUES ('alpha__imp_1', 'alpha', 'invoked', 'mcp_execute_task', 'task_z',
+                     '2026-12-06T00:00:00')",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+        report_result(&store, "task_z", false, "broke again", None).unwrap();
+        let conn = store.connect().unwrap();
+        let state: String = conn
+            .query_row(
+                "SELECT trust_state FROM skill_records WHERE skill_id = 'alpha__imp_1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(state, "provisional");
+        // A failure on a provisional skill writes no second demotion.
+        let demotions: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM skill_events WHERE event_type = 'trust_demoted'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(demotions, 2);
 
         std::fs::remove_dir_all(dir).ok();
     }

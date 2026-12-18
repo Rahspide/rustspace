@@ -965,17 +965,39 @@ fn deterministic_new(
     eval: &Value,
 ) -> Verdict {
     let mut verdict = Verdict::default();
-    let mut fail = |id: String| verdict.failures.push(id);
-
-    if !shape_group(staged, &mut fail) {
-        return verdict;
+    {
+        let mut fail = |id: String| verdict.failures.push(id);
+        if !existing_groups(staged, parent, &mut fail) {
+            return verdict;
+        }
     }
-    identity_group(staged, parent, &mut fail);
+    let mut fail = |id: String| verdict.failures.push(id);
+    contract_group(action, intent, eval, &mut fail);
+    verdict
+}
+
+/// Deterministic checks for a `SKILL.md` that already exists and has no base
+/// edit to compare against: readable frontmatter and body, a sanitised name
+/// within the length limit, a description, no whole-file fence, no secret.
+/// Reused by the trust promotion pass.
+pub fn validate_existing(content: &str) -> Verdict {
+    let mut verdict = Verdict::default();
+    let mut fail = |id: String| verdict.failures.push(id);
+    existing_groups(content, None, &mut fail);
+    verdict
+}
+
+/// The groups both an existing file and a new skill share; `false` means the
+/// shape is too broken for the caller to add anything meaningful.
+fn existing_groups(staged: &str, parent: Option<&Target>, fail: &mut dyn FnMut(String)) -> bool {
+    if !shape_group(staged, fail) {
+        return false;
+    }
+    identity_group(staged, parent, fail);
     if secret(staged) {
         fail("secret_in_proposed_content".into());
     }
-    contract_group(action, intent, eval, &mut fail);
-    verdict
+    true
 }
 
 /// A create path has no base file: what must hold is a readable frontmatter and

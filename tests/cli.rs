@@ -99,6 +99,7 @@ fn evolve_auto_runs_the_whole_pass_on_empty_stores() {
         "evolve drain:",
         "evolve --admit: selected=0 admitted=0 refused=0",
         "evolve --apply: nothing staged",
+        "evolve trust: checked=0 promoted=0 rejected=0 skipped=0 failed=0",
     ];
     let mut cursor = 0;
     for step in steps {
@@ -213,6 +214,108 @@ fn evolve_auto_exits_nonzero_when_a_step_fails_and_reports_failed_actions() {
     assert!(
         stdout.contains("evolve auto: failed actions=1 (retry manually: evolve --apply <id>)"),
         "{stdout}"
+    );
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[test]
+fn evolve_trust_runs_alone_and_rejects_mixing() {
+    let dir = scratch("trust-flags");
+    let out = Command::new(binary())
+        .args(["evolve", "--trust"])
+        .env("HOME", &dir)
+        .env("XDG_DATA_HOME", dir.join("data"))
+        .env("RUSTSPACE_LEGACY_STORE", dir.join("skillrouter.db"))
+        .env("RUSTSPACE_LLM_URL", "")
+        .output()
+        .expect("spawn rustspace");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stdout}\n{stderr}");
+    assert!(
+        stdout.contains("evolve trust: checked=0 promoted=0 rejected=0 skipped=0 failed=0"),
+        "{stdout}"
+    );
+    for args in [
+        &["evolve", "--trust", "--auto"][..],
+        &["evolve", "--trust", "--drain"][..],
+        &["evolve", "--trust", "--apply", "all"][..],
+        &["evolve", "--trust", "--admit", "all"][..],
+    ] {
+        let out = Command::new(binary()).args(args).output().expect("spawn");
+        assert!(!out.status.success(), "{args:?} must fail");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains("cannot be combined"), "{args:?}: {stderr}");
+    }
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[test]
+fn evolve_trust_exits_nonzero_when_the_pass_fails() {
+    let dir = scratch("trust-error");
+    let run = || {
+        Command::new(binary())
+            .args(["evolve", "--trust"])
+            .env("HOME", &dir)
+            .env("XDG_DATA_HOME", dir.join("data"))
+            .env("RUSTSPACE_LEGACY_STORE", dir.join("skillrouter.db"))
+            .env("RUSTSPACE_LLM_URL", "")
+            .output()
+            .expect("spawn rustspace")
+    };
+    assert!(run().status.success(), "first run initializes the stores");
+
+    let store = rusqlite::Connection::open(dir.join("skillrouter.db")).unwrap();
+    store
+        .execute_batch(
+            "DROP TABLE skill_events;
+             CREATE TABLE skill_events (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 skill_id TEXT NOT NULL, skill_name TEXT NOT NULL DEFAULT '',
+                 event_type TEXT NOT NULL, source TEXT NOT NULL DEFAULT '',
+                 task_id TEXT NOT NULL DEFAULT '', turn_id TEXT NOT NULL DEFAULT '',
+                 agent_id TEXT NOT NULL DEFAULT '', query TEXT NOT NULL DEFAULT '',
+                 created_at TEXT NOT NULL
+             );",
+        )
+        .unwrap();
+    let skill = dir.join("skills/alpha/SKILL.md");
+    std::fs::create_dir_all(skill.parent().unwrap()).unwrap();
+    std::fs::write(
+        &skill,
+        "---\nname: alpha\ndescription: alpha skill\n---\n\n# alpha\n\n1. Run it.\n",
+    )
+    .unwrap();
+    store
+        .execute(
+            "INSERT INTO skill_records
+                 (skill_id, name, path, trust_state, lineage_origin,
+                  lineage_created_at, first_seen, last_updated)
+             VALUES ('alpha__imp_1', 'alpha', ?1, 'provisional', 'FIXED',
+                     '2026-12-06T00:00:00', '2026-12-06T00:00:00', '2026-12-06T00:00:00')",
+            [skill.display().to_string()],
+        )
+        .unwrap();
+    for task in ["task_a", "task_b"] {
+        store
+            .execute(
+                "INSERT INTO skill_trust_observations
+                     (skill_id, observation_id, task_id, outcome, source, created_at)
+                 VALUES ('alpha__imp_1', ?1, ?2, 'success', 'task_result',
+                         '2026-12-06T00:00:00')",
+                [format!("task:{task}"), task.to_string()],
+            )
+            .unwrap();
+    }
+    drop(store);
+    let failed = run();
+    let stdout = String::from_utf8_lossy(&failed.stdout);
+    let stderr = String::from_utf8_lossy(&failed.stderr);
+    assert!(!failed.status.success(), "{stdout}");
+    assert!(stdout.contains("failed=1"), "{stdout}");
+    assert!(
+        stderr.contains("evolve --trust: 1 step(s) failed"),
+        "{stderr}"
     );
     std::fs::remove_dir_all(dir).ok();
 }
