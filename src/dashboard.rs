@@ -67,6 +67,10 @@ pub fn router(cfg: Config, db_path: PathBuf) -> Router {
 
     let api = Router::new()
         .route("/health", get(health))
+        .route(
+            "/settings/evolution-interval",
+            get(evolution_interval_setting).put(put_evolution_interval_setting),
+        )
         .route("/search", get(api_search))
         .route("/overview", get(overview))
         .route("/skills", get(list_skills))
@@ -2349,6 +2353,49 @@ async fn evolution_candidate(
         },
     )
     .await
+}
+
+async fn evolution_interval_setting(
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<Value>, ApiError> {
+    let current = crate::evolution::evolve_interval(&state.cfg);
+    Ok(Json(json!({
+        "minutes": current.minutes,
+        "source": current.source.as_str(),
+    })))
+}
+
+async fn put_evolution_interval_setting(
+    State(state): State<Arc<AppState>>,
+    body: axum::body::Bytes,
+) -> Result<Json<Value>, ApiError> {
+    let invalid = || {
+        ApiError::new(
+            StatusCode::BAD_REQUEST,
+            format!(
+                "expected {{\"minutes\": N}} with an integer between 1 and {}",
+                crate::evolution::EVOLVE_INTERVAL_MAX_MINUTES
+            ),
+        )
+    };
+    let value: Value = serde_json::from_slice(&body).map_err(|_| invalid())?;
+    let object = value
+        .as_object()
+        .filter(|obj| obj.len() == 1)
+        .ok_or_else(invalid)?;
+    let minutes = object
+        .get("minutes")
+        .and_then(Value::as_i64)
+        .filter(|minutes| (1..=crate::evolution::EVOLVE_INTERVAL_MAX_MINUTES).contains(minutes))
+        .ok_or_else(invalid)?;
+    let path = crate::evolution::settings_path(&state.cfg.evolution_root);
+    crate::evolution::write_evolve_interval(&path, minutes).map_err(|err| {
+        ApiError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("cannot write settings: {err}"),
+        )
+    })?;
+    Ok(Json(json!({ "minutes": minutes, "source": "file" })))
 }
 
 async fn reject_candidate(
@@ -5633,6 +5680,7 @@ fn mime_for(path: &FsPath) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tower::ServiceExt;
 
     #[tokio::test]
     async fn recorded_task_is_discoverable_and_has_trace() {
@@ -5884,6 +5932,91 @@ mod tests {
         assert_eq!(redacted["note"], json!("no secrets"));
         assert!(contains_secret(&metadata));
         assert!(!contains_secret(&redacted));
+    }
+
+    #[tokio::test]
+    async fn evolution_interval_setting_get_put_and_validation() {
+        // SAFETY: this test owns these settings for its duration.
+        unsafe {
+            for name in [
+                "RUSTSPACE_DASHBOARD_AUTH",
+                "SKILLROUTER_DASHBOARD_AUTH",
+                "RUSTSPACE_EVOLVE_INTERVAL_MINUTES",
+                "SKILLROUTER_EVOLVE_INTERVAL_MINUTES",
+            ] {
+                std::env::remove_var(name);
+            }
+        }
+        let dir = std::env::temp_dir().join(crate::store::mint_id("settings_route", "interval"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let legacy = dir.join("store.db");
+        crate::schema::init_store(&legacy).unwrap();
+        let db = dir.join("index.db");
+        crate::index::open(&db).unwrap();
+        let mut cfg = Config::from_env();
+        cfg.legacy_store = Some(legacy);
+        cfg.evolution_root = dir.join("evolution");
+        let app = router(cfg, db);
+
+        async fn call(app: &Router, method: &str, body: Option<String>) -> (StatusCode, Value) {
+            let request = Request::builder()
+                .method(method)
+                .uri("/api/v1/settings/evolution-interval")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(body.map(Body::from).unwrap_or_else(Body::empty))
+                .unwrap();
+            let response = app.clone().oneshot(request).await.unwrap();
+            let status = response.status();
+            let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            (status, serde_json::from_slice(&bytes).unwrap())
+        }
+
+        let (status, body) = call(&app, "GET", None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body, json!({"minutes": 30, "source": "default"}));
+
+        let (status, body) = call(&app, "PUT", Some(json!({"minutes": 15}).to_string())).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body, json!({"minutes": 15, "source": "file"}));
+        let file = dir.join("rustspace-settings.json");
+        assert_eq!(
+            serde_json::from_str::<Value>(&std::fs::read_to_string(&file).unwrap()).unwrap(),
+            json!({"evolve_interval_minutes": 15})
+        );
+        let (status, body) = call(&app, "GET", None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body, json!({"minutes": 15, "source": "file"}));
+
+        for bad in [
+            json!({"minutes": 0}),
+            json!({"minutes": -1}),
+            json!({"minutes": 525_601}),
+            json!({"minutes": "15"}),
+            json!({"minutes": 15.5}),
+            json!({"minutes": 15, "extra": true}),
+            json!({}),
+            json!([15]),
+        ] {
+            let (status, body) = call(&app, "PUT", Some(bad.to_string())).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}");
+            assert!(body["error"].is_string(), "{body}");
+        }
+        let (status, _) = call(&app, "PUT", Some("not json".into())).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        let (status, body) = call(&app, "GET", None).await;
+        assert_eq!(
+            (status, body["minutes"].as_i64()),
+            (StatusCode::OK, Some(15))
+        );
+
+        let (status, body) = call(&app, "PUT", Some(json!({"minutes": 1}).to_string())).await;
+        assert_eq!(
+            (status, body["minutes"].as_i64()),
+            (StatusCode::OK, Some(1))
+        );
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

@@ -18,11 +18,11 @@
 //! when the caller exported it, else the literal `local`.
 
 use crate::analysis::ANALYZER;
-use crate::config::env_var;
+use crate::config::{Config, env_var};
 use crate::store::{Store, sha256_hex, stamp_iso};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::HashSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Packet profile the ANALYSIS trigger uses (`policies.py`).
 pub const PROFILE: &str = "analysis_current_task";
@@ -36,18 +36,131 @@ pub const EVOLVE_INTERVAL_MINUTES: i64 = 30;
 /// Anything above is treated like junk and falls back to the default.
 pub const EVOLVE_INTERVAL_MAX_MINUTES: i64 = 525_600;
 
-/// How often `evolve --auto --watch` repeats its pass:
-/// `RUSTSPACE_EVOLVE_INTERVAL_MINUTES` when it parses to a positive integer
-/// no greater than [`EVOLVE_INTERVAL_MAX_MINUTES`], [`EVOLVE_INTERVAL_MINUTES`]
-/// otherwise.
-pub fn evolve_interval_minutes() -> i64 {
-    evolve_interval_minutes_of(env_var("EVOLVE_INTERVAL_MINUTES").as_deref())
+/// How often `evolve --auto --watch` repeats its pass. The order is the
+/// settings file (`<evolution_root>/../rustspace-settings.json`), then
+/// `RUSTSPACE_EVOLVE_INTERVAL_MINUTES`, then [`EVOLVE_INTERVAL_MINUTES`].
+/// Any level that is not an integer in `1..=EVOLVE_INTERVAL_MAX_MINUTES` is
+/// skipped.
+pub fn evolve_interval(cfg: &Config) -> EvolveInterval {
+    let path = settings_path(&cfg.evolution_root);
+    let from_file = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .and_then(|value| {
+            value
+                .get("evolve_interval_minutes")
+                .and_then(serde_json::Value::as_i64)
+        })
+        .filter(|minutes| valid_interval(*minutes));
+    if let Some(minutes) = from_file {
+        return EvolveInterval {
+            minutes,
+            source: IntervalSource::File,
+        };
+    }
+    if let Some(minutes) = evolve_interval_minutes_of(env_var("EVOLVE_INTERVAL_MINUTES").as_deref())
+    {
+        return EvolveInterval {
+            minutes,
+            source: IntervalSource::Env,
+        };
+    }
+    EvolveInterval {
+        minutes: EVOLVE_INTERVAL_MINUTES,
+        source: IntervalSource::Default,
+    }
 }
 
-fn evolve_interval_minutes_of(raw: Option<&str>) -> i64 {
+/// Minutes only, for the watch loop.
+pub fn evolve_interval_minutes(cfg: &Config) -> i64 {
+    evolve_interval(cfg).minutes
+}
+
+fn valid_interval(minutes: i64) -> bool {
+    (1..=EVOLVE_INTERVAL_MAX_MINUTES).contains(&minutes)
+}
+
+/// Env level: `None` when the raw text is not a valid interval.
+fn evolve_interval_minutes_of(raw: Option<&str>) -> Option<i64> {
     raw.and_then(|value| value.trim().parse::<i64>().ok())
-        .filter(|minutes| *minutes > 0 && *minutes <= EVOLVE_INTERVAL_MAX_MINUTES)
-        .unwrap_or(EVOLVE_INTERVAL_MINUTES)
+        .filter(|minutes| valid_interval(*minutes))
+}
+
+/// Where the dashboard and the watch loop keep the setting:
+/// sibling of `evolution_root` (`/data/openspace/evolution` →
+/// `/data/openspace/rustspace-settings.json`).
+pub fn settings_path(evolution_root: &Path) -> PathBuf {
+    evolution_root
+        .parent()
+        .unwrap_or(evolution_root)
+        .join("rustspace-settings.json")
+}
+
+/// Write `{"evolve_interval_minutes": N}` atomically: temp file in the same
+/// directory, then rename. Creates the parent directory if needed.
+pub fn write_evolve_interval(path: &Path, minutes: i64) -> std::io::Result<()> {
+    if !valid_interval(minutes) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("minutes must be between 1 and {EVOLVE_INTERVAL_MAX_MINUTES}"),
+        ));
+    }
+    let dir = path.parent().unwrap_or_else(|| Path::new("."));
+    std::fs::create_dir_all(dir)?;
+    let tmp = dir.join(format!(
+        ".rustspace-settings-{}-{}.tmp",
+        std::process::id(),
+        crate::store::mint_id("w", "settings")
+    ));
+    let body = serde_json::json!({ "evolve_interval_minutes": minutes }).to_string();
+    let result = std::fs::write(&tmp, body).and_then(|()| std::fs::rename(&tmp, path));
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IntervalSource {
+    File,
+    Env,
+    Default,
+}
+
+impl IntervalSource {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::File => "file",
+            Self::Env => "env",
+            Self::Default => "default",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EvolveInterval {
+    pub minutes: i64,
+    pub source: IntervalSource,
+}
+
+/// Sleep chunk of the watch loop: the setting is re-read at least this often.
+pub const WATCH_SLEEP_CHUNK_SECS: u64 = 60;
+
+/// Seconds left until a pass that started `elapsed_since_last_pass_secs` ago
+/// is due under `minutes`; `0` means run now.
+pub fn watch_remaining_secs(elapsed_since_last_pass_secs: u64, minutes: i64) -> u64 {
+    let total = (minutes.clamp(1, EVOLVE_INTERVAL_MAX_MINUTES) as u64).saturating_mul(60);
+    total.saturating_sub(elapsed_since_last_pass_secs)
+}
+
+/// One sleep step: `None` when the next pass is already due, else a positive
+/// duration no longer than [`WATCH_SLEEP_CHUNK_SECS`] so a setting change is
+/// picked up quickly and the loop cannot spin.
+pub fn watch_sleep_secs(elapsed_since_last_pass_secs: u64, minutes: i64) -> Option<u64> {
+    match watch_remaining_secs(elapsed_since_last_pass_secs, minutes) {
+        0 => None,
+        remaining => Some(remaining.min(WATCH_SLEEP_CHUNK_SECS)),
+    }
 }
 
 /// Reason tags that must not split a merge key: they describe this run, not
@@ -850,39 +963,211 @@ fn trust_counts(conn: &Connection, skills: &[(String, String, String)]) -> Value
 mod tests {
     use super::*;
 
+    static EVOLVE_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn interval_cfg(tag: &str) -> (Config, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(crate::store::mint_id("evolve_interval", tag));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut cfg = Config::from_env();
+        cfg.evolution_root = dir.join("evolution");
+        (cfg, dir)
+    }
+
+    fn clear_evolve_env() {
+        // SAFETY: guarded by `EVOLVE_ENV_LOCK` in these tests.
+        unsafe {
+            std::env::remove_var("RUSTSPACE_EVOLVE_INTERVAL_MINUTES");
+            std::env::remove_var("SKILLROUTER_EVOLVE_INTERVAL_MINUTES");
+        }
+    }
+
     #[test]
-    fn the_evolve_interval_reads_the_env_override_and_ignores_junk() {
-        assert_eq!(evolve_interval_minutes_of(None), EVOLVE_INTERVAL_MINUTES);
-        assert_eq!(evolve_interval_minutes_of(Some("5")), 5);
-        assert_eq!(evolve_interval_minutes_of(Some(" 120 ")), 120);
-        assert_eq!(
-            evolve_interval_minutes_of(Some("0")),
-            EVOLVE_INTERVAL_MINUTES
-        );
-        assert_eq!(
-            evolve_interval_minutes_of(Some("-5")),
-            EVOLVE_INTERVAL_MINUTES
-        );
-        assert_eq!(
-            evolve_interval_minutes_of(Some("thirty")),
-            EVOLVE_INTERVAL_MINUTES
-        );
-        assert_eq!(
-            evolve_interval_minutes_of(Some("")),
-            EVOLVE_INTERVAL_MINUTES
-        );
+    fn the_evolve_interval_defaults_to_30_and_ignores_junk_env() {
+        let _guard = EVOLVE_ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        clear_evolve_env();
+        let (cfg, dir) = interval_cfg("default");
+        let current = evolve_interval(&cfg);
+        assert_eq!(current.minutes, EVOLVE_INTERVAL_MINUTES);
+        assert_eq!(current.source, IntervalSource::Default);
+        assert_eq!(evolve_interval_minutes(&cfg), EVOLVE_INTERVAL_MINUTES);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn the_evolve_interval_parses_env_and_ignores_junk() {
+        assert_eq!(evolve_interval_minutes_of(None), None);
+        assert_eq!(evolve_interval_minutes_of(Some("5")), Some(5));
+        assert_eq!(evolve_interval_minutes_of(Some(" 120 ")), Some(120));
+        assert_eq!(evolve_interval_minutes_of(Some("0")), None);
+        assert_eq!(evolve_interval_minutes_of(Some("-5")), None);
+        assert_eq!(evolve_interval_minutes_of(Some("thirty")), None);
+        assert_eq!(evolve_interval_minutes_of(Some("")), None);
         assert_eq!(
             evolve_interval_minutes_of(Some("525600")),
-            EVOLVE_INTERVAL_MAX_MINUTES
+            Some(EVOLVE_INTERVAL_MAX_MINUTES)
         );
-        assert_eq!(
-            evolve_interval_minutes_of(Some("525601")),
-            EVOLVE_INTERVAL_MINUTES
-        );
+        assert_eq!(evolve_interval_minutes_of(Some("525601")), None);
         assert_eq!(
             evolve_interval_minutes_of(Some("999999999999999999999999")),
-            EVOLVE_INTERVAL_MINUTES
+            None
         );
+    }
+
+    #[test]
+    fn env_fallback_sets_interval_and_source() {
+        let _guard = EVOLVE_ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        clear_evolve_env();
+        let (cfg, dir) = interval_cfg("env");
+        // SAFETY: guarded by `EVOLVE_ENV_LOCK`.
+        unsafe { std::env::set_var("RUSTSPACE_EVOLVE_INTERVAL_MINUTES", "45") };
+        let current = evolve_interval(&cfg);
+        assert_eq!(current.minutes, 45);
+        assert_eq!(current.source, IntervalSource::Env);
+        // Junk new name falls back to the default, not the legacy name
+        // (the new name still wins over the old one when set).
+        // SAFETY: as above.
+        unsafe { std::env::set_var("RUSTSPACE_EVOLVE_INTERVAL_MINUTES", "0") };
+        let current = evolve_interval(&cfg);
+        assert_eq!(
+            (current.minutes, current.source),
+            (EVOLVE_INTERVAL_MINUTES, IntervalSource::Default)
+        );
+        // SAFETY: as above.
+        unsafe {
+            std::env::remove_var("RUSTSPACE_EVOLVE_INTERVAL_MINUTES");
+            std::env::set_var("SKILLROUTER_EVOLVE_INTERVAL_MINUTES", "12");
+        }
+        let current = evolve_interval(&cfg);
+        assert_eq!(current.minutes, 12);
+        assert_eq!(current.source, IntervalSource::Env);
+        clear_evolve_env();
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn file_beats_env_and_roundtrips_atomically() {
+        let _guard = EVOLVE_ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        clear_evolve_env();
+        let (cfg, dir) = interval_cfg("file");
+        // SAFETY: guarded by `EVOLVE_ENV_LOCK`.
+        unsafe { std::env::set_var("RUSTSPACE_EVOLVE_INTERVAL_MINUTES", "45") };
+        let path = settings_path(&cfg.evolution_root);
+        assert_eq!(path, dir.join("rustspace-settings.json"));
+        write_evolve_interval(&path, 7).unwrap();
+        let raw: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(raw, json!({"evolve_interval_minutes": 7}));
+        let current = evolve_interval(&cfg);
+        assert_eq!(current.minutes, 7);
+        assert_eq!(current.source, IntervalSource::File);
+        // No temp files left beside the settings file.
+        let leftovers: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_name() != "rustspace-settings.json")
+            .map(|entry| entry.path())
+            .collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
+        clear_evolve_env();
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn bounds_are_one_and_525600() {
+        let _guard = EVOLVE_ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        clear_evolve_env();
+        let (cfg, dir) = interval_cfg("bounds");
+        let path = settings_path(&cfg.evolution_root);
+        for minutes in [1, EVOLVE_INTERVAL_MAX_MINUTES] {
+            write_evolve_interval(&path, minutes).unwrap();
+            assert_eq!(evolve_interval(&cfg).minutes, minutes);
+        }
+        assert!(write_evolve_interval(&path, 0).is_err());
+        assert!(write_evolve_interval(&path, -1).is_err());
+        assert!(write_evolve_interval(&path, EVOLVE_INTERVAL_MAX_MINUTES + 1).is_err());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn bad_file_values_fall_back_to_env_or_default() {
+        let _guard = EVOLVE_ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        clear_evolve_env();
+        let (cfg, dir) = interval_cfg("badfile");
+        let path = settings_path(&cfg.evolution_root);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let cases = [
+            "not json".to_string(),
+            "[]".to_string(),
+            json!({}).to_string(),
+            json!({"other": 5}).to_string(),
+            json!({"evolve_interval_minutes": "5"}).to_string(),
+            json!({"evolve_interval_minutes": 5.5}).to_string(),
+            json!({"evolve_interval_minutes": 0}).to_string(),
+            json!({"evolve_interval_minutes": -5}).to_string(),
+            json!({"evolve_interval_minutes": 525601}).to_string(),
+            json!({"evolve_interval_minutes": 1e300}).to_string(),
+        ];
+        for body in cases {
+            std::fs::write(&path, &body).unwrap();
+            let current = evolve_interval(&cfg);
+            assert_eq!(
+                (current.minutes, current.source),
+                (EVOLVE_INTERVAL_MINUTES, IntervalSource::Default),
+                "{body}"
+            );
+        }
+        // Broken file with a valid env falls back to env.
+        // SAFETY: guarded by `EVOLVE_ENV_LOCK`.
+        unsafe { std::env::set_var("RUSTSPACE_EVOLVE_INTERVAL_MINUTES", "9") };
+        std::fs::write(&path, "{broken").unwrap();
+        let current = evolve_interval(&cfg);
+        assert_eq!((current.minutes, current.source), (9, IntervalSource::Env));
+        // Unknown sibling fields do not hide a valid value.
+        std::fs::write(
+            &path,
+            json!({"evolve_interval_minutes": 11, "theme": "dark"}).to_string(),
+        )
+        .unwrap();
+        let current = evolve_interval(&cfg);
+        assert_eq!(
+            (current.minutes, current.source),
+            (11, IntervalSource::File)
+        );
+        clear_evolve_env();
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn watch_sleep_chunks_at_60s_and_reacts_to_interval_changes() {
+        // Default interval: never sleep the whole 1800 s at once.
+        assert_eq!(watch_remaining_secs(0, 30), 1800);
+        assert_eq!(watch_sleep_secs(0, 30), Some(60));
+        assert_eq!(watch_sleep_secs(1740, 30), Some(60));
+        assert_eq!(watch_sleep_secs(1799, 30), Some(1));
+        // Due exactly when elapsed reaches the interval.
+        assert_eq!(watch_sleep_secs(1800, 30), None);
+        assert_eq!(watch_sleep_secs(2000, 30), None);
+        // Smaller interval: the next pass comes as soon as elapsed reaches it.
+        assert_eq!(watch_sleep_secs(300, 5), None);
+        assert_eq!(watch_sleep_secs(299, 5), Some(1));
+        // Larger interval: the deadline moves out, chunk stays 60 s.
+        assert_eq!(watch_remaining_secs(0, 120), 7200);
+        assert_eq!(watch_sleep_secs(0, 120), Some(60));
+        // No busy-loop: a fresh pass always gets a positive sleep.
+        for minutes in [1, 5, 30, EVOLVE_INTERVAL_MAX_MINUTES] {
+            assert!(watch_sleep_secs(0, minutes).is_some_and(|secs| secs >= 1));
+        }
+        // Junk minutes are clamped to a valid range instead of spinning.
+        assert!(watch_sleep_secs(0, 0).is_some_and(|secs| secs >= 1));
     }
 
     #[test]

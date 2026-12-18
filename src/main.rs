@@ -277,7 +277,7 @@ fn main() -> Result<()> {
                 let chat: std::sync::Arc<dyn rustspace::llm::Chat> =
                     std::sync::Arc::new(rustspace::llm::HttpChat::new(&cfg));
                 if watch {
-                    let minutes = rustspace::evolution::evolve_interval_minutes();
+                    let mut minutes = rustspace::evolution::evolve_interval_minutes(&cfg);
                     println!("evolve auto: every {minutes} min");
                     loop {
                         let errors = evolve_auto_pass(&cfg, &chat, &engine, &evidence, limit);
@@ -286,9 +286,21 @@ fn main() -> Result<()> {
                                 "evolve auto: {errors} step(s) failed; next pass in {minutes} min"
                             );
                         }
-                        std::thread::sleep(std::time::Duration::from_secs(
-                            (minutes as u64).saturating_mul(60),
-                        ));
+                        let last_pass = std::time::Instant::now();
+                        loop {
+                            let current = rustspace::evolution::evolve_interval_minutes(&cfg);
+                            if current != minutes {
+                                minutes = current;
+                                println!("evolve auto: interval -> {minutes} min");
+                            }
+                            let elapsed = last_pass.elapsed().as_secs();
+                            let Some(secs) =
+                                rustspace::evolution::watch_sleep_secs(elapsed, minutes)
+                            else {
+                                break;
+                            };
+                            std::thread::sleep(std::time::Duration::from_secs(secs));
+                        }
                     }
                 }
                 let errors = evolve_auto_pass(&cfg, &chat, &engine, &evidence, limit);
