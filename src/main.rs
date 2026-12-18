@@ -236,6 +236,7 @@ fn main() -> Result<()> {
         }
         "evolve" => {
             let mut limit = 100usize;
+            let mut limit_set = false;
             let mut drain = false;
             let mut apply: Option<String> = None;
             let mut admit: Option<String> = None;
@@ -247,7 +248,10 @@ fn main() -> Result<()> {
             while let Some(arg) = it.next() {
                 match arg.as_str() {
                     "--drain" => drain = true,
-                    "--limit" => limit = it.next().context("--limit needs a value")?.parse()?,
+                    "--limit" => {
+                        limit = it.next().context("--limit needs a value")?.parse()?;
+                        limit_set = true;
+                    }
                     "--apply" => {
                         apply = Some(it.next().context("--apply needs an id or all")?.clone())
                     }
@@ -281,7 +285,15 @@ fn main() -> Result<()> {
             }
             let (engine, evidence) = engine_stores(&cfg)?;
             if trust {
-                let report = rustspace::trust::promote_pass(&cfg, &engine);
+                if limit_set && limit == 0 {
+                    bail!("evolve: --limit must be greater than 0");
+                }
+                let trust_limit = if limit_set {
+                    limit
+                } else {
+                    rustspace::trust::MAX_CANDIDATES
+                };
+                let report = rustspace::trust::promote_pass_with_limit(&cfg, &engine, trust_limit);
                 println!(
                     "evolve trust: checked={} promoted={} rejected={} skipped={} failed={}",
                     report.checked, report.promoted, report.rejected, report.skipped, report.failed
@@ -296,12 +308,12 @@ fn main() -> Result<()> {
                     std::sync::Arc::new(rustspace::llm::HttpChat::new(&cfg));
                 if watch {
                     let mut minutes = rustspace::evolution::evolve_interval_minutes(&cfg);
-                    println!("evolve auto: every {minutes} min");
+                    println!("evolve auto: every {minutes} min (idle wait after each pass)");
                     loop {
                         let errors = evolve_auto_pass(&cfg, &chat, &engine, &evidence, limit);
                         if errors > 0 {
                             eprintln!(
-                                "evolve auto: {errors} step(s) failed; next pass in {minutes} min"
+                                "evolve auto: {errors} step(s) failed; waiting {minutes} min before the next pass"
                             );
                         }
                         let last_pass = std::time::Instant::now();

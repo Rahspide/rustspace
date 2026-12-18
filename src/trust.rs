@@ -42,6 +42,10 @@ struct SuccessEvidence {
 enum Outcome {
     Promoted,
     Rejected,
+    /// Already evaluated at this success barrier and file hash: does not use
+    /// the candidate limit.
+    Throttled,
+    /// Lost a race: the conditional update found no provisional row.
     Skipped,
 }
 
@@ -49,7 +53,7 @@ pub fn promote_pass(cfg: &Config, engine: &Store) -> Report {
     promote_pass_with_limit(cfg, engine, MAX_CANDIDATES)
 }
 
-fn promote_pass_with_limit(cfg: &Config, engine: &Store, limit: usize) -> Report {
+pub fn promote_pass_with_limit(cfg: &Config, engine: &Store, limit: usize) -> Report {
     let mut report = Report::default();
     let provisional = match provisional_skills(engine) {
         Ok(rows) => rows,
@@ -76,18 +80,24 @@ fn promote_pass_with_limit(cfg: &Config, engine: &Store, limit: usize) -> Report
                 continue;
             }
         };
-        candidates += 1;
         match evaluate(cfg, engine, &skill, &evidence) {
+            Ok(Outcome::Throttled) => report.skipped += 1,
             Ok(Outcome::Promoted) => {
+                candidates += 1;
                 report.checked += 1;
                 report.promoted += 1;
             }
             Ok(Outcome::Rejected) => {
+                candidates += 1;
                 report.checked += 1;
                 report.rejected += 1;
             }
-            Ok(Outcome::Skipped) => report.skipped += 1,
+            Ok(Outcome::Skipped) => {
+                candidates += 1;
+                report.skipped += 1;
+            }
             Err(error) => {
+                candidates += 1;
                 report.failed += 1;
                 tracing::warn!("trust pass: {} failed: {error}", skill.skill_id);
             }
@@ -179,8 +189,13 @@ fn evaluate(
     skill: &Provisional,
     evidence: &SuccessEvidence,
 ) -> Result<Outcome, String> {
-    let path = skill_path(cfg, skill);
-    let content = path.and_then(|path| std::fs::read_to_string(path).ok());
+    let (content, path_reason) = match skill_path(cfg, skill) {
+        Ok(path) => (
+            path.and_then(|path| std::fs::read_to_string(path).ok()),
+            None,
+        ),
+        Err(reason) => (None, Some(reason)),
+    };
     let content_hash = content.as_deref().map(sha256_hex).unwrap_or_default();
     {
         let conn = engine.connect().map_err(|e| e.to_string())?;
@@ -192,12 +207,13 @@ fn evaluate(
         )
         .map_err(|e| e.to_string())?
         {
-            return Ok(Outcome::Skipped);
+            return Ok(Outcome::Throttled);
         }
     }
-    let failures = match &content {
-        Some(text) => validate_existing(text).failures,
-        None => vec!["skill_file_not_found".to_string()],
+    let failures = match (&content, path_reason) {
+        (_, Some(reason)) => vec![reason],
+        (Some(text), None) => validate_existing(text).failures,
+        (None, None) => vec!["skill_file_not_found".to_string()],
     };
     if !failures.is_empty() {
         record_rejection(engine, skill, evidence, &content_hash, &failures)?;
@@ -211,19 +227,35 @@ fn evaluate(
 }
 
 /// Recorded path first, then the index, then a direct scan of the skill roots.
-fn skill_path(cfg: &Config, skill: &Provisional) -> Option<PathBuf> {
+/// A skill id that could step outside a root (`..`, separators, empty) never
+/// reaches the join.
+fn skill_path(cfg: &Config, skill: &Provisional) -> Result<Option<PathBuf>, String> {
     if let Some(path) = crate::index::skill_file(
         Some(&cfg.index_db),
         &skill.skill_id,
         &skill.name,
         &skill.path,
     ) {
-        return Some(path);
+        return Ok(Some(path));
     }
-    cfg.skill_dirs
+    if !safe_skill_id(&skill.skill_id) {
+        return Err("invalid_skill_id".to_string());
+    }
+    Ok(cfg
+        .skill_dirs
         .iter()
         .map(|root| root.join(&skill.skill_id).join("SKILL.md"))
-        .find(|path| path.is_file())
+        .find(|path| path.is_file()))
+}
+
+fn safe_skill_id(skill_id: &str) -> bool {
+    !skill_id.is_empty()
+        && skill_id != "."
+        && skill_id != ".."
+        && !skill_id.contains("..")
+        && !skill_id.contains('/')
+        && !skill_id.contains('\\')
+        && !skill_id.contains('\0')
 }
 
 /// The last `trust_evaluated` already covered this success barrier and this
@@ -651,6 +683,135 @@ mod tests {
         assert!(events(&store, "trust_promoted").is_empty());
         assert!(events(&store, "trust_evaluated").is_empty());
         let _ = cfg;
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn throttled_skills_do_not_consume_the_candidate_limit() {
+        let (dir, cfg, store) = fixture("throttled-limit");
+        let bad = "no frontmatter here";
+        for index in 0..20 {
+            let skill_id = format!("skill_{index:02}");
+            let path = dir.join(format!("skills/{skill_id}/SKILL.md"));
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, bad).unwrap();
+            let conn = store.connect().unwrap();
+            conn.execute(
+                "INSERT INTO skill_records
+                     (skill_id, name, path, trust_state, lineage_origin,
+                      lineage_created_at, first_seen, last_updated)
+                 VALUES (?1, ?1, ?2, 'provisional', 'FIXED',
+                         '2026-12-06T00:00:00', '2026-12-06T00:00:00', '2026-12-06T00:00:00')",
+                params![skill_id, path.display().to_string()],
+            )
+            .unwrap();
+            let mut last = 0i64;
+            for task in ["task_a", "task_b"] {
+                conn.execute(
+                    "INSERT INTO skill_trust_observations
+                         (skill_id, observation_id, task_id, outcome, source, created_at)
+                     VALUES (?1, ?2, ?3, 'success', 'task_result', '2026-12-06T00:00:00')",
+                    params![skill_id, format!("task:{task}"), task],
+                )
+                .unwrap();
+                last = conn.last_insert_rowid();
+            }
+            conn.execute(
+                "INSERT INTO skill_events (skill_id, skill_name, event_type, source, metadata, created_at)
+                 VALUES (?1, ?1, 'trust_evaluated', 'trust_pass', ?2, '2026-12-06T00:00:00')",
+                params![
+                    skill_id,
+                    json!({
+                        "through_obs_id": last,
+                        "content_hash": sha256_hex(bad),
+                        "verdict": "rejected",
+                    })
+                    .to_string()
+                ],
+            )
+            .unwrap();
+        }
+        let path = dir.join("skills/zeta/SKILL.md");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, VALID).unwrap();
+        let conn = store.connect().unwrap();
+        conn.execute(
+            "INSERT INTO skill_records
+                 (skill_id, name, path, trust_state, lineage_origin,
+                  lineage_created_at, first_seen, last_updated)
+             VALUES ('zeta', 'zeta', ?1, 'provisional', 'FIXED',
+                     '2026-12-06T00:00:00', '2026-12-06T00:00:00', '2026-12-06T00:00:00')",
+            [path.display().to_string()],
+        )
+        .unwrap();
+        for task in ["task_a", "task_b"] {
+            conn.execute(
+                "INSERT INTO skill_trust_observations
+                     (skill_id, observation_id, task_id, outcome, source, created_at)
+                 VALUES ('zeta', ?1, ?2, 'success', 'task_result', '2026-12-06T00:00:00')",
+                params![format!("task:{task}"), task],
+            )
+            .unwrap();
+        }
+        let report = promote_pass(&cfg, &store);
+        assert_eq!(
+            report,
+            Report {
+                checked: 1,
+                promoted: 1,
+                rejected: 0,
+                skipped: 20,
+                failed: 0
+            }
+        );
+        let state: String = conn
+            .query_row(
+                "SELECT trust_state FROM skill_records WHERE skill_id = 'zeta'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(state, "trusted");
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn a_traversal_skill_id_is_rejected_without_touching_the_filesystem() {
+        let (dir, cfg, store) = fixture("traversal");
+        let conn = store.connect().unwrap();
+        conn.execute(
+            "INSERT INTO skill_records
+                 (skill_id, name, path, trust_state, lineage_origin,
+                  lineage_created_at, first_seen, last_updated)
+             VALUES ('../escape', 'escape', ?1, 'provisional', 'FIXED',
+                     '2026-12-06T00:00:00', '2026-12-06T00:00:00', '2026-12-06T00:00:00')",
+            [dir.join("nope/SKILL.md").display().to_string()],
+        )
+        .unwrap();
+        for task in ["task_a", "task_b"] {
+            conn.execute(
+                "INSERT INTO skill_trust_observations
+                     (skill_id, observation_id, task_id, outcome, source, created_at)
+                 VALUES ('../escape', ?1, ?2, 'success', 'task_result', '2026-12-06T00:00:00')",
+                params![format!("task:{task}"), task],
+            )
+            .unwrap();
+        }
+        drop(conn);
+        let report = promote_pass(&cfg, &store);
+        assert_eq!((report.checked, report.rejected, report.failed), (1, 1, 0));
+        let evaluated = events(&store, "trust_evaluated");
+        assert_eq!(evaluated[0]["reasons"], json!(["invalid_skill_id"]));
+        let state: String = store
+            .connect()
+            .unwrap()
+            .query_row(
+                "SELECT trust_state FROM skill_records WHERE skill_id = '../escape'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(state, "provisional");
         std::fs::remove_dir_all(dir).ok();
     }
 }
