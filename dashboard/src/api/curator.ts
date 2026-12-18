@@ -14,7 +14,7 @@ export const curatorApi = {
   async get(): Promise<CuratorSettings> {
     return (await apiClient.get<CuratorSettings>('/settings/llm')).data;
   },
-  async save(settings: Omit<CuratorSettings, 'key_configured'> & { key?: string; clear_key: boolean }): Promise<CuratorSettings> {
+  async save(settings: Partial<Omit<CuratorSettings, 'key_configured' | 'url' | 'model'>> & { url?: string | null; model?: string | null; key?: string; clear_key?: boolean }): Promise<CuratorSettings> {
     return (await apiClient.put<CuratorSettings>('/settings/llm', settings)).data;
   },
   async test(): Promise<{ ok: boolean; latency_ms?: number; error?: string }> {
