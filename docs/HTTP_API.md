@@ -12,6 +12,22 @@ Set `RUSTSPACE_DASHBOARD_AUTH` to `user:password` to require HTTP Basic authenti
 
 JSON response types use standard JSON values: string, number, boolean, object, array, and `null`. Fields described as optional may be absent or null where noted. Database-derived records can include empty strings or arrays when the underlying value is absent.
 
+## Settings
+
+Dashboard Basic authentication applies to these routes like other `/api/v1` routes; validation errors use the common `{ "error": "message" }` format.
+
+### `GET /settings/llm`
+
+Returns `200` with `{ provider: string|null, protocol: "openai"|"anthropic", url: string, model: string, key_configured: boolean, trust_semantic: boolean, trust_simulate: boolean }`. The API never returns the key.
+
+### `PUT /settings/llm`
+
+Accepts a partial JSON object with fields `provider`, `protocol`, `url`, `model`, `key`, `clear_key`, `trust_semantic`, and `trust_simulate`; returns the effective settings payload above. `null` or blank `provider`, `protocol`, `url`, or `model` removes that file override and falls back to environment/default. Empty or omitted `key` leaves the key unchanged. `clear_key: true` explicitly stores an empty key, suppressing an environment key; if the file has no key field, environment fallback applies. Setting a different active URL without a new non-empty `key` or `clear_key: true` returns `400` `{ "error": "key_required_for_new_url" }`. Invalid values return `400`; write failures return `500`. File overrides are written atomically with mode `0600` on Unix.
+
+### `POST /settings/llm/test`
+
+No body required. Tests the effective curator connection and returns `200` with `{ ok: true, latency_ms: number }` or `{ ok: false, error: string }`. The test times out after about 20 seconds; API keys are redacted from errors.
+
 ## Health and search
 
 ### `GET /health`
@@ -38,7 +54,7 @@ Query parameters:
 - `q: string` — required, trimmed search text. Empty or missing text returns `400` with `{ "error": "empty query" }`.
 - `limit: integer` — optional, default `20`, clamped to `1..=search::MAX_LIMIT`.
 
-No request body. Returns `200` with `{ results: SearchResult[], count: number, query: string }`. Each `SearchResult` has `skill_id: string`, `name: string`, `description: string`, `score: number` (rounded to three decimals), and `category: string`. Search uses the service's own index. Returns `503` if index access or search fails, and `500` on worker failure.
+No request body. Returns `200` with `{ results: SearchResult[], count: number, query: string }`. Each `SearchResult` has `skill_id: string`, `name: string`, `description: string`, `score: number` (rounded to three decimals), `category: string`, and `trust_state`, `trust_successes`, `trust_failures` (nullable). Trust fields are informational only and do not affect ranking. Returns `503` if index access or search fails, and `500` on worker failure.
 
 ## Overview and skills
 

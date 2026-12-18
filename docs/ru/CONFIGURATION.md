@@ -33,10 +33,10 @@ RustSpace считывает переменные окружения при за
 
 | Переменная | Устаревшее имя | По умолчанию | Назначение и поведение | Где считывается |
 |---|---|---|---|---|
-| `RUSTSPACE_LLM_URL` | `SKILLROUTER_LLM_URL` | Пусто | Базовый URL конечной точки чата OpenAI-совместимого API. Клиент добавляет `/chat/completions`. | `src/config.rs`; используется в `src/llm.rs` |
-| `RUSTSPACE_LLM_PROTOCOL` | `SKILLROUTER_LLM_PROTOCOL` | `openai` | Формат протокола для `RUSTSPACE_LLM_URL`: `openai` или `anthropic`. Значение без учёта регистра после удаления пробелов; пустое значение и неизвестное значение дают `openai`, при неизвестном выводится предупреждение. | `src/config.rs`; `src/llm.rs` |
-| `RUSTSPACE_LLM_MODEL` | `SKILLROUTER_LLM_MODEL` | Пусто | Имя чат-модели, передаваемое в запросе на завершение. | `src/config.rs`; `src/llm.rs` |
-| `RUSTSPACE_LLM_KEY` | `SKILLROUTER_LLM_KEY` | Пусто | Ключ чата: `Authorization: Bearer` для `openai` и `x-api-key` для `anthropic`. Пустые значения считаются незаданными. | `src/config.rs`; `src/llm.rs` |
+| `RUSTSPACE_LLM_URL` | `SKILLROUTER_LLM_URL` | Пусто | Базовый URL конечной точки чата OpenAI-совместимого API. Клиент добавляет `/chat/completions`. Переопределяется настройкой куратора в панели/файле. | `src/config.rs`; используется в `src/llm.rs` |
+| `RUSTSPACE_LLM_PROTOCOL` | `SKILLROUTER_LLM_PROTOCOL` | `openai` | Формат протокола для `RUSTSPACE_LLM_URL`: `openai` или `anthropic`. Переопределяется настройкой куратора в панели/файле. | `src/config.rs`; `src/llm.rs` |
+| `RUSTSPACE_LLM_MODEL` | `SKILLROUTER_LLM_MODEL` | Пусто | Имя чат-модели, передаваемое в запросе на завершение. Переопределяется настройкой куратора в панели/файле. | `src/config.rs`; `src/llm.rs` |
+| `RUSTSPACE_LLM_KEY` | `SKILLROUTER_LLM_KEY` | Пусто | Ключ чата: `Authorization: Bearer` для `openai` и `x-api-key` для `anthropic`. Панель/файл может переопределить окружение; явный `clear_key` сохраняет пустой ключ и отключает env fallback. | `src/config.rs`; `src/llm.rs` |
 | `EMBEDDING_BASE_URL` | Нет | Пусто | Базовый URL конечной точки эмбеддингов OpenAI-совместимого API; завершающий слеш удаляется. | `src/config.rs`; `src/index.rs` |
 | `EMBEDDING_MODEL` | Нет | Пусто | Имя модели эмбеддингов. | `src/config.rs`; `src/index.rs` |
 | `EMBEDDING_API_KEY` | Нет | Пусто | Учётные данные bearer для запросов эмбеддингов. | `src/config.rs`; `src/index.rs` |
@@ -46,6 +46,8 @@ RustSpace считывает переменные окружения при за
 Имена `EMBEDDING_*` не имеют префиксов. Настройки чата используются для выполнения задач, `fix_skill` и подготовки эволюции. Настройки эмбеддингов управляют созданием векторов при индексировании и семантическим поиском. Если URL чата не задан, операции на основе модели, которым нужен чат, возвращают ошибку конфигурации. Без конечной точки эмбеддингов индекс сохраняет лексические данные, но не может создавать векторы через эту конечную точку.
 
 Храните учётные данные моделей вне системы контроля версий. Чтобы передать установщику ключ чата без аргумента командной строки, задайте `RUSTSPACE_LLM_KEY=... ./scripts/install.sh --llm-provider openai --llm-model <имя>`. Если `--llm-key` не указан, установщик считывает `RUSTSPACE_LLM_KEY`, записывает значение в `.env` с правами `600` и не выводит его. `--llm-key` остаётся доступен и имеет приоритет над переменной, но ключ в параметре виден в `ps` и истории оболочки. Клиент чата помещает ключ в заголовок `Authorization: Bearer` или `x-api-key` при протоколе `anthropic`. Выбирайте доверенные конечные точки: запросы передают им содержимое задач или навыков.
+
+Настройки **Curator** на странице Evolution меняют модель куратора, ключ и параметры trust без перезапуска, команды `--configure` или правки `.env`. Они хранятся в `/data/openspace/rustspace-settings.json` вместе с интервалом эволюции; файл атомарно записывается с правами Unix `0600` и может содержать секрет. Учитывайте это при резервном копировании и переносе. Приоритет: файл → `RUSTSPACE_LLM_*`/`SKILLROUTER_LLM_*` и `RUSTSPACE_TRUST_*` → значения по умолчанию. В контейнере локальный сервер модели указывайте через `host.docker.internal` или доступный LAN IP, не `127.0.0.1`.
 
 ## Пути данных и корни навыков
 
@@ -88,6 +90,10 @@ RustSpace считывает вес лексического вклада оди
 | `RUSTSPACE_EVOLVE_INTERVAL_MINUTES` | `SKILLROUTER_EVOLVE_INTERVAL_MINUTES` | `30` минут | Резервный интервал `evolve --auto --watch`; корректное значение из файла настроек имеет приоритет. | `src/evolution.rs` |
 | `RUSTSPACE_EVOLUTION_SEMANTIC` | `SKILLROUTER_EVOLUTION_SEMANTIC` | `false` | Включает необязательную проверку на основе семантического анализа при подготовке эволюции. | `src/evolution_authoring.rs` |
 | `RUSTSPACE_EVOLUTION_BEHAVIOR_EVAL` | `SKILLROUTER_EVOLUTION_BEHAVIOR_EVAL` | `false` | Включает оценку поведения при подготовке эволюции. | `src/evolution_authoring.rs` |
+| `RUSTSPACE_TRUST_SEMANTIC` | `SKILLROUTER_TRUST_SEMANTIC` | Включено при настроенном LLM URL, иначе выключено | Включает LLM-гейт trust; файл настроек имеет приоритет. | Настройки куратора |
+| `RUSTSPACE_TRUST_SIMULATE` | `SKILLROUTER_TRUST_SIMULATE` | `false` | Включает симуляцию плана после статической и семантической проверки; файл настроек имеет приоритет. | Настройки куратора |
+| `RUSTSPACE_TRUST_ERROR_COOLDOWN_MINUTES` | `SKILLROUTER_TRUST_ERROR_COOLDOWN_MINUTES` | `60` минут | Задержка повтора после ошибки LLM куратора; смена fingerprint protocol/URL/model разрешает повтор раньше. | Проверка trust |
+| `RUSTSPACE_TRUST_LLM_CALL_BUDGET` | `SKILLROUTER_TRUST_LLM_CALL_BUDGET` | `12` вызовов | Лимит вызовов LLM проверки/симуляции за проход `evolve --auto`; ручной `--trust` без лимита. | Проверка trust |
 | `RUST_LOG` | Нет | `info` | Фильтр трассировки для процесса CLI. | `src/main.rs` |
 
 Команда метрик выводит текстовый блок Prometheus. Параметр `--statsd HOST:PORT` отправляет снимок по UDP; `--out PATH` добавляет блок с меткой времени и выполняет ротацию файлов по заданным ограничениям. Метрики включают число активных документов и эмбеддингов, размер базы индекса, процентили времени поиска, RSS процесса и доступность базы для чтения.

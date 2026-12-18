@@ -33,10 +33,10 @@ MCP 令牌保护主 `/mcp` 路由。内部监听器不会接收令牌，因此�
 
 | 变量 | 旧名称 | 默认值 | 用途和行为 | 读取位置 |
 |---|---|---|---|---|
-| `RUSTSPACE_LLM_URL` | `SKILLROUTER_LLM_URL` | 空 | 兼容 OpenAI 的聊天补全端点的基础 URL。客户端会追加 `/chat/completions`。 | `src/config.rs`；由 `src/llm.rs` 使用 |
-| `RUSTSPACE_LLM_PROTOCOL` | `SKILLROUTER_LLM_PROTOCOL` | `openai` | `RUSTSPACE_LLM_URL` 使用的协议格式：`openai` 或 `anthropic`。去除空白后不区分大小写；空值和未知值均使用 `openai`，未知值会记录警告。 | `src/config.rs`；`src/llm.rs` |
-| `RUSTSPACE_LLM_MODEL` | `SKILLROUTER_LLM_MODEL` | 空 | 在补全请求中发送的聊天模型名称。 | `src/config.rs`；`src/llm.rs` |
-| `RUSTSPACE_LLM_KEY` | `SKILLROUTER_LLM_KEY` | 空 | 聊天密钥：`openai` 使用 `Authorization: Bearer`，`anthropic` 使用 `x-api-key`。空值视为未设置。 | `src/config.rs`；`src/llm.rs` |
+| `RUSTSPACE_LLM_URL` | `SKILLROUTER_LLM_URL` | 空 | 兼容 OpenAI 的聊天补全端点的基础 URL。客户端会追加 `/chat/completions`；仪表板/文件策展设置优先。 | `src/config.rs`；由 `src/llm.rs` 使用 |
+| `RUSTSPACE_LLM_PROTOCOL` | `SKILLROUTER_LLM_PROTOCOL` | `openai` | `RUSTSPACE_LLM_URL` 使用的协议格式：`openai` 或 `anthropic`；仪表板/文件策展设置优先。 | `src/config.rs`；`src/llm.rs` |
+| `RUSTSPACE_LLM_MODEL` | `SKILLROUTER_LLM_MODEL` | 空 | 在补全请求中发送的聊天模型名称；仪表板/文件策展设置优先。 | `src/config.rs`；`src/llm.rs` |
+| `RUSTSPACE_LLM_KEY` | `SKILLROUTER_LLM_KEY` | 空 | 聊天密钥：`openai` 使用 `Authorization: Bearer`，`anthropic` 使用 `x-api-key`。仪表板/文件可覆盖环境值；显式 `clear_key` 保存空密钥以禁用环境回退。 | `src/config.rs`；`src/llm.rs` |
 | `EMBEDDING_BASE_URL` | 无 | 空 | 兼容 OpenAI 的向量嵌入端点基础 URL；末尾斜杠会被移除。 | `src/config.rs`；`src/index.rs` |
 | `EMBEDDING_MODEL` | 无 | 空 | 向量嵌入模型名称。 | `src/config.rs`；`src/index.rs` |
 | `EMBEDDING_API_KEY` | 无 | 空 | 向量嵌入请求的 Bearer 凭据。 | `src/config.rs`；`src/index.rs` |
@@ -46,6 +46,8 @@ MCP 令牌保护主 `/mcp` 路由。内部监听器不会接收令牌，因此�
 `EMBEDDING_*` 名称没有前缀。聊天设置用于任务执行、`fix_skill` 和演进内容编写。向量嵌入设置用于索引期间生成向量和进行语义搜索。未设置聊天 URL 时，需要聊天的模型操作会返回配置错误。未配置向量嵌入端点时，索引仍会维护词法数据，但无法通过该端点创建向量。
 
 请勿将模型凭据纳入源代码管理。若要在不把聊天密钥放入命令行的情况下交给安装程序，可先设置环境变量：`RUSTSPACE_LLM_KEY=... ./scripts/install.sh --llm-provider openai --llm-model <名称>`。未指定 `--llm-key` 时，安装程序会读取 `RUSTSPACE_LLM_KEY`，以 `600` 权限写入 `.env`，且不会输出密钥。`--llm-key` 仍可使用，并且优先级高于环境变量；但命令行参数会暴露在 `ps` 和 shell 历史记录中。聊天客户端会将密钥放入 `Authorization: Bearer` 标头；使用 `anthropic` 协议时则放入 `x-api-key`。请选择受信任的端点，因为请求会向配置的端点发送任务或技能内容。
+
+Evolution 页面中的 **Curator** 设置可在无需重启、`--configure` 或编辑 `.env` 的情况下更改策展模型、密钥和 trust 选项。设置与演进间隔共同保存在 `/data/openspace/rustspace-settings.json`；文件以原子方式写入，Unix 权限为 `0600`，可能包含密钥。备份或迁移时须保护该文件及权限。优先级为：文件 → `RUSTSPACE_LLM_*`/`SKILLROUTER_LLM_*` 和 `RUSTSPACE_TRUST_*` → 默认值。容器内访问本机模型服务器应使用 `host.docker.internal` 或可达的 LAN IP，而非 `127.0.0.1`。
 
 ## 数据路径和技能根目录
 
@@ -88,6 +90,10 @@ RustSpace 只读取一次词法权重，并在进程中缓存。更改该值后�
 | `RUSTSPACE_EVOLVE_INTERVAL_MINUTES` | `SKILLROUTER_EVOLVE_INTERVAL_MINUTES` | `30` 分钟 | `evolve --auto --watch` 的备用间隔；有效的设置文件值优先。 | `src/evolution.rs` |
 | `RUSTSPACE_EVOLUTION_SEMANTIC` | `SKILLROUTER_EVOLUTION_SEMANTIC` | `false` | 启用演进内容编写的可选语义审核路径。 | `src/evolution_authoring.rs` |
 | `RUSTSPACE_EVOLUTION_BEHAVIOR_EVAL` | `SKILLROUTER_EVOLUTION_BEHAVIOR_EVAL` | `false` | 启用演进内容编写的行为评估路径。 | `src/evolution_authoring.rs` |
+| `RUSTSPACE_TRUST_SEMANTIC` | `SKILLROUTER_TRUST_SEMANTIC` | 配置 LLM URL 时开启，否则关闭 | 启用 trust 策展 LLM 硬门槛；设置文件优先。 | Curator 设置 |
+| `RUSTSPACE_TRUST_SIMULATE` | `SKILLROUTER_TRUST_SIMULATE` | `false` | 在静态与语义审核后启用模拟计划评审；设置文件优先。 | Curator 设置 |
+| `RUSTSPACE_TRUST_ERROR_COOLDOWN_MINUTES` | `SKILLROUTER_TRUST_ERROR_COOLDOWN_MINUTES` | `60` 分钟 | 策展 LLM 出错后的重试等待；protocol/URL/model fingerprint 改变时可提前重试。 | Trust evaluator |
+| `RUSTSPACE_TRUST_LLM_CALL_BUDGET` | `SKILLROUTER_TRUST_LLM_CALL_BUDGET` | `12` 次 | 每轮 `evolve --auto` 的 trust 审核/模拟模型调用上限；手动 `--trust` 不限。 | Trust evaluator |
 | `RUST_LOG` | 无 | `info` | CLI 进程使用的追踪过滤器。 | `src/main.rs` |
 
 `metrics` 命令会输出 Prometheus 文本块。`--statsd HOST:PORT` 通过 UDP 发送快照；`--out PATH` 会追加带时间戳的文本块，并按日志限制设置轮转文件。指标包括活动文档和向量嵌入数量、索引数据库大小、搜索耗时百分位、进程 RSS 以及数据库可读性。

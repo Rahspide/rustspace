@@ -33,10 +33,10 @@ Dashboard Basic authentication applies to dashboard routes and API routes, with 
 
 | Variable | Legacy name | Default | Purpose and behavior | Read at |
 |---|---|---|---|---|
-| `RUSTSPACE_LLM_URL` | `SKILLROUTER_LLM_URL` | Empty | Base URL for the OpenAI-compatible chat-completions endpoint. The client appends `/chat/completions`. | `src/config.rs`; used in `src/llm.rs` |
-| `RUSTSPACE_LLM_PROTOCOL` | `SKILLROUTER_LLM_PROTOCOL` | `openai` | Wire format for `RUSTSPACE_LLM_URL`: `openai` (`POST {url}/chat/completions`) or `anthropic` (`POST {url}/messages`). Case-insensitive after trimming; an empty value is `openai`, and any other value stays `openai` and logs one warning. | `src/config.rs`; `src/llm.rs` |
-| `RUSTSPACE_LLM_MODEL` | `SKILLROUTER_LLM_MODEL` | Empty | Chat model name sent in the completion request. | `src/config.rs`; `src/llm.rs` |
-| `RUSTSPACE_LLM_KEY` | `SKILLROUTER_LLM_KEY` | Empty | Chat credential: `Authorization: Bearer` under `openai`, `x-api-key` under `anthropic`. Empty values are treated as unset. | `src/config.rs`; `src/llm.rs` |
+| `RUSTSPACE_LLM_URL` | `SKILLROUTER_LLM_URL` | Empty | Base URL for the OpenAI-compatible chat-completions endpoint. The client appends `/chat/completions`. Dashboard curator settings in `rustspace-settings.json` override environment values. | `src/config.rs`; used in `src/llm.rs` |
+| `RUSTSPACE_LLM_PROTOCOL` | `SKILLROUTER_LLM_PROTOCOL` | `openai` | Wire format for `RUSTSPACE_LLM_URL`: `openai` (`POST {url}/chat/completions`) or `anthropic` (`POST {url}/messages`). Dashboard curator settings in `rustspace-settings.json` override environment values. | `src/config.rs`; `src/llm.rs` |
+| `RUSTSPACE_LLM_MODEL` | `SKILLROUTER_LLM_MODEL` | Empty | Chat model name sent in the completion request. Dashboard curator settings in `rustspace-settings.json` override environment values. | `src/config.rs`; `src/llm.rs` |
+| `RUSTSPACE_LLM_KEY` | `SKILLROUTER_LLM_KEY` | Empty | Chat credential: `Authorization: Bearer` under `openai`, `x-api-key` under `anthropic`. Dashboard curator settings override environment; explicit `clear_key` stores an empty key to suppress env fallback. | `src/config.rs`; `src/llm.rs` |
 | `EMBEDDING_BASE_URL` | None | Empty | Base URL for the OpenAI-compatible embeddings endpoint; trailing slash is removed. | `src/config.rs`; `src/index.rs` |
 | `EMBEDDING_MODEL` | None | Empty | Embedding model name. | `src/config.rs`; `src/index.rs` |
 | `EMBEDDING_API_KEY` | None | Empty | Bearer credential for embedding requests. | `src/config.rs`; `src/index.rs` |
@@ -46,6 +46,8 @@ The `EMBEDDING_*` names have no prefixes. Chat settings configure task execution
 `RUSTSPACE_LLM_MODEL` names the model at your endpoint. With `RUSTSPACE_LLM_PROTOCOL=anthropic` the request uses Anthropic's own protocol, because Anthropic publishes no OpenAI-compatible `/chat/completions`: the client posts to `{url}/messages` with `x-api-key` and `anthropic-version: 2023-06-01`, sends the model and `max_tokens` (1024, since the field is mandatory), and joins the `text` blocks of the reply's `content` array. A server error is reported with Anthropic's own `error.type` and `error.message`. Leave the default `openai` for every OpenAI-compatible endpoint, including local servers and gateways that front an Anthropic model.
 
 Keep model credentials outside source control. The chat client places its key in the `Authorization: Bearer` header, or in `x-api-key` when the protocol is `anthropic`. Configure trusted endpoints because requests send task or skill content to the configured endpoint.
+
+The dashboard's Evolution-page **Curator** settings update the curator provider, protocol, URL, model, key, `trust_semantic`, and `trust_simulate` without a restart. They are stored in the same `/data/openspace/rustspace-settings.json` file as the evolution interval, atomically with Unix mode `0600`; treat backups and transfers as containing a secret. Resolution is file → `RUSTSPACE_LLM_*`/legacy `SKILLROUTER_LLM_*` and `RUSTSPACE_TRUST_*` environment values → defaults. Settings are reread per trust pass/request; `evolve --auto --watch` creates its Chat client for each pass. In containers, local model URLs must use `host.docker.internal` or a reachable LAN address, not `127.0.0.1`.
 
 ## Data paths and skill roots
 
@@ -88,6 +90,11 @@ RustSpace reads the lexical weight once and caches it for the process. Restart t
 | `RUSTSPACE_EVOLVE_INTERVAL_MINUTES` | `SKILLROUTER_EVOLVE_INTERVAL_MINUTES` | `30` minutes | Fallback interval between `evolve --auto --watch` passes; a valid settings-file value takes precedence. | `src/evolution.rs` |
 | `RUSTSPACE_EVOLUTION_SEMANTIC` | `SKILLROUTER_EVOLUTION_SEMANTIC` | `false` | Enables the optional semantic review path for evolution authoring. | `src/evolution_authoring.rs` |
 | `RUSTSPACE_EVOLUTION_BEHAVIOR_EVAL` | `SKILLROUTER_EVOLUTION_BEHAVIOR_EVAL` | `false` | Enables the behavior-evaluation path for evolution authoring. | `src/evolution_authoring.rs` |
+| `RUSTSPACE_TRUST_SEMANTIC` | `SKILLROUTER_TRUST_SEMANTIC` | On when an LLM URL is configured; otherwise off | Enables the trust curator LLM hard gate; settings-file value takes precedence. | Curator settings |
+| `RUSTSPACE_TRUST_SIMULATE` | `SKILLROUTER_TRUST_SIMULATE` | `false` | Enables simulated task-plan review after static and semantic approval; settings-file value takes precedence. | Curator settings |
+| `RUSTSPACE_TRUST_ERROR_COOLDOWN_MINUTES` | `SKILLROUTER_TRUST_ERROR_COOLDOWN_MINUTES` | `60` minutes | Retry delay after a curator LLM error; a changed protocol/URL/model fingerprint allows an earlier retry. | Trust evaluator |
+| `RUSTSPACE_TRUST_LLM_CALL_BUDGET` | `SKILLROUTER_TRUST_LLM_CALL_BUDGET` | `12` calls | Maximum trust review/simulation model calls per `evolve --auto` pass; manual `--trust` is uncapped. | Trust evaluator |
+
 | `RUST_LOG` | None | `info` | Tracing filter used by the CLI process. | `src/main.rs` |
 
 The metrics command prints a Prometheus text block. `--statsd HOST:PORT` sends the snapshot over UDP; `--out PATH` appends a timestamped block and rotates files using the log-limit settings. Metrics include active document and embedding counts, index database size, search timing percentiles, process RSS, and database readability.

@@ -12,6 +12,22 @@
 
 Типы ответов JSON используют стандартные значения JSON: строку, число, логическое значение, объект, массив и `null`. Описанные как необязательные поля могут отсутствовать или иметь значение null, если это указано. Записи, полученные из базы данных, могут содержать пустые строки или массивы, если исходное значение отсутствует.
 
+## Настройки
+
+Для этих маршрутов действует HTTP Basic аутентификация панели, как и для остальных `/api/v1`; ошибки валидации используют общий формат `{ "error": "message" }`.
+
+### `GET /settings/llm`
+
+Возвращает `200` с `{ provider: string|null, protocol: "openai"|"anthropic", url: string, model: string, key_configured: boolean, trust_semantic: boolean, trust_simulate: boolean }`. Сам ключ API никогда не возвращается.
+
+### `PUT /settings/llm`
+
+Принимает частичный JSON-объект с полями `provider`, `protocol`, `url`, `model`, `key`, `clear_key`, `trust_semantic`, `trust_simulate`; возвращает эффективные настройки выше. `null` или пустая строка для provider/protocol/url/model удаляет файловое переопределение и включает env/default. Пустой или отсутствующий `key` не меняет ключ. `clear_key:true` явно сохраняет пустой ключ и запрещает env fallback; если поля ключа в файле нет, env fallback действует. Смена текущего URL без нового непустого `key` или `clear_key:true` возвращает `400` `{ "error": "key_required_for_new_url" }`. Неверные значения дают `400`, ошибка записи — `500`. На Unix файл записывается атомарно с правами `0600`.
+
+### `POST /settings/llm/test`
+
+Проверяет эффективное подключение куратора. Возвращает `200` с `{ ok: true, latency_ms: number }` либо `{ ok: false, error: string }`. Таймаут — около 20 секунд; ключи API редактируются в ошибках.
+
 ## Проверка состояния и поиск
 
 ### `GET /health`
@@ -38,7 +54,7 @@
 - `q: string` — обязательный текст поиска после удаления пробелов по краям. Пустое или отсутствующее значение возвращает `400` с `{ "error": "empty query" }`.
 - `limit: integer` — необязательный параметр, по умолчанию `20`; ограничивается диапазоном `1..=search::MAX_LIMIT`.
 
-Тело запроса отсутствует. Возвращает `200` с `{ results: SearchResult[], count: number, query: string }`. Каждый `SearchResult` содержит `skill_id: string`, `name: string`, `description: string`, `score: number` (округляется до трёх знаков после запятой) и `category: string`. Поиск выполняется по собственному индексу сервиса. Возвращает `503` при сбое доступа к индексу или поиска и `500` при сбое рабочего процесса.
+Тело запроса отсутствует. Возвращает `200` с `{ results: SearchResult[], count: number, query: string }`. Каждый `SearchResult` содержит `skill_id: string`, `name: string`, `description: string`, `score: number` (округляется до трёх знаков после запятой), `category: string`, а также nullable `trust_state`, `trust_successes`, `trust_failures`. Поля trust информационные и не влияют на ранжирование. Возвращает `503` при сбое доступа к индексу или поиска и `500` при сбое рабочего процесса.
 
 ## Обзор и навыки
 

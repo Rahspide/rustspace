@@ -82,14 +82,14 @@ rustspace evolve --admit CANDIDATE_ID|all [--source-validated]
 rustspace evolve --apply ACTION_ID|all
 rustspace evolve --auto [--limit N]
 rustspace evolve --auto --watch
-rustspace evolve --trust
+rustspace evolve --trust [--limit N] [--simulate]
 ```
 
 `--limit N` 设置工作数量限制（默认值为 100）。`--drain` 会重试过期分析，清空接收队列并将候选项写入暂存区；不会应用暂存操作。`--admit ID|all` 准入所选候选项。`--source-validated` 仅可与 `--admit` 同用，并记录操作员对来源已验证的声明。`--apply ID|all` 应用一个或所有暂存操作；每次成功都会报告操作、技能、代次、哈希前缀、备份和活动路径。没有可应用项时会提示当前没有暂存内容。单项应用失败会输出到 stderr；如果任何操作被拒绝，命令会在处理完所选项后以错误退出。命令必须且只能指定一种操作模式；组合无效或缺少值时会在 stderr 返回错误。
 
 `--auto` 按固定顺序执行一次流程：drain（重试/接收/编写）、`admit all`、再次 drain 以便编写刚准入的候选项，然后对 `staged` 状态的操作执行 `apply all`。`--limit N` 限制两个 drain 步骤。任一步骤或操作失败会输出到 stderr，其余步骤继续执行；若任一步骤失败，流程随后以非零状态退出。`--apply all` 只取 `staged` 状态的操作，因此 `failed` 操作会留给手动 `evolve --apply <id>`；存在此类操作时，流程会打印 `evolve auto: failed actions=N (retry manually: evolve --apply <id>)`。
 
-`--auto --watch` 立即运行首轮，然后以最多 60 秒为睡眠分段重新读取间隔。缩短间隔可能提前启动下一轮，延长则推迟；无需重启，变更会记录为 `evolve auto: interval -> N min`。`--auto` 在 apply 后运行 trust 检查，并输出 `evolve trust: checked=N promoted=M rejected=R skipped=K failed=F`；失败会使单次 auto 返回非零。`--trust` 单独运行一次检查，failed>0 时返回非零。`--auto` 不能与 `--drain`、`--apply`、`--admit`、`--source-validated` 或 `--trust` 组合；`--watch` 需要 `--auto`。
+`--auto --watch` 立即运行首轮，然后以最多 60 秒为睡眠分段重新读取间隔。缩短间隔可能提前启动下一轮，延长则推迟；无需重启，变更会记录为 `evolve auto: interval -> N min`。`--auto` 在 apply 后运行 trust 检查，并输出 `evolve trust: checked=N promoted=M rejected=R skipped=K deferred=D failed=F`；deferred 不算错误。每轮 auto 默认最多 12 次模型调用（`RUSTSPACE_TRUST_LLM_CALL_BUDGET`），审核和模拟共用预算。`--trust` 单独运行一次检查；`--limit N` 限制候选数，`--simulate` 启用模拟，手动模式没有模型调用预算。`failed>0` 时返回非零。`--auto` 不能与 `--drain`、`--apply`、`--admit`、`--source-validated` 或 `--trust` 组合；`--simulate` 需要 `--trust`；`--watch` 需要 `--auto`。
 
 ```sh
 rustspace evolve --drain --limit 20
@@ -111,6 +111,10 @@ rustspace evolve --auto --watch
 | `RUSTSPACE_LEGACY_STORE` | 旧版存储路径；默认 `$XDG_DATA_HOME/rustspace/skillrouter.db`。 |
 | `RUSTSPACE_EVOLUTION_EVIDENCE_DB_PATH` | 证据数据库路径；默认是旧版存储旁的 `evidence.db`。 |
 | `RUSTSPACE_EVOLUTION_STORAGE_ROOT` | 演进产物根目录；会在配置值后追加 `.openspace/evolution`。 |
+| `RUSTSPACE_TRUST_SEMANTIC` | 配置 LLM URL 时默认开启 trust LLM 审核；设置文件优先。 |
+| `RUSTSPACE_TRUST_SIMULATE` | 默认 `false`；启用 trust 模拟审核。 |
+| `RUSTSPACE_TRUST_ERROR_COOLDOWN_MINUTES` | 默认 60 分钟；trust LLM 错误后的重试冷却。 |
+| `RUSTSPACE_TRUST_LLM_CALL_BUDGET` | 默认 12 次模型调用/每轮 auto；手动 trust 无预算。 |
 | `RUSTSPACE_EVOLVE_INTERVAL_MINUTES` | `--auto --watch` 的回退间隔；设置文件优先，默认 30 分钟。 |
 | `EMBEDDING_BASE_URL` | 向量嵌入 API 基础 URL；默认为空。 |
 | `EMBEDDING_MODEL` | 向量嵌入模型；默认为空。 |

@@ -12,6 +12,22 @@ JSON 错误使用 `{ "error": "message" }`。对于未知 API 路由和缺失记
 
 JSON 响应类型使用标准 JSON 值：字符串、数字、布尔值、对象、数组和 `null`。注明为可选的字段可省略或为 null，具体情况见说明。若底层值缺失，数据库记录中可能会包含空字符串或空数组。
 
+## 设置
+
+这些路由与其他 `/api/v1` 路由一样受仪表板 HTTP Basic 身份验证保护；验证错误使用通用 `{ "error": "message" }` 格式。
+
+### `GET /settings/llm`
+
+返回 `200` 和 `{ provider: string|null, protocol: "openai"|"anthropic", url: string, model: string, key_configured: boolean, trust_semantic: boolean, trust_simulate: boolean }`。API 不会返回密钥。
+
+### `PUT /settings/llm`
+
+接受含 `provider`、`protocol`、`url`、`model`、`key`、`clear_key`、`trust_semantic` 和 `trust_simulate` 的部分 JSON 对象；返回上述有效设置。`provider`/`protocol`/`url`/`model` 为 `null` 或空字符串时，移除文件覆盖并回退到环境值/默认值。`key` 为空或缺省时保持不变。`clear_key:true` 明确写入空密钥并屏蔽环境密钥；若文件中没有 key 字段，则回退到环境值。更改当前 URL 时，若未提供新的非空 `key` 或 `clear_key:true`，返回 `400` `{ "error": "key_required_for_new_url" }`。无效值返回 `400`，写入失败返回 `500`。Unix 上文件以 `0600` 权限原子写入。
+
+### `POST /settings/llm/test`
+
+测试有效的策展器连接，返回 `200` 和 `{ ok: true, latency_ms: number }` 或 `{ ok: false, error: string }`。超时约 20 秒；错误中的 API 密钥会脱敏。
+
 ## 健康状态与搜索
 
 ### `GET /health`
@@ -38,7 +54,7 @@ JSON 响应类型使用标准 JSON 值：字符串、数字、布尔值、对象
 - `q: string` — 必需，搜索文本会去除首尾空白。文本为空或缺失时，返回 `400` 和 `{ "error": "empty query" }`。
 - `limit: integer` — 可选，默认为 `20`，限制在 `1..=search::MAX_LIMIT` 范围内。
 
-没有请求正文。成功时返回 `200` 和 `{ results: SearchResult[], count: number, query: string }`。每个 `SearchResult` 包含 `skill_id: string`、`name: string`、`description: string`、`score: number`（四舍五入到小数点后三位）和 `category: string`。搜索使用服务自己的索引。索引访问或搜索失败时返回 `503`；工作线程失败时返回 `500`。
+没有请求正文。成功时返回 `200` 和 `{ results: SearchResult[], count: number, query: string }`。每个 `SearchResult` 包含 `skill_id: string`、`name: string`、`description: string`、`score: number`（四舍五入到小数点后三位）、`category: string`，以及可空的 `trust_state`、`trust_successes`、`trust_failures`。Trust 字段仅供参考，不影响排序。索引访问或搜索失败时返回 `503`；工作线程失败时返回 `500`。
 
 ## 总览与技能
 

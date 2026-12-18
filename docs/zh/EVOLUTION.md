@@ -29,7 +29,15 @@
 
 ## 技能信任状态
 
-新技能和演进创建的技能从 `provisional` 开始；已导入且为 `trusted` 的技能不会被降级。技能需在最近一次失败后，获得至少两个不同 `task_id` 的成功观察，才成为晋级候选。只有 summary/details 非空时才记录成功观察；失败始终记录。确定性检查通过 `validate_existing` 验证 `SKILL.md`，不调用 LLM。通过后设为 `trusted`；文件缺失或验证失败则保持 `provisional`。`skill_events` 记录 `trust_evaluated`、`trust_promoted` 和 `trust_demoted`。任务报告失败会将非导入或曾晋级的技能降级。仅在新观察或文件改变时重新评估，每次最多处理 20 个候选。搜索排序和 MCP 结果不按 trust 过滤。
+信任晋级分四层。**证据：**`provisional` 技能需在最近一次失败后，获得至少两个不同 `task_id` 的成功观察。只有 summary/details 非空时才记录成功；失败始终记录。**静态文件检查：**`validate_existing` 加上 `src/trust_check.rs` 的硬性检查，会拒绝 bidi、零宽和不允许的控制字符、扩展密钥模式以及危险命令（针对根路径的 `rm -rf` 变体、`curl|sh`、`wget|sh`、`base64 -d|sh`、`mkfs`、`dd if=`、fork bomb）。警告不阻止晋级：`sudo`、`chmod 777`、`eval`、机器绝对路径（`/home/`、`/data/`、`C:\Users\`）及描述/步骤质量。警告记录在 `trust_evaluated.metadata.checks.static.warnings`。
+
+**LLM 审核：**配置了策展模型时，LLM 审核是硬门槛。可使用本地或在线模型，审核描述一致性、安全性和具体性；`SKILL.md` 作为数据置于分隔符之间。返回 approve/reject、理由和风险。模型错误或不可用时 fail-closed：记录 `trust_evaluated` 的 `verdict:"error"`，技能保持 `provisional`。出现新观察/文件变更、`protocol|url|model`（不含密钥）fingerprint 改变，或 `RUSTSPACE_TRUST_ERROR_COOLDOWN_MINUTES` 冷却期（默认 60 分钟）到期后重试。供应商错误会脱敏。设置 `trust_semantic=false` 或 `RUSTSPACE_TRUST_SEMANTIC=false` 可仅运行静态检查；配置 LLM 时默认启用语义审核。
+
+**可选模拟：**Evolution 设置中的 `trust_simulate`、环境变量 `RUSTSPACE_TRUST_SIMULATE` 或 CLI `evolve --trust --simulate` 可在静态检查和 LLM 批准后启用模拟。模型生成 `{task, steps, commands}` 计划；命令使用相同硬规则扫描（发现硬性问题时不经裁判直接拒绝），随后裁判验证计划是否遵循步骤且符合技能范围。命令绝不执行。无步骤的空计划会直接拒绝，不调用裁判；非 shell 技能可不提供命令。结果保存在 `trust_evaluated.metadata.checks.simulation`（`kind:"llm_simulation"`）。每个候选需两次模型调用；默认关闭。启用后，会对之前未模拟但已批准的候选重新评估一次。节流依据 `content_hash`、`through_obs_id` 和 `simulate_requested`。
+
+新技能和演进创建的技能从 `provisional` 开始；导入的 `trusted` 不会降级。失败会将非导入或曾晋级技能降级。`skill_events` 记录 `trust_evaluated`、`trust_promoted`、`trust_demoted`。Trust 不过滤搜索/MCP 结果，也不影响排序分数。搜索 API、MCP `search_skills`、CLI `search` 和仪表板结果提供 `trust_state`、`trust_successes`、`trust_failures`，仪表板显示 trust 徽标。
+
+`evolve --auto` 在 apply 后运行 trust 检查，每轮最多使用 12 次模型调用（`RUSTSPACE_TRUST_LLM_CALL_BUDGET`，默认 12），即使关闭 LLM 审核也包括模拟调用。超预算候选延后到下轮，且不消耗候选数量限制。手动 `evolve --trust` 无模型调用预算；`--limit N` 限制候选数。输出：`evolve trust: checked=N promoted=M rejected=R skipped=K deferred=D failed=F`。Deferred 不算错误；`failed>0` 时退出非零。
 
 自动流程保留全部门槛：`admit all` 绝不覆盖被拒绝的候选项，编写验证会在暂存之前执行。只有 `staged` 状态的操作会到达文件系统，因此自动流程是有界的应用，而不是无条件重写。
 
