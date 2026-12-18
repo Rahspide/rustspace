@@ -322,6 +322,16 @@
     "openVersion": "查看版本"
   },
   "evolution": {
+    "intervalLabel": "演进间隔",
+    "intervalHint": "下次运行时生效，无需重启。",
+    "intervalMinutes": "{{count}} 分钟",
+    "intervalHours": "{{count}} 小时",
+    "intervalSave": "保存",
+    "intervalSaving": "保存中…",
+    "intervalSaved": "已保存",
+    "intervalUnavailable": "不可用",
+    "intervalLoadError": "无法加载间隔，请重试。",
+    "intervalSaveError": "无法保存间隔，请重试。",
     "title": "演进审核",
     "refresh": "刷新",
     "failedToLoad": "加载演进审核数据失败",

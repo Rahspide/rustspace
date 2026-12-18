@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { isAxiosError } from 'axios';
 import {
   evolutionApi,
   type EvidenceRefPreview,
@@ -36,6 +37,86 @@ function JsonPreview({ value }: { value: unknown }) {
     <pre className="field-surface max-h-[320px] overflow-auto p-3 text-xs whitespace-pre-wrap">
       {JSON.stringify(value, null, 2)}
     </pre>
+  );
+}
+
+const INTERVAL_PRESETS = [5, 15, 30, 60, 120, 360, 720, 1440];
+
+function EvolutionIntervalControl() {
+  const { t } = useTranslation();
+  const [minutes, setMinutes] = useState<number | null>(null);
+  const [savedMinutes, setSavedMinutes] = useState<number | null>(null);
+  const [busy, setBusy] = useState(true);
+  const [saved, setSaved] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const updateInterval = async (save: boolean) => {
+    setBusy(true);
+    setError(null);
+    setSaved(false);
+    try {
+      const result = save && minutes !== null
+        ? await evolutionApi.setInterval(minutes)
+        : await evolutionApi.getInterval();
+      setMinutes(result.minutes);
+      setSavedMinutes(result.minutes);
+      setSaved(save);
+    } catch (err) {
+      const data = isAxiosError(err) ? err.response?.data : null;
+      const message = typeof data?.error === 'string' ? data.error : data?.message;
+      setError(typeof message === 'string' && message.trim()
+        ? message
+        : t(save ? 'evolution.intervalSaveError' : 'evolution.intervalLoadError'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  useEffect(() => { void updateInterval(false); }, []);
+
+  const options = [...new Set([...INTERVAL_PRESETS, ...(savedMinutes === null ? [] : [savedMinutes])])]
+    .sort((a, b) => a - b);
+
+  return (
+    <section className="panel-surface p-4 flex flex-wrap items-center gap-x-6 gap-y-3" aria-labelledby="evolution-interval-label" aria-busy={busy}>
+      <div className="min-w-0 flex-1 basis-64">
+        <label id="evolution-interval-label" htmlFor="evolution-interval" className="text-sm font-semibold">
+          {t('evolution.intervalLabel')}
+        </label>
+        <p id="evolution-interval-hint" className="text-xs text-muted mt-1">{t('evolution.intervalHint')}</p>
+      </div>
+      <div className="grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-3 sm:w-auto">
+        <select
+          id="evolution-interval"
+          className="field-surface min-h-10 px-3 py-2 text-sm disabled:opacity-50"
+          aria-describedby="evolution-interval-hint evolution-interval-status"
+          disabled={busy || minutes === null}
+          value={minutes ?? ''}
+          onChange={event => { setMinutes(Number(event.target.value)); setSaved(false); setError(null); }}
+        >
+          {minutes === null ? <option value="">{busy ? t('common.loading') : t('evolution.intervalUnavailable')}</option> : null}
+          {options.map(value => (
+            <option key={value} value={value}>
+              {value % 60 === 0
+                ? t('evolution.intervalHours', { count: value / 60 })
+                : t('evolution.intervalMinutes', { count: value })}
+            </option>
+          ))}
+        </select>
+        <button
+          type="button"
+          className="btn-outline-ink text-sm disabled:opacity-50"
+          disabled={busy || (minutes !== null && minutes === savedMinutes)}
+          onClick={() => void updateInterval(minutes !== null)}
+        >
+          {busy ? t(minutes === null ? 'common.loading' : 'evolution.intervalSaving')
+            : t(minutes === null ? 'common.retry' : 'evolution.intervalSave')}
+        </button>
+      </div>
+      <div id="evolution-interval-status" className={`w-full text-xs ${error ? 'text-danger' : 'text-accent'}`} role={error ? 'alert' : 'status'}>
+        {error || (saved ? t('evolution.intervalSaved') : '')}
+      </div>
+    </section>
   );
 }
 
@@ -243,6 +324,8 @@ export default function EvolutionPage() {
           {t('evolution.refresh')}
         </button>
       </div>
+
+      <EvolutionIntervalControl />
 
       <section className="metrics-row">
         <MetricCard label={t('evolution.openJobs')} value={summary.openJobs} hint={t('evolution.visibleJobs', { count: jobs.length })} />
