@@ -975,7 +975,7 @@
 .shell-controls select { padding: .4rem; font-size: .8rem; border-width: 1px; }
 .app-main { width: 100%; max-width: 1600px; margin: 0 auto; flex: 1; min-width: 0; }
 .app-footer { display: flex; justify-content: space-between; padding: 1rem 2rem; font-size: .7rem; color: var(--color-muted); border-top: 1px solid var(--color-border); }
-.page { padding: 1.75rem 2rem 2rem; display: grid; gap: 1.5rem; }
+.page { padding: 1.75rem 2rem 2rem; display: grid; grid-template-columns: minmax(0, 1fr); gap: 1.5rem; }
 .page-heading { display: flex; gap: 1rem; justify-content: space-between; align-items: center; flex-wrap: wrap; }
 .page-heading h1 { font-size: 1.8rem; }
 .eyebrow { font-family: var(--font-mono); font-size: .65rem; color: var(--color-muted); letter-spacing: .09em; text-transform: uppercase; margin-bottom: .35rem; }
@@ -1004,8 +1004,8 @@
 .health-grid dt { color: var(--color-muted); }
 .health-grid dd { font-family: var(--font-mono); text-align: right; overflow-wrap: anywhere; min-width: 0; }
 .skill-tools { display: flex; flex-wrap: wrap; gap: .75rem; align-items: end; }
-.control { display: grid; gap: .35rem; font-size: .75rem; color: var(--color-muted); }
-.control input, .control select { min-height: 40px; padding: .5rem .7rem; color: var(--color-ink); border-width: 1px; width: 100%; }
+.control { display: grid; align-content: start; min-width: 0; gap: .35rem; font-size: .75rem; color: var(--color-muted); }
+.control input, .control select { min-width: 0; min-height: 40px; padding: .5rem .7rem; font-size: inherit; line-height: 1.5; color: var(--color-ink); border-width: 1px; width: 100%; }
 .control.search { flex: 1; min-width: min(100%,260px); }
 .modal { max-width: min(560px,calc(100% - 2rem)); width: 100%; padding: 1.5rem; border: 1px solid var(--color-border-dark); background: var(--color-surface); color: var(--color-ink); border-radius: var(--radius); }
 .modal::backdrop { background: #0009; }
