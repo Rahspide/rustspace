@@ -13,12 +13,12 @@ The deployment directory contains these services and timers:
 | Unit | Function |
 |---|---|
 | `rustspace-index.service` / `.timer` | Run `rustspace index` periodically. |
-| `rustspace-evolve.service` | Run `evolve --auto --watch`; it authors and applies staged actions after the gates pass. It has no timer: the service loop sleeps `RUSTSPACE_EVOLVE_INTERVAL_MINUTES` between passes. |
+| `rustspace-evolve.service` | Run `evolve --auto --watch`; it authors and applies staged actions after the gates pass. It has no timer: the service loop reads the interval from `/data/openspace/rustspace-settings.json` (or its environment fallback) and rereads it while waiting. |
 | `rustspace-metrics.service` / `.timer` | Emit metrics and optional StatsD output. |
 | `rustspace-parity.service` / `.timer` | Run the parity harness against a configured baseline. |
 | `rustspace-dashboard-local.service` | Dashboard-only listener on its configured local address. |
 
-Inspect actual timer schedules with the unit files before enabling them. Do not start competing listeners on the same address. Index and evolution are separate units; the evolve service applies staged actions itself, so the index timer must not be used as an apply step. `deploy/rustspace-evolve.service` is `Type=simple` with `Restart=on-failure` and `RestartSec=10`: the loop owns its own cadence and does not need a timer activation.
+Change the interval in the dashboard's Evolution page or through `GET`/`PUT /api/v1/settings/evolution-interval` (Basic authentication follows the other `/api/v1` routes). The setting file is `/data/openspace/rustspace-settings.json` in production and is reread without restarting; environment variables provide fallback values. Inspect actual timer schedules with the unit files before enabling them. Do not start competing listeners on the same address. Index and evolution are separate units; the evolve service applies staged actions itself, so the index timer must not be used as an apply step. `deploy/rustspace-evolve.service` is `Type=simple` with `Restart=on-failure` and `RestartSec=10`: the loop owns its own cadence and does not need a timer activation.
 
 ## Metrics and parity
 

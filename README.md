@@ -18,7 +18,7 @@ RustSpace is a Rust service for developers who want to index, search, and review
 - Exposes skill search, task execution, task-result reporting, and skill repair over Streamable HTTP MCP.
 - Serves a dashboard for skills, runs, evidence, and evolution candidates; the bundle is about 700 KB.
 - Records task evidence and stages proposed skill changes for review; staged changes reach the filesystem through an explicit `evolve --apply`, or through the `evolve --auto` loop that runs the same gates and interval setting.
-- Provides CLI commands for indexing, searching, metrics, and evolution workflows.
+- Provides CLI commands for indexing, searching, metrics, and evolution workflows, including live dashboard control of the `evolve --auto --watch` interval and deterministic skill-trust verification.
 
 ## Requirements
 

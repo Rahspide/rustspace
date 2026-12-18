@@ -82,13 +82,14 @@ rustspace evolve --admit CANDIDATE_ID|all [--source-validated]
 rustspace evolve --apply ACTION_ID|all
 rustspace evolve --auto [--limit N]
 rustspace evolve --auto --watch
+rustspace evolve --trust
 ```
 
 `--limit N` sets the work limit (default 100). `--drain` retries stale analyses, drains intake and authors candidates into staging; it does not apply staged actions. `--admit ID|all` admits selected candidates. `--source-validated` is valid only with `--admit` and records the operator's source-validation assertion. `--apply ID|all` applies one or all staged actions; each success reports action, skill, generation, hash prefix, backup and active path. An empty apply selection prints that nothing is staged. Per-action apply failures go to stderr; if any action is refused, the command exits with an error after processing selections. The command requires exactly one operation mode; invalid combinations and missing values fail to stderr.
 
 `--auto` runs one pass in a fixed order: drain (retry/intake/authoring), `admit all`, drain again so the freshly admitted candidates get authored, then `apply all` over the `staged` actions. `--limit N` bounds both drain steps. A failing step or action is logged to stderr and the remaining steps still run; the pass then exits nonzero when any step failed. `--apply all` takes only `staged` actions, so a `failed` one stays for a manual `evolve --apply <id>`; when such actions exist the pass prints `evolve auto: failed actions=N (retry manually: evolve --apply <id>)`.
 
-`--auto --watch` runs the first pass immediately, prints `evolve auto: every <N> min`, then sleeps `RUSTSPACE_EVOLVE_INTERVAL_MINUTES` minutes and repeats. Failed steps are reported as `evolve auto: <N> step(s) failed; next pass in <N> min` and the loop continues. `--auto` is mutually exclusive with `--drain`, `--apply`, `--admit` and `--source-validated`; `--watch` requires `--auto`. `--watch` runs until interrupted and does not return an exit status.
+`--auto --watch` runs the first pass immediately, then waits for the configured interval in sleep chunks of at most 60 seconds. It rereads the setting while waiting: lowering it can start the next pass earlier, while raising it moves the pass later. Changes take effect without restarting; interval changes log `evolve auto: interval -> N min`. `--auto` runs trust evaluation after apply and prints `evolve trust: checked=N promoted=M rejected=R skipped=K failed=F`; failures make one-shot auto exit nonzero. `--trust` runs trust evaluation once and exits nonzero when `failed>0`. `--auto` is mutually exclusive with `--drain`, `--apply`, `--admit`, `--source-validated` and `--trust`; `--trust` is mutually exclusive with `--drain`, `--apply`, `--admit` and `--auto`. `--watch` requires `--auto` and runs until interrupted.
 
 ```sh
 rustspace evolve --drain --limit 20

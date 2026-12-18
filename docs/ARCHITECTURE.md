@@ -17,7 +17,7 @@ RustSpace is a Rust service with three independent SQLite stores, an indexer, MC
 | `skills` | Task execution, skill lookup, and validated fix operations. |
 | `trajectory`, `recording` | Task lifecycle and workflow recording. |
 | `llm`, `analysis` | Model requests and task-outcome analysis. |
-| `evolution`, `evolution_triage`, `evolution_authoring` | Intake, evidence policy, candidate authoring, validation, staging, and explicit apply. |
+| `evolution`, `evolution_triage`, `evolution_authoring`, `trust` | Intake, evidence policy, candidate authoring, validation, staging, apply, and deterministic provisional-to-trusted skill verification. |
 | `mcp` | Streamable HTTP MCP endpoints and tool dispatch. |
 | `dashboard` | Dashboard API, static files, search page, workflow/evidence views. |
 | `metrics` | Prometheus text and optional StatsD output. |
@@ -27,7 +27,7 @@ RustSpace is a Rust service with three independent SQLite stores, an indexer, MC
 
 `index.db` contains `docs`, `docs_fts`, `docs_body_fts`, `embeddings`, and index metadata. Indexing reads real skill files, updates these tables, then seeds missing `skill_records` in the legacy store so a new dashboard can display indexed skills. It does not replace existing registry rows.
 
-The legacy `skillrouter.db` contains the OpenSpace-compatible registry and related task/analysis data. `evidence.db` stores evolution jobs, evidence packets, candidates, decisions, validation, and actions. `schema/store.sql` and `schema/evidence.sql` define these stores; `index` provisions its own tables. `init` is idempotent provisioning, not a migration framework. Back up all three stores consistently with skill roots and evolution staging.
+The legacy `skillrouter.db` contains the OpenSpace-compatible registry and related task/analysis data. `evidence.db` stores evolution jobs, evidence packets, candidates, decisions, validation, and actions. The legacy `skill_events` stream records trust evaluation, promotion, and demotion as `trust_evaluated`, `trust_promoted`, and `trust_demoted`. `schema/store.sql` and `schema/evidence.sql` define these stores; `index` provisions its own tables. `init` is idempotent provisioning, not a migration framework. Back up all three stores consistently with skill roots and evolution staging.
 
 ## Data flow
 

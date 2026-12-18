@@ -17,7 +17,7 @@ RustSpace 是一项 Rust 服务，包含三个相互独立的 SQLite 存储、�
 | `skills` | 任务执行、技能查找和经过验证的修复操作。 |
 | `trajectory`、`recording` | 任务生命周期和工作流记录。 |
 | `llm`、`analysis` | 模型请求和任务结果分析。 |
-| `evolution`、`evolution_triage`、`evolution_authoring` | 接收、证据策略、候选编写、验证、暂存和显式应用。 |
+| `evolution`、`evolution_triage`、`evolution_authoring`、`trust` | 接收、证据策略、候选编写、验证、暂存、应用及 provisional→trusted 确定性验证。 |
 | `mcp` | 可流式传输的 HTTP MCP 端点和工具分派。 |
 | `dashboard` | 仪表板 API、静态文件、搜索页、工作流/证据视图。 |
 | `metrics` | Prometheus 文本和可选的 StatsD 输出。 |
@@ -27,7 +27,7 @@ RustSpace 是一项 Rust 服务，包含三个相互独立的 SQLite 存储、�
 
 `index.db` 包含 `docs`、`docs_fts`、`docs_body_fts`、`embeddings` 和索引元数据。索引过程读取实际技能文件、更新这些表，然后在旧版存储中补齐缺失的 `skill_records`，以便新仪表板显示已索引的技能。它不会替换现有注册表行。
 
-旧版 `skillrouter.db` 包含兼容 OpenSpace 的注册表及相关任务/分析数据。`evidence.db` 存储演进任务、证据包、候选项、决策、验证和操作。`schema/store.sql` 和 `schema/evidence.sql` 定义这些存储；`index` 会配置自己的表。`init` 是幂等的架构配置操作，不是迁移框架。要一致地备份这三个存储、技能根目录和演进暂存数据。
+旧版 `skillrouter.db` 包含兼容 OpenSpace 的注册表及相关任务/分析数据。`evidence.db` 存储演进任务、证据包、候选项、决策、验证和操作。legacy `skill_events` 流通过 `trust_evaluated`、`trust_promoted` 和 `trust_demoted` 记录信任评估、晋级和降级。`schema/store.sql` 和 `schema/evidence.sql` 定义这些存储；`index` 会配置自己的表。`init` 是幂等的架构配置操作，不是迁移框架。要一致地备份这三个存储、技能根目录和演进暂存数据。
 
 ## 数据流
 

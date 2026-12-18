@@ -21,7 +21,15 @@ The manual path keeps each step under operator control: `evolve --drain` retries
 
 `evolve --auto [--limit N]` runs one pass in a fixed order: drain (retry/intake/authoring), `admit all`, drain again so the freshly admitted candidates get authored, then `apply all` over the `staged` actions. `--limit N` bounds both drain steps. A failing step is logged and the remaining steps still run; one-shot `--auto` exits nonzero when any step or apply failed. `--apply all` takes only `staged` actions, so a `failed` action stays for a manual `evolve --apply <id>` and the pass reports `evolve auto: failed actions=N (retry manually: evolve --apply <id>)`.
 
-`evolve --auto --watch` runs the first pass immediately, then waits `RUSTSPACE_EVOLVE_INTERVAL_MINUTES` minutes and repeats. Errors are logged and the loop continues. `--auto` cannot be combined with `--drain`, `--apply`, `--admit` or `--source-validated`; `--watch` requires `--auto`.
+`evolve --auto --watch` runs the first pass immediately, then waits for the configured interval. The dashboard Evolution page can set it without a restart; the setting applies to the next pass. `evolve --trust` runs trust evaluation once (see Trust below). Errors are logged and the watch loop continues. `--auto` cannot be combined with `--drain`, `--apply`, `--admit`, `--source-validated` or `--trust`; `--watch` requires `--auto`.
+
+## Skill trust
+
+New and evolution-created skills start `provisional`; imported skills already marked `trusted` are not demoted by this process. A provisional skill becomes a promotion candidate after at least two successful observations from distinct `task_id` values since its most recent failure. Success observations are recorded only when the report has a non-empty summary/details; failures are always recorded. The deterministic evaluator validates the current `SKILL.md` with the same `validate_existing` checks used for authored actions. A valid file promotes the skill to `trusted`; an absent or invalid file leaves it `provisional`. This uses no LLM call.
+
+Evaluation and promotion are recorded as `trust_evaluated` and `trust_promoted` in `skill_events`; rejected evaluations include a reason. A failure reported through `report_task_result` demotes a non-imported or previously promoted trusted skill to `provisional` and records `trust_demoted`. Evaluation repeats only after a new observation or file change, using `through_obs_id` and the content SHA-256 to throttle repeats; each pass considers at most 20 candidates. Trust does not filter search ranking or MCP results.
+
+`evolve --auto` evaluates trust after apply and prints `evolve trust: checked=N promoted=M rejected=R skipped=K failed=F`; evaluator failures make auto fail. `evolve --trust` performs the check once and exits nonzero when `failed>0`.
 
 The autonomous path keeps the gates: `admit all` never overrides a refused candidate, and authoring validation runs before anything is staged. Only a `staged` action reaches the filesystem, so an auto pass is a bounded apply, not an unconditional rewrite.
 

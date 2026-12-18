@@ -13,7 +13,7 @@
 | 服务单元 | 功能 |
 |---|---|
 | `rustspace-index.service` / `.timer` | 定期运行 `rustspace index`。 |
-| `rustspace-evolve.service` | 运行 `evolve --auto --watch`；在门槛通过后编写并应用暂存操作。没有定时器：服务循环在两次流程之间等待 `RUSTSPACE_EVOLVE_INTERVAL_MINUTES`。 |
+| `rustspace-evolve.service` | 运行 `evolve --auto --watch`；在门槛通过后编写并应用暂存操作。没有定时器：服务循环读取 `/data/openspace/rustspace-settings.json`（或环境回退值），并在等待时重新读取。 |
 | `rustspace-metrics.service` / `.timer` | 输出指标及可选的 StatsD 数据。 |
 | `rustspace-parity.service` / `.timer` | 针对已配置的基线运行一致性测试框架。 |
 | `rustspace-dashboard-local.service` | 在其配置的本地地址上仅运行仪表板监听器。 |
@@ -36,7 +36,7 @@
 
 ## 服务单元清单与计划
 
-已提交的服务单元只是模板，不会自行安装。复制到服务管理器前，检查每个服务的 `ExecStart`、环境、用户和路径。定时器定义在 `deploy/` 中；演进服务没有定时器，因为 `evolve --auto --watch` 自行控制流程节奏：
+可在仪表板 Evolution 页面或通过 `GET`/`PUT /api/v1/settings/evolution-interval` 更新间隔（Basic 身份验证与其他 `/api/v1` 路由相同）；生产设置文件位于 `/data/openspace/rustspace-settings.json`，无需重启即可生效。已提交的服务单元只是模板，不会自行安装。复制到服务管理器前，检查每个服务的 `ExecStart`、环境、用户和路径。定时器定义在 `deploy/` 中；演进服务没有定时器，因为 `evolve --auto --watch` 自行控制流程节奏：
 
 | 定时器 | 服务单元中的计划 | 服务操作 |
 |---|---|---|

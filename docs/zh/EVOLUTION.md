@@ -15,13 +15,21 @@
 7. **回滚。** 停止写入程序后恢复记录的文件备份，再协调注册表和证据版本谱系。只恢复文件不会回滚数据库记录。要完整回滚，应恢复一致的数据库和文件快照，再重建索引。
 8. **重试分析。** 过期或失败的分析行可由 `evolve --drain` 再次处理；原始任务报告仍会保留。模型失败会明确报告，不会静默晋级。
 
+## 流程间隔
+
+间隔保存在 `<evolution_root>/../rustspace-settings.json` 的 `evolve_interval_minutes` 键中，范围为 1..=525600 分钟。可在仪表板 Evolution 页面或通过 `GET`/`PUT /api/v1/settings/evolution-interval` 修改；优先级依次为文件、`RUSTSPACE_EVOLVE_INTERVAL_MINUTES`/`SKILLROUTER_EVOLVE_INTERVAL_MINUTES`、默认 30 分钟。单独运行 `evolve --auto` 只执行一次；`--auto --watch` 会在睡眠期间重新读取间隔。
+
 ## 手动与自动流程
 
 手动流程让每个步骤都由操作员控制：`evolve --drain` 重试过期分析、清空接收队列并编写已准入候选项；`evolve --admit ID|all` 为已暂停的候选项重新打开准入；`evolve --apply ID|all` 将暂存内容写入活动技能文件。每条命令都是一次独立决策。
 
 `evolve --auto [--limit N]` 按固定顺序执行一次流程：drain（重试/接收/编写）、`admit all`、再次 drain 以便编写刚准入的候选项，然后对 `staged` 状态的操作执行 `apply all`。`--limit N` 限制两个 drain 步骤。任一步骤失败会记录日志，其余步骤继续执行；单次 `--auto` 在任一步骤或应用失败时以非零状态退出。`--apply all` 只取 `staged` 状态的操作，因此 `failed` 状态的操作会留给手动 `evolve --apply <id>`，流程会打印 `evolve auto: failed actions=N (retry manually: evolve --apply <id>)`。
 
-`evolve --auto --watch` 立即执行第一次流程，然后等待 `RUSTSPACE_EVOLVE_INTERVAL_MINUTES` 分钟并重复。错误会记录日志，循环继续。`--auto` 不能与 `--drain`、`--apply`、`--admit` 或 `--source-validated` 组合；`--watch` 需要 `--auto`。
+`evolve --auto --watch` 立即执行第一次流程，然后按配置的间隔重复。可在仪表板 Evolution 页面更改间隔，无需重启，下次流程生效。错误会记录日志，循环继续。`--auto` 不能与 `--drain`、`--apply`、`--admit`、`--source-validated` 或 `--trust` 组合；`--watch` 需要 `--auto`。
+
+## 技能信任状态
+
+新技能和演进创建的技能从 `provisional` 开始；已导入且为 `trusted` 的技能不会被降级。技能需在最近一次失败后，获得至少两个不同 `task_id` 的成功观察，才成为晋级候选。只有 summary/details 非空时才记录成功观察；失败始终记录。确定性检查通过 `validate_existing` 验证 `SKILL.md`，不调用 LLM。通过后设为 `trusted`；文件缺失或验证失败则保持 `provisional`。`skill_events` 记录 `trust_evaluated`、`trust_promoted` 和 `trust_demoted`。任务报告失败会将非导入或曾晋级的技能降级。仅在新观察或文件改变时重新评估，每次最多处理 20 个候选。搜索排序和 MCP 结果不按 trust 过滤。
 
 自动流程保留全部门槛：`admit all` 绝不覆盖被拒绝的候选项，编写验证会在暂存之前执行。只有 `staged` 状态的操作会到达文件系统，因此自动流程是有界的应用，而不是无条件重写。
 
