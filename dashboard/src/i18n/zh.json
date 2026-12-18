@@ -1,4 +1,13 @@
 {
+  "trust": {
+    "trusted": "已验证",
+    "provisional": "待验证",
+    "successes": "成功：{{count}}",
+    "failures": "失败：{{count}}",
+    "trustedHint": "技能已验证：成功使用 {{count}} 次",
+    "trustedUnknownHint": "已验证的技能",
+    "provisionalHint": "候选技能，尚未验证"
+  },
   "nav": {
     "dashboard": "总览",
     "evolution": "演进",

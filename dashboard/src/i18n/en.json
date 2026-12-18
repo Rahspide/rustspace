@@ -1,4 +1,13 @@
 {
+  "trust": {
+    "trusted": "Trusted",
+    "provisional": "Provisional",
+    "successes": "successes: {{count}}",
+    "failures": "failures: {{count}}",
+    "trustedHint": "Skill verified: {{count}} successful uses",
+    "trustedUnknownHint": "Verified skill",
+    "provisionalHint": "Candidate skill, not yet verified"
+  },
   "nav": {
     "dashboard": "Overview",
     "evolution": "Evolution",

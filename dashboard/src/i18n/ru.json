@@ -1,4 +1,13 @@
 {
+  "trust": {
+    "trusted": "Проверен",
+    "provisional": "Кандидат",
+    "successes": "успехов: {{count}}",
+    "failures": "провалов: {{count}}",
+    "trustedHint": "Навык проверен: {{count}} успешных применений",
+    "trustedUnknownHint": "Навык проверен",
+    "provisionalHint": "Навык-кандидат, ещё не проверен"
+  },
   "nav": {
     "dashboard": "Обзор",
     "skills": "Навыки",

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { skillsApi, type Skill, type SkillStats } from '../api';
+import SkillTrustBadge from '../components/SkillTrustBadge';
 import EmptyState from '../components/EmptyState';
 import MetricCard from '../components/MetricCard';
 import { formatDate } from '../utils/format';
@@ -104,7 +105,7 @@ export default function SkillsPage() {
           <div className="panel-heading"><h2>{t('skills.catalog')}</h2><span className="text-xs text-muted font-mono">{t('skills.loadedClasses', { count: filteredClasses.length })}</span></div>
           <div className="table-scroll"><table className="data-table"><thead><tr><th>{t('skills.skill')}</th><th>{t('skillDetail.versions')}</th><th className="secondary-column">{t('skills.selections')}</th><th className="secondary-column">{t('drawer.lastUpdated')}</th><th className="number">{t('skills.bestScore')}</th></tr></thead><tbody>
           {filteredClasses.map(skillClass => <tr key={skillClass.class_id}>
-            <td><Link className="skill-link" to={`/skills/${encodeURIComponent(skillClass.representative.skill_id)}`}>{skillClass.representative.name}</Link><p className="table-description">{skillClass.representative.description || t('skills.noClassDescription')}</p><div className="flex flex-wrap gap-1 mt-2">{[...skillClass.origins, ...skillClass.tags.slice(0, 5)].map((tag, index) => <span className="tag" key={`${tag}-${index}`}>{tag}</span>)}{skillClass.tags.length > 5 && <span className="tag">{t('common.tags', { count: skillClass.tags.length - 5 })}</span>}</div></td>
+            <td><Link className="skill-link" to={`/skills/${encodeURIComponent(skillClass.representative.skill_id)}`}>{skillClass.representative.name}</Link><p className="table-description">{skillClass.representative.description || t('skills.noClassDescription')}</p><div className="flex flex-wrap gap-1 mt-2">{skillClass.versions.every(version => version.trust_state === skillClass.representative.trust_state) && <SkillTrustBadge skill={{ trust_state: skillClass.representative.trust_state }} />}{[...skillClass.origins, ...skillClass.tags.slice(0, 5)].map((tag, index) => <span className="tag" key={`${tag}-${index}`}>{tag}</span>)}{skillClass.tags.length > 5 && <span className="tag">{t('common.tags', { count: skillClass.tags.length - 5 })}</span>}</div></td>
             <td><span className="font-mono">{skillClass.version_count}</span><div className="text-xs text-muted mt-1">{t('skills.active', { count: skillClass.active_count })}</div></td>
             <td className="secondary-column font-mono">{skillClass.total_selections}</td><td className="secondary-column font-mono text-xs text-muted">{formatDate(skillClass.latest_updated)}</td><td className="number text-primary">{skillClass.best_score.toFixed(1)}</td>
           </tr>)}

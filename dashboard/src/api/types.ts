@@ -52,6 +52,9 @@ export interface SkillLineageMeta {
 }
 
 export interface SkillLineageNode {
+  trust_state?: 'trusted' | 'provisional' | null;
+  trust_successes?: number | null;
+  trust_failures?: number | null;
   skill_id: string;
   name: string;
   description: string;
@@ -85,6 +88,9 @@ export interface SkillSource {
 }
 
 export interface Skill {
+  trust_state?: 'trusted' | 'provisional' | null;
+  trust_successes?: number | null;
+  trust_failures?: number | null;
   skill_id: string;
   name: string;
   description: string;
@@ -124,6 +130,7 @@ export interface SkillDetail extends Skill {
 }
 
 export interface SkillStats {
+  by_trust_state?: Record<string, number>;
   total_skills: number;
   total_skills_all: number;
   by_category: Record<string, number>;
