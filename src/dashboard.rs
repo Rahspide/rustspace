@@ -2534,11 +2534,14 @@ async fn put_llm_setting(
 ) -> Result<Json<Value>, ApiError> {
     let patch = parse_llm_patch(&body)?;
     let path = crate::evolution::settings_path(&state.cfg.evolution_root);
-    crate::evolution::apply_llm_patch(&path, &patch).map_err(|err| {
-        ApiError::new(
+    crate::evolution::apply_llm_patch(&state.cfg, &path, &patch).map_err(|err| match err {
+        crate::evolution::LlmPatchError::KeyRequiredForNewUrl => {
+            ApiError::new(StatusCode::BAD_REQUEST, "key_required_for_new_url")
+        }
+        crate::evolution::LlmPatchError::Io(err) => ApiError::new(
             StatusCode::INTERNAL_SERVER_ERROR,
             format!("cannot write settings: {err}"),
-        )
+        ),
     })?;
     Ok(Json(llm_settings_payload(&state.cfg)))
 }
@@ -2547,15 +2550,6 @@ struct LlmTestResult {
     ok: bool,
     latency_ms: Option<u64>,
     error: Option<String>,
-}
-
-/// Never echo the key: a misbehaving endpoint could put it in an error body.
-fn redact_key(message: &str, key: &str) -> String {
-    if key.is_empty() {
-        message.to_string()
-    } else {
-        message.replace(key, "[REDACTED]")
-    }
 }
 
 /// One tiny completion against the effective settings, bounded to 20 s. The
@@ -2581,7 +2575,7 @@ fn check_llm_connection(cfg: &Config) -> LlmTestResult {
             "Reply OK.",
         )
         .map(|_| started.elapsed().as_millis() as u64)
-        .map_err(|error| redact_key(&format!("{error}"), &key));
+        .map_err(|error| crate::llm::redact_key(&format!("{error}"), &key));
         let _ = tx.send(outcome);
     });
     match rx.recv_timeout(std::time::Duration::from_secs(20)) {
@@ -6506,10 +6500,10 @@ mod tests {
         assert!(!raw.contains(secret), "GET response leaked the key: {raw}");
 
         // Null/blank resets the file override; key survives until clear_key.
+        // The URL stays, so no new key is needed.
         let reset = json!({
             "provider": null,
             "protocol": "",
-            "url": null,
             "model": "",
             "trust_semantic": null,
             "trust_simulate": null,
@@ -6519,10 +6513,13 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body["provider"], Value::Null);
         assert_eq!(body["protocol"], "openai");
-        assert_eq!(body["url"], "");
+        assert_eq!(body["url"], "https://example.test/v1");
         assert_eq!(body["model"], "");
         assert_eq!(body["key_configured"], true);
-        assert_eq!(body["trust_semantic"], false);
+        assert_eq!(
+            body["trust_semantic"], true,
+            "default follows configured url"
+        );
         assert_eq!(body["trust_simulate"], false);
 
         // A blank key leaves the stored key alone.
@@ -6531,15 +6528,46 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body["key_configured"], true);
         assert!(!raw.contains(secret));
+
+        // Changing the URL without a key or clear_key is refused: the stored
+        // key belonged to the old endpoint.
         let (status, body, _) = settings_call(
             &app,
             "PUT",
             uri,
-            Some(json!({"clear_key": true}).to_string()),
+            Some(json!({"url": "https://changed.test/v1"}).to_string()),
         )
         .await;
-        assert_eq!(status, StatusCode::OK);
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body["error"], "key_required_for_new_url");
+
+        // A new URL with a key is accepted.
+        let (status, body, raw) = settings_call(
+            &app,
+            "PUT",
+            uri,
+            Some(json!({"url": "https://changed.test/v1", "key": "second-secret"}).to_string()),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["url"], "https://changed.test/v1");
+        assert_eq!(body["key_configured"], true);
+        assert!(!raw.contains("second-secret"));
+
+        // clear_key is an explicit keyless choice; the file holds an empty key.
+        let (status, body, _) = settings_call(
+            &app,
+            "PUT",
+            uri,
+            Some(json!({"url": "https://keyless.test/v1", "clear_key": true}).to_string()),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["url"], "https://keyless.test/v1");
         assert_eq!(body["key_configured"], false);
+        let raw_file: Value =
+            serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(raw_file["llm_key"], "");
 
         // The interval written earlier (or later) shares the file and survives.
         let (status, _, _) = settings_call(
@@ -6653,7 +6681,10 @@ mod tests {
             &app,
             "PUT",
             uri,
-            Some(json!({"url": format!("http://{closed_addr}"), "model": "m"}).to_string()),
+            Some(
+                json!({"url": format!("http://{closed_addr}"), "model": "m", "clear_key": true})
+                    .to_string(),
+            ),
         )
         .await;
         assert_eq!(status, StatusCode::OK);

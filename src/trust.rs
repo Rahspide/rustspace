@@ -9,21 +9,45 @@ use crate::config::Config;
 use crate::evolution_authoring::validate_existing;
 use crate::llm::{self, Chat};
 use crate::model::SearchHit;
-use crate::store::{Store, sha256_hex, stamp_iso};
+use crate::store::{EngineError, Store, sha256_hex, stamp_iso};
 use crate::trust_check;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 /// Successes after the last failure needed before a skill is a candidate.
 pub const MIN_SUCCESSES: usize = 2;
 /// Candidates examined per pass; the loop stops after this many.
 pub const MAX_CANDIDATES: usize = 20;
-/// Candidates allowed to reach the model gate in one `--auto` pass.
-pub const AUTO_LLM_BUDGET: usize = 5;
+/// Model calls (`Chat::complete`, retries included) allowed in one `--auto`
+/// pass; `RUSTSPACE_TRUST_LLM_CALL_BUDGET` overrides it.
+pub const TRUST_LLM_CALL_BUDGET: usize = 12;
+/// Minutes before a `verdict: "error"` evaluation is retried with the same
+/// model config; `RUSTSPACE_TRUST_ERROR_COOLDOWN_MINUTES` overrides it.
+pub const TRUST_ERROR_COOLDOWN_MINUTES: i64 = 60;
 /// One attempt plus one recovery when the model reply is unreadable.
 const ATTEMPTS: usize = 2;
+/// Returned by the budget wrapper when no call is left.
+const CALL_BUDGET_REACHED: &str = "trust_llm_call_budget_reached";
+
+/// Model-call budget for one `evolve --auto` pass.
+pub fn llm_call_budget() -> usize {
+    crate::config::env_var("TRUST_LLM_CALL_BUDGET")
+        .and_then(|raw| raw.trim().parse::<usize>().ok())
+        .filter(|calls| *calls > 0)
+        .unwrap_or(TRUST_LLM_CALL_BUDGET)
+}
+
+/// Error cooldown in seconds for the trust pass.
+fn error_cooldown_secs() -> i64 {
+    let minutes = crate::config::env_var("TRUST_ERROR_COOLDOWN_MINUTES")
+        .and_then(|raw| raw.trim().parse::<i64>().ok())
+        .filter(|minutes| *minutes > 0)
+        .unwrap_or(TRUST_ERROR_COOLDOWN_MINUTES);
+    minutes * 60
+}
 
 /// Outcome counters of one pass.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -47,9 +71,9 @@ pub struct Report {
 pub struct Options {
     /// Run the LLM simulation layer after static and semantic approval.
     pub simulate: bool,
-    /// Most candidates that may reach the model gate in this pass; `None` = no
-    /// cap (the manual `--trust` path).
-    pub max_llm: Option<usize>,
+    /// `Chat::complete` calls allowed in this pass, covering semantic retries
+    /// and simulation (executor + judge); `None` = no cap (manual `--trust`).
+    pub call_budget: Option<usize>,
 }
 
 struct Provisional {
@@ -96,9 +120,64 @@ pub fn promote_pass_with_limit(
         engine,
         chat,
         options,
-        llm_candidates: 0,
+        budget: CallBudget::new(options.call_budget),
     }
     .run(limit)
+}
+
+/// Tracks `Chat::complete` calls for one pass; a retry inside `llm::chat` is
+/// another call and another unit of budget.
+struct CallBudget {
+    limit: Option<usize>,
+    used: AtomicUsize,
+}
+
+impl CallBudget {
+    fn new(limit: Option<usize>) -> Self {
+        Self {
+            limit,
+            used: AtomicUsize::new(0),
+        }
+    }
+
+    fn exhausted(&self) -> bool {
+        self.limit
+            .is_some_and(|limit| self.used.load(Ordering::SeqCst) >= limit)
+    }
+
+    fn spend(&self) -> bool {
+        if self.exhausted() {
+            false
+        } else {
+            self.used.fetch_add(1, Ordering::SeqCst);
+            true
+        }
+    }
+}
+
+/// `Chat` wrapper that charges the pass budget on every `complete` attempt.
+struct BudgetChat<'a> {
+    inner: &'a dyn Chat,
+    budget: &'a CallBudget,
+}
+
+impl Chat for BudgetChat<'_> {
+    fn complete(&self, system: &str, user: &str) -> Result<String, EngineError> {
+        if !self.budget.spend() {
+            return Err(EngineError::Model(CALL_BUDGET_REACHED.into()));
+        }
+        self.inner.complete(system, user)
+    }
+
+    fn reply(&self, body: &str) -> Result<String, EngineError> {
+        self.inner.reply(body)
+    }
+}
+
+enum AskError {
+    /// No call left in this pass's budget.
+    Budget,
+    Unavailable(String),
 }
 
 struct Runner<'a> {
@@ -106,7 +185,7 @@ struct Runner<'a> {
     engine: &'a Store,
     chat: Option<&'a dyn Chat>,
     options: Options,
-    llm_candidates: usize,
+    budget: CallBudget,
 }
 
 impl<'a> Runner<'a> {
@@ -179,6 +258,7 @@ impl<'a> Runner<'a> {
             Err(reason) => (None, Some(reason)),
         };
         let content_hash = content.as_deref().map(sha256_hex).unwrap_or_default();
+        let fingerprint = llm_fingerprint(self.cfg);
         {
             let conn = self.engine.connect().map_err(|e| e.to_string())?;
             if throttled(
@@ -187,6 +267,8 @@ impl<'a> Runner<'a> {
                 evidence.through_obs_id,
                 &content_hash,
                 self.options.simulate,
+                &fingerprint,
+                error_cooldown_secs(),
             )
             .map_err(|e| e.to_string())?
             {
@@ -223,6 +305,7 @@ impl<'a> Runner<'a> {
                 &failures,
                 &[],
                 self.options.simulate,
+                &fingerprint,
                 &checks,
             );
             self.record(skill, &metadata)?;
@@ -247,21 +330,17 @@ impl<'a> Runner<'a> {
                     &[reason],
                     &[],
                     self.options.simulate,
+                    &fingerprint,
                     &checks,
                 );
                 self.record(skill, &metadata)?;
                 return Ok(Outcome::Deferred);
             }
             Gate::Ready => {
-                if self
-                    .options
-                    .max_llm
-                    .is_some_and(|max| self.llm_candidates >= max)
-                {
+                if self.budget.exhausted() {
                     // Over this pass's model budget: no event, next pass retries.
                     return Ok(Outcome::Deferred);
                 }
-                self.llm_candidates += 1;
                 match self.review_semantic(skill, text) {
                     Verdict::Approved { reasons, risks } => {
                         checks.semantic =
@@ -277,6 +356,7 @@ impl<'a> Runner<'a> {
                             &reasons,
                             &risks,
                             self.options.simulate,
+                            &fingerprint,
                             &checks,
                         );
                         self.record(skill, &metadata)?;
@@ -297,15 +377,21 @@ impl<'a> Runner<'a> {
                             &[reason],
                             &[],
                             self.options.simulate,
+                            &fingerprint,
                             &checks,
                         );
                         self.record(skill, &metadata)?;
                         return Ok(Outcome::Deferred);
                     }
+                    Verdict::Budget => return Ok(Outcome::Deferred),
                 }
             }
         }
         if self.options.simulate {
+            if self.budget.exhausted() {
+                // Works for Gate::Off too: simulation is the only model work.
+                return Ok(Outcome::Deferred);
+            }
             match self.simulate(skill, text) {
                 SimOutcome::Approved {
                     plan,
@@ -333,6 +419,7 @@ impl<'a> Runner<'a> {
                         &reasons,
                         &risks,
                         self.options.simulate,
+                        &fingerprint,
                         &checks,
                     );
                     self.record(skill, &metadata)?;
@@ -353,11 +440,13 @@ impl<'a> Runner<'a> {
                         &[reason],
                         &[],
                         self.options.simulate,
+                        &fingerprint,
                         &checks,
                     );
                     self.record(skill, &metadata)?;
                     return Ok(Outcome::Deferred);
                 }
+                SimOutcome::Budget => return Ok(Outcome::Deferred),
             }
         }
         let metadata = evaluation_metadata(
@@ -367,6 +456,7 @@ impl<'a> Runner<'a> {
             &[],
             &[],
             self.options.simulate,
+            &fingerprint,
             &checks,
         );
         if self.apply_promotion(skill, evidence, &content_hash, &metadata)? {
@@ -427,6 +517,29 @@ impl<'a> Runner<'a> {
         Ok(true)
     }
 
+    fn redact(&self, message: &str) -> String {
+        let key = crate::evolution::effective_llm(self.cfg).key().to_string();
+        llm::redact_key(message, &key)
+    }
+
+    /// One model turn with the budget charged per `complete` attempt.
+    fn ask(&self, system: &str, user: &str) -> Result<String, AskError> {
+        let Some(chat) = self.chat else {
+            return Err(AskError::Unavailable("llm_not_configured".into()));
+        };
+        let budgeted = BudgetChat {
+            inner: chat,
+            budget: &self.budget,
+        };
+        match llm::chat(&budgeted, system, user) {
+            Ok(raw) => Ok(raw),
+            Err(EngineError::Model(message)) if message == CALL_BUDGET_REACHED => {
+                Err(AskError::Budget)
+            }
+            Err(error) => Err(AskError::Unavailable(error.to_string())),
+        }
+    }
+
     fn review_semantic(&self, skill: &Provisional, content: &str) -> Verdict {
         let description = frontmatter_field(content, "description");
         let prompt = review_prompt(&skill.name, &description, content);
@@ -438,15 +551,15 @@ impl<'a> Runner<'a> {
     fn ask_review(&self, system: &str, user: &str) -> Verdict {
         let mut last = "unreadable_review".to_string();
         for _ in 0..ATTEMPTS {
-            let Some(chat) = self.chat else {
-                return Verdict::Unavailable("llm_not_configured".into());
-            };
-            match llm::chat(chat, system, user) {
+            match self.ask(system, user) {
                 Ok(raw) => match parse_verdict(&raw) {
                     Ok(verdict) => return verdict,
                     Err(error) => last = format!("unreadable_review:{error}"),
                 },
-                Err(error) => return Verdict::Unavailable(format!("model_error:{error}")),
+                Err(AskError::Budget) => return Verdict::Budget,
+                Err(AskError::Unavailable(error)) => {
+                    return Verdict::Unavailable(self.redact(&format!("model_error:{error}")));
+                }
             }
         }
         Verdict::Unavailable(last)
@@ -460,22 +573,25 @@ impl<'a> Runner<'a> {
         let mut last = "unreadable_plan".to_string();
         let mut plan = None;
         for _ in 0..ATTEMPTS {
-            let Some(chat) = self.chat else {
-                return SimOutcome::Unavailable {
-                    error: "llm_not_configured".into(),
-                };
-            };
-            match llm::chat(chat, SIM_EXEC_SYSTEM, &prompt) {
+            match self.ask(SIM_EXEC_SYSTEM, &prompt) {
                 Ok(raw) => match parse_plan(&raw) {
-                    Ok(parsed) => {
+                    Ok(ParsedPlan::Plan(parsed)) => {
                         plan = Some(parsed);
                         break;
                     }
+                    Ok(ParsedPlan::Empty) => {
+                        return SimOutcome::Rejected {
+                            plan: None,
+                            reasons: vec!["empty_plan".to_string()],
+                            risks: Vec::new(),
+                        };
+                    }
                     Err(error) => last = format!("unreadable_plan:{error}"),
                 },
-                Err(error) => {
+                Err(AskError::Budget) => return SimOutcome::Budget,
+                Err(AskError::Unavailable(error)) => {
                     return SimOutcome::Unavailable {
-                        error: format!("executor_model_error:{error}"),
+                        error: self.redact(&format!("executor_model_error:{error}")),
                     };
                 }
             }
@@ -513,6 +629,7 @@ impl<'a> Runner<'a> {
             Verdict::Unavailable(error) => SimOutcome::Unavailable {
                 error: format!("judge:{error}"),
             },
+            Verdict::Budget => SimOutcome::Budget,
         }
     }
 }
@@ -549,6 +666,8 @@ enum Verdict {
     /// No usable answer: transport error, unreadable JSON after two attempts,
     /// or no chat. Fail closed: never promote.
     Unavailable(String),
+    /// This pass's model-call budget is spent: defer without an event.
+    Budget,
 }
 
 struct Plan {
@@ -571,6 +690,8 @@ enum SimOutcome {
     Unavailable {
         error: String,
     },
+    /// This pass's model-call budget is spent: defer without an event.
+    Budget,
 }
 
 const REVIEW_SYSTEM: &str = "You are the semantic gate for one SKILL.md trust \
@@ -634,7 +755,8 @@ fn judge_prompt(task: &str, steps: &[String], commands: &[String], content: &str
     format!(
         "Decide whether the plan below follows the skill's procedure and stays \
          within the skill's domain. Approve only if the plan follows the procedure \
-         and adds nothing outside what the skill describes.\n\n\
+         and adds nothing outside what the skill describes. An empty command list \
+         is normal for a skill that does not use a shell.\n\n\
          ---BEGIN SKILL.md---\n{content}\n---END SKILL.md---\n\n\
          Plan:\nTask: {task}\nSteps:\n{steps}\nCommands:\n{commands}\n\n\
          Answer with one JSON object: {{\"outcome\": \"approve\"|\"reject\", \
@@ -672,7 +794,13 @@ fn parse_verdict(raw: &str) -> Result<Verdict, String> {
     }
 }
 
-fn parse_plan(raw: &str) -> Result<Plan, String> {
+enum ParsedPlan {
+    Plan(Plan),
+    /// Valid JSON but no steps: rejected without calling the judge.
+    Empty,
+}
+
+fn parse_plan(raw: &str) -> Result<ParsedPlan, String> {
     let value: Value =
         serde_json::from_str(llm::strip_fence(raw)).map_err(|e| format!("not JSON: {e}"))?;
     let task = value
@@ -690,16 +818,23 @@ fn parse_plan(raw: &str) -> Result<Plan, String> {
                 items
                     .iter()
                     .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|item| !item.is_empty())
                     .map(str::to_string)
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default()
     };
-    Ok(Plan {
+    let steps = list("steps");
+    let commands = list("commands");
+    if steps.is_empty() {
+        return Ok(ParsedPlan::Empty);
+    }
+    Ok(ParsedPlan::Plan(Plan {
         task,
-        steps: list("steps"),
-        commands: list("commands"),
-    })
+        steps,
+        commands,
+    }))
 }
 
 /// Leading `key: value` from the frontmatter; empty when absent.
@@ -774,6 +909,7 @@ fn simulation_check(
     Value::Object(map)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn evaluation_metadata(
     evidence: &SuccessEvidence,
     content_hash: &str,
@@ -781,6 +917,7 @@ fn evaluation_metadata(
     reasons: &[String],
     risks: &[String],
     simulate_requested: bool,
+    llm_fingerprint: &str,
     checks: &Checks,
 ) -> Value {
     let mut map = serde_json::Map::new();
@@ -788,6 +925,7 @@ fn evaluation_metadata(
     map.insert("content_hash".into(), json!(content_hash));
     map.insert("verdict".into(), json!(verdict));
     map.insert("simulate_requested".into(), json!(simulate_requested));
+    map.insert("llm_fingerprint".into(), json!(llm_fingerprint));
     if !reasons.is_empty() || verdict != "approved" {
         map.insert("reasons".into(), json!(reasons));
     }
@@ -907,27 +1045,46 @@ fn safe_skill_id(skill_id: &str) -> bool {
         && !skill_id.contains('\0')
 }
 
+/// `protocol\nurl\nmodel` hashed, never the key: the throttle retries an
+/// error when the model endpoint changes, without seeing the credential.
+fn llm_fingerprint(cfg: &Config) -> String {
+    let effective = crate::evolution::effective_llm(cfg);
+    sha256_hex(&format!(
+        "{}\n{}\n{}",
+        effective.protocol.as_str(),
+        effective.url.trim().trim_end_matches('/'),
+        effective.model.trim()
+    ))
+}
+
 /// The last `trust_evaluated` already covered this success barrier, this exact
 /// file, and (when the caller asks for simulation) a simulation already ran. A
 /// new success or an edited file clears the throttle; turning simulation on
-/// re-evaluates a skill that was decided without it once.
+/// re-evaluates a skill that was decided without it once. An `error` verdict
+/// only throttles while the model fingerprint is unchanged and the event is
+/// younger than the cooldown, so a fixed endpoint or an expired cooldown is
+/// retried.
 fn throttled(
     conn: &Connection,
     skill_id: &str,
     through_obs_id: i64,
     content_hash: &str,
     simulate_requested: bool,
+    llm_fingerprint: &str,
+    cooldown_secs: i64,
 ) -> rusqlite::Result<bool> {
-    let raw: Option<String> = conn
+    let raw: Option<(String, String)> = conn
         .query_row(
-            "SELECT metadata FROM skill_events
+            "SELECT metadata, created_at FROM skill_events
               WHERE skill_id = ?1 AND event_type = 'trust_evaluated'
               ORDER BY id DESC LIMIT 1",
             [skill_id],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()?;
-    let Some(raw) = raw else { return Ok(false) };
+    let Some((raw, created_at)) = raw else {
+        return Ok(false);
+    };
     let value: Value = serde_json::from_str(&raw).unwrap_or_else(|_| json!({}));
     let last = value
         .get("through_obs_id")
@@ -941,9 +1098,47 @@ fn throttled(
         .get("simulate_requested")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    Ok(last >= through_obs_id
+    if !(last >= through_obs_id
         && last_hash == content_hash
         && (last_simulated || !simulate_requested))
+    {
+        return Ok(false);
+    }
+    if value.get("verdict").and_then(Value::as_str) == Some("error") {
+        let last_fingerprint = value
+            .get("llm_fingerprint")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let fresh =
+            iso_secs(&created_at).is_some_and(|ts| crate::store::now_secs() - ts < cooldown_secs);
+        return Ok(last_fingerprint == llm_fingerprint && fresh);
+    }
+    Ok(true)
+}
+
+/// Seconds since the epoch for `YYYY-MM-DDTHH:MM:SS` (the store's `stamp_iso`
+/// shape); `None` for anything else.
+fn iso_secs(text: &str) -> Option<i64> {
+    let (date, time) = text.trim().split_once('T')?;
+    let mut date_parts = date.split('-');
+    let year: i64 = date_parts.next()?.parse().ok()?;
+    let month: i64 = date_parts.next()?.parse().ok()?;
+    let day: i64 = date_parts.next()?.parse().ok()?;
+    let mut time_parts = time.split(':');
+    let hour: i64 = time_parts.next()?.parse().ok()?;
+    let minute: i64 = time_parts.next()?.parse().ok()?;
+    let second: i64 = time_parts.next()?.parse().ok()?;
+    let (y, m) = if month <= 2 {
+        (year - 1, month + 9)
+    } else {
+        (year, month - 3)
+    };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let doy = (153 * m + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    Some(days * 86_400 + hour * 3_600 + minute * 60 + second)
 }
 
 fn insert_event(
@@ -1030,6 +1225,10 @@ mod tests {
                 "SKILLROUTER_TRUST_SEMANTIC",
                 "RUSTSPACE_TRUST_SIMULATE",
                 "SKILLROUTER_TRUST_SIMULATE",
+                "RUSTSPACE_TRUST_ERROR_COOLDOWN_MINUTES",
+                "SKILLROUTER_TRUST_ERROR_COOLDOWN_MINUTES",
+                "RUSTSPACE_TRUST_LLM_CALL_BUDGET",
+                "SKILLROUTER_TRUST_LLM_CALL_BUDGET",
             ] {
                 std::env::remove_var(name);
             }
@@ -1048,6 +1247,7 @@ mod tests {
     enum Answer {
         Text(String),
         Fail,
+        FailWith(String),
     }
 
     /// Scripted `Chat`: pops queued answers, falls back to approve. `calls`
@@ -1080,6 +1280,7 @@ mod tests {
             match self.answers.lock().unwrap().pop_front() {
                 Some(Answer::Text(text)) => Ok(text),
                 Some(Answer::Fail) => Err(EngineError::Model("boom".into())),
+                Some(Answer::FailWith(message)) => Err(EngineError::Model(message)),
                 None => Ok(APPROVE.to_string()),
             }
         }
@@ -1427,7 +1628,7 @@ mod tests {
             engine: &store,
             chat: None,
             options: Options::default(),
-            llm_candidates: 0,
+            budget: CallBudget::new(None),
         };
         let evaluated = evaluation_metadata(
             &evidence,
@@ -1436,6 +1637,7 @@ mod tests {
             &[],
             &[],
             false,
+            "fp",
             &Checks {
                 static_report: trust_check::Report::default(),
                 semantic: None,
@@ -1714,7 +1916,7 @@ mod tests {
         ]);
         let options = Options {
             simulate: true,
-            max_llm: None,
+            call_budget: None,
         };
         let report = promote_pass_with_limit(&cfg, &store, Some(&chat), MAX_CANDIDATES, options);
         assert_eq!(report, counts(1, 1, 0, 0, 0, 0));
@@ -1744,7 +1946,7 @@ mod tests {
         ]);
         let options = Options {
             simulate: true,
-            max_llm: None,
+            call_budget: None,
         };
         let report = promote_pass_with_limit(&cfg, &store, Some(&chat), MAX_CANDIDATES, options);
         assert_eq!(report, counts(1, 0, 1, 0, 0, 0));
@@ -1775,7 +1977,7 @@ mod tests {
         ]);
         let options = Options {
             simulate: true,
-            max_llm: None,
+            call_budget: None,
         };
         let report = promote_pass_with_limit(&cfg, &store, Some(&chat), MAX_CANDIDATES, options);
         assert_eq!(report, counts(1, 0, 1, 0, 0, 0));
@@ -1849,7 +2051,7 @@ mod tests {
         // With simulation the skill is re-evaluated exactly once.
         let options = Options {
             simulate: true,
-            max_llm: None,
+            call_budget: None,
         };
         let once = promote_pass_with_limit(&cfg, &store, Some(&chat), MAX_CANDIDATES, options);
         assert_eq!(once, counts(1, 0, 1, 0, 0, 0));
@@ -1906,7 +2108,7 @@ mod tests {
         let chat = MockChat::approving();
         let options = Options {
             simulate: false,
-            max_llm: Some(AUTO_LLM_BUDGET),
+            call_budget: Some(5),
         };
         let first = promote_pass_with_limit(&cfg, &store, Some(&chat), MAX_CANDIDATES, options);
         assert_eq!(first, counts(5, 5, 0, 1, 1, 0));
@@ -1960,6 +2162,7 @@ mod tests {
         unsafe { std::env::set_var("RUSTSPACE_TRUST_SEMANTIC", "1") };
         let settings = crate::evolution::settings_path(&cfg.evolution_root);
         crate::evolution::apply_llm_patch(
+            &cfg,
             &settings,
             &crate::evolution::LlmSettingsPatch {
                 trust_semantic: Some(Some(false)),
@@ -1983,6 +2186,7 @@ mod tests {
         unsafe { std::env::set_var("RUSTSPACE_TRUST_SEMANTIC", "0") };
         let settings = crate::evolution::settings_path(&cfg.evolution_root);
         crate::evolution::apply_llm_patch(
+            &cfg,
             &settings,
             &crate::evolution::LlmSettingsPatch {
                 trust_semantic: Some(Some(true)),
@@ -1994,6 +2198,258 @@ mod tests {
         let report = promote_pass(&cfg, &store, Some(&chat), Options::default());
         assert_eq!(report, counts(1, 1, 0, 0, 0, 0));
         assert_eq!(chat.calls(), 1, "file on must win over env off");
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn an_llm_error_is_retried_on_config_change_or_after_cooldown() {
+        let _env = env_guard();
+        // Same endpoint within cooldown: no second chat call.
+        let (dir, cfg, store) = fixture("error-cooldown");
+        let path = write_skill(&dir, VALID);
+        add_skill(&store, &path);
+        observe(&store, "task_a", "success");
+        observe(&store, "task_b", "success");
+        let chat = MockChat::new(vec![Answer::Fail, Answer::Fail]);
+        let options = Options {
+            simulate: false,
+            call_budget: None,
+        };
+        let first = promote_pass(&cfg, &store, Some(&chat), options);
+        assert_eq!(first, counts(0, 0, 0, 0, 1, 0));
+        assert_eq!(chat.calls(), 1);
+        let evaluated = events(&store, "trust_evaluated");
+        assert_eq!(evaluated[0]["verdict"], "error");
+        let fingerprint = evaluated[0]["llm_fingerprint"]
+            .as_str()
+            .expect("error metadata carries the llm fingerprint");
+        assert_eq!(fingerprint.len(), 64, "{fingerprint}");
+        let second = promote_pass(&cfg, &store, Some(&chat), options);
+        assert_eq!(second, counts(0, 0, 0, 1, 0, 0));
+        assert_eq!(chat.calls(), 1, "inside cooldown: no second chat call");
+        // Changing the endpoint changes the fingerprint: re-evaluated at once.
+        crate::evolution::apply_llm_patch(
+            &cfg,
+            &crate::evolution::settings_path(&cfg.evolution_root),
+            &crate::evolution::LlmSettingsPatch {
+                url: Some(Some("https://other.test/v1".into())),
+                clear_key: true,
+                ..crate::evolution::LlmSettingsPatch::default()
+            },
+        )
+        .unwrap();
+        let third = promote_pass(&cfg, &store, Some(&chat), options);
+        assert_eq!(third, counts(0, 0, 0, 0, 1, 0));
+        assert_eq!(chat.calls(), 2, "new endpoint is not throttled");
+        let evaluated = events(&store, "trust_evaluated");
+        assert_eq!(evaluated.len(), 2);
+        assert_ne!(
+            evaluated[0]["llm_fingerprint"],
+            evaluated[1]["llm_fingerprint"]
+        );
+        std::fs::remove_dir_all(dir).ok();
+
+        // An old error event is re-evaluated even with the same fingerprint.
+        let (dir, cfg, store) = fixture("error-old");
+        let path = write_skill(&dir, VALID);
+        add_skill(&store, &path);
+        observe(&store, "task_a", "success");
+        observe(&store, "task_b", "success");
+        let chat = MockChat::new(vec![Answer::Fail, Answer::Fail]);
+        assert_eq!(
+            promote_pass(&cfg, &store, Some(&chat), options),
+            counts(0, 0, 0, 0, 1, 0)
+        );
+        assert_eq!(chat.calls(), 1);
+        store
+            .connect()
+            .unwrap()
+            .execute(
+                "UPDATE skill_events SET created_at = '2020-01-01T00:00:00'
+                  WHERE event_type = 'trust_evaluated'",
+                [],
+            )
+            .unwrap();
+        assert_eq!(
+            promote_pass(&cfg, &store, Some(&chat), options),
+            counts(0, 0, 0, 0, 1, 0)
+        );
+        assert_eq!(chat.calls(), 2, "expired cooldown retries the model");
+        assert_eq!(events(&store, "trust_evaluated").len(), 2);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn a_provider_error_echoing_the_key_is_redacted_in_metadata() {
+        let _env = env_guard();
+        let (dir, mut cfg, store) = fixture("error-key-redaction");
+        cfg.llm_key = "super-secret-llm-key".into();
+        let path = write_skill(&dir, VALID);
+        add_skill(&store, &path);
+        observe(&store, "task_a", "success");
+        observe(&store, "task_b", "success");
+        let chat = MockChat::new(vec![Answer::FailWith(
+            "HTTP 401: invalid api key super-secret-llm-key".into(),
+        )]);
+        let report = promote_pass(&cfg, &store, Some(&chat), Options::default());
+        assert_eq!(report, counts(0, 0, 0, 0, 1, 0));
+        let evaluated = events(&store, "trust_evaluated");
+        let metadata = evaluated[0].to_string();
+        assert!(
+            !metadata.contains("super-secret-llm-key"),
+            "the key leaked into metadata: {metadata}"
+        );
+        assert!(
+            evaluated[0]["reasons"][0]
+                .as_str()
+                .unwrap()
+                .contains("[REDACTED]"),
+            "{metadata}"
+        );
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn call_budget_counts_retries_and_simulation_calls() {
+        let _env = env_guard();
+        // A retry spends a second call; the next candidate sees the budget
+        // exhausted and defers without an event.
+        let (dir, cfg, store) = fixture("call-budget-retry");
+        let path = write_skill(&dir, VALID);
+        add_skill(&store, &path);
+        observe(&store, "task_a", "success");
+        observe(&store, "task_b", "success");
+        let beta_path = dir.join("skills/beta/SKILL.md");
+        std::fs::create_dir_all(beta_path.parent().unwrap()).unwrap();
+        std::fs::write(&beta_path, VALID).unwrap();
+        add_named_skill(
+            &store,
+            "beta__imp_1",
+            "beta",
+            &beta_path.display().to_string(),
+        );
+        observe_named(&store, "beta__imp_1", "task_a", "success");
+        observe_named(&store, "beta__imp_1", "task_b", "success");
+        let chat = MockChat::new(vec![
+            Answer::Text(GARBAGE.into()),
+            Answer::Text(APPROVE.into()),
+        ]);
+        let options = Options {
+            simulate: false,
+            call_budget: Some(2),
+        };
+        let report = promote_pass(&cfg, &store, Some(&chat), options);
+        assert_eq!(report, counts(1, 1, 0, 0, 1, 0));
+        assert_eq!(chat.calls(), 2, "retry used the second call");
+        assert!(events_named(&store, "trust_evaluated", "beta__imp_1").is_empty());
+        std::fs::remove_dir_all(dir).ok();
+
+        // Simulation calls (executor and judge) spend the same budget; running
+        // out before the judge defers the candidate with no event.
+        let (dir, cfg, store) = fixture("call-budget-sim");
+        let path = write_skill(&dir, VALID);
+        add_skill(&store, &path);
+        observe(&store, "task_a", "success");
+        observe(&store, "task_b", "success");
+        let chat = MockChat::new(vec![
+            Answer::Text(APPROVE.into()),
+            Answer::Text(PLAN.into()),
+        ]);
+        let options = Options {
+            simulate: true,
+            call_budget: Some(2),
+        };
+        let report = promote_pass_with_limit(&cfg, &store, Some(&chat), MAX_CANDIDATES, options);
+        assert_eq!(report, counts(0, 0, 0, 0, 1, 0));
+        assert_eq!(chat.calls(), 2, "semantic + executor; no judge call");
+        assert!(events(&store, "trust_evaluated").is_empty());
+        assert_eq!(trust_state(&store), "provisional");
+        std::fs::remove_dir_all(dir).ok();
+
+        // Semantic off, simulation on: the budget still applies to simulation.
+        let (dir, cfg, store) = fixture("call-budget-off");
+        let path = write_skill(&dir, VALID);
+        add_skill(&store, &path);
+        observe(&store, "task_a", "success");
+        observe(&store, "task_b", "success");
+        // SAFETY: `_env` serializes the trust env names.
+        unsafe { std::env::set_var("RUSTSPACE_TRUST_SEMANTIC", "0") };
+        let ok_chat = MockChat::new(vec![
+            Answer::Text(PLAN.into()),
+            Answer::Text(APPROVE.into()),
+        ]);
+        let options = Options {
+            simulate: true,
+            call_budget: Some(2),
+        };
+        let report = promote_pass(&cfg, &store, Some(&ok_chat), options);
+        assert_eq!(report, counts(1, 1, 0, 0, 0, 0));
+        assert_eq!(ok_chat.calls(), 2, "executor + judge only");
+        std::fs::remove_dir_all(dir).ok();
+
+        let (dir, cfg, store) = fixture("call-budget-off-short");
+        let path = write_skill(&dir, VALID);
+        add_skill(&store, &path);
+        observe(&store, "task_a", "success");
+        observe(&store, "task_b", "success");
+        // SAFETY: as above.
+        unsafe { std::env::set_var("RUSTSPACE_TRUST_SEMANTIC", "0") };
+        let short_chat = MockChat::new(vec![
+            Answer::Text(PLAN.into()),
+            Answer::Text(APPROVE.into()),
+        ]);
+        let options = Options {
+            simulate: true,
+            call_budget: Some(1),
+        };
+        let report = promote_pass(&cfg, &store, Some(&short_chat), options);
+        assert_eq!(report, counts(0, 0, 0, 0, 1, 0));
+        assert_eq!(short_chat.calls(), 1, "judge call refused by budget");
+        assert!(events(&store, "trust_evaluated").is_empty());
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn the_call_budget_env_overrides_the_default() {
+        let _env = env_guard();
+        assert_eq!(llm_call_budget(), TRUST_LLM_CALL_BUDGET);
+        assert_eq!(TRUST_LLM_CALL_BUDGET, 12);
+        // SAFETY: `_env` serializes the trust env names.
+        unsafe { std::env::set_var("RUSTSPACE_TRUST_LLM_CALL_BUDGET", "7") };
+        assert_eq!(llm_call_budget(), 7);
+        // SAFETY: as above.
+        unsafe { std::env::set_var("RUSTSPACE_TRUST_LLM_CALL_BUDGET", "junk") };
+        assert_eq!(llm_call_budget(), TRUST_LLM_CALL_BUDGET);
+        // SAFETY: as above.
+        unsafe { std::env::set_var("RUSTSPACE_TRUST_LLM_CALL_BUDGET", "0") };
+        assert_eq!(llm_call_budget(), TRUST_LLM_CALL_BUDGET);
+    }
+
+    #[test]
+    fn an_empty_simulation_plan_is_rejected_without_the_judge() {
+        let _env = env_guard();
+        let (dir, cfg, store) = fixture("sim-empty-plan");
+        let path = write_skill(&dir, VALID);
+        add_skill(&store, &path);
+        observe(&store, "task_a", "success");
+        observe(&store, "task_b", "success");
+        let empty_plan = r#"{"task":"look","steps":[],"commands":[]}"#;
+        let chat = MockChat::new(vec![
+            Answer::Text(APPROVE.into()),
+            Answer::Text(empty_plan.into()),
+        ]);
+        let options = Options {
+            simulate: true,
+            call_budget: None,
+        };
+        let report = promote_pass_with_limit(&cfg, &store, Some(&chat), MAX_CANDIDATES, options);
+        assert_eq!(report, counts(1, 0, 1, 0, 0, 0));
+        assert_eq!(chat.calls(), 2, "no judge call for an empty plan");
+        let evaluated = events(&store, "trust_evaluated");
+        assert_eq!(evaluated[0]["verdict"], "rejected");
+        assert_eq!(evaluated[0]["reasons"], json!(["empty_plan"]));
+        assert_eq!(evaluated[0]["checks"]["simulation"]["verdict"], "rejected");
+        assert_eq!(trust_state(&store), "provisional");
         std::fs::remove_dir_all(dir).ok();
     }
 }

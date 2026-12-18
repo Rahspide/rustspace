@@ -237,16 +237,64 @@ fn set_or_remove_bool(map: &mut Map<String, Value>, key: &str, patch: &Option<Op
     }
 }
 
+#[derive(Debug)]
+pub enum LlmPatchError {
+    /// The effective URL changed without a new key or an explicit keyless
+    /// choice: the stored key belonged to the old endpoint.
+    KeyRequiredForNewUrl,
+    Io(std::io::Error),
+}
+
+impl std::fmt::Display for LlmPatchError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::KeyRequiredForNewUrl => write!(f, "key_required_for_new_url"),
+            Self::Io(error) => write!(f, "{error}"),
+        }
+    }
+}
+
+fn normalized_url(url: &str) -> &str {
+    url.trim().trim_end_matches('/')
+}
+
+/// Effective URL after the patch: the patched value, the patched reset (env
+/// fallback) or the current effective value when the patch leaves it alone.
+fn patched_url(cfg: &Config, patch: &LlmSettingsPatch) -> String {
+    match &patch.url {
+        Some(Some(url)) => url.clone(),
+        Some(None) => cfg.llm_url.trim().trim_end_matches('/').to_string(),
+        None => effective_llm(cfg).url,
+    }
+}
+
 /// Merge a validated patch into the settings file, keeping interval and other
-/// sibling fields, and write it atomically with mode 0600.
-pub fn apply_llm_patch(path: &Path, patch: &LlmSettingsPatch) -> std::io::Result<()> {
+/// sibling fields, and write it atomically with mode 0600. Changing the
+/// effective URL demands a new key or `clear_key` in the same patch.
+pub fn apply_llm_patch(
+    cfg: &Config,
+    path: &Path,
+    patch: &LlmSettingsPatch,
+) -> Result<(), LlmPatchError> {
+    let old_url = effective_llm(cfg).url;
+    let new_url = patched_url(cfg, patch);
+    let has_key = patch
+        .key
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|key| !key.is_empty());
+    if normalized_url(&old_url) != normalized_url(&new_url) && !has_key && !patch.clear_key {
+        return Err(LlmPatchError::KeyRequiredForNewUrl);
+    }
     let mut map = read_settings_map(path);
     set_or_remove(&mut map, "llm_provider", &patch.provider);
     set_or_remove(&mut map, "llm_protocol", &patch.protocol);
     set_or_remove(&mut map, "llm_url", &patch.url);
     set_or_remove(&mut map, "llm_model", &patch.model);
     if patch.clear_key {
-        map.remove("llm_key");
+        // Explicit keyless choice: keep an empty field so env fallback cannot
+        // bring the old key back.
+        map.insert("llm_key".into(), json!(""));
     }
     if let Some(key) = patch
         .key
@@ -258,7 +306,7 @@ pub fn apply_llm_patch(path: &Path, patch: &LlmSettingsPatch) -> std::io::Result
     }
     set_or_remove_bool(&mut map, "trust_semantic", &patch.trust_semantic);
     set_or_remove_bool(&mut map, "trust_simulate", &patch.trust_simulate);
-    write_settings_map(path, &map)
+    write_settings_map(path, &map).map_err(LlmPatchError::Io)
 }
 
 fn file_string(map: &Map<String, Value>, key: &str) -> Option<String> {
@@ -342,7 +390,12 @@ pub fn effective_llm(cfg: &Config) -> EffectiveLlm {
     let url = file_string(&map, "llm_url")
         .unwrap_or_else(|| cfg.llm_url.trim().trim_end_matches('/').to_string());
     let model = file_string(&map, "llm_model").unwrap_or_else(|| cfg.llm_model.trim().to_string());
-    let key = file_string(&map, "llm_key").unwrap_or_else(|| cfg.llm_key.clone());
+    // A present `llm_key` (even the empty string written by `clear_key`)
+    // decides the key; env only applies when the file has no key field.
+    let key = match map.get("llm_key") {
+        Some(value) => value.as_str().unwrap_or("").trim().to_string(),
+        None => cfg.llm_key.clone(),
+    };
     let configured = !url.trim().is_empty();
     let trust_semantic = semantic_override(&map).unwrap_or(configured);
     let trust_simulate = simulate_override(&map).unwrap_or(false);
@@ -1532,6 +1585,7 @@ mod tests {
 
         // File fields win over env.
         apply_llm_patch(
+            &cfg,
             &path,
             &LlmSettingsPatch {
                 provider: Some(Some("openai".into())),
@@ -1551,33 +1605,24 @@ mod tests {
         assert_eq!(effective.key(), "file-secret-key");
         assert!(!format!("{effective:?}").contains("file-secret-key"));
 
-        // null resets the override: env wins again.
-        apply_llm_patch(
-            &path,
-            &patch(Some(None), Some(None), Some(None), Some(None)),
-        )
-        .unwrap();
+        // null resets the override: env wins again. Changing the effective URL
+        // needs clear_key (a new key was not supplied).
+        let reset = LlmSettingsPatch {
+            clear_key: true,
+            ..patch(Some(None), Some(None), Some(None), Some(None))
+        };
+        apply_llm_patch(&cfg, &path, &reset).unwrap();
         let effective = effective_llm(&cfg);
         assert_eq!(effective.provider, None);
         assert_eq!(effective.protocol, LlmProtocol::Anthropic);
         assert_eq!(effective.url, "http://env.test/v1");
         assert_eq!(effective.model, "env-model");
-        assert_eq!(
-            effective.key(),
-            "file-secret-key",
-            "key reset only by clear_key"
-        );
-
-        // clear_key removes the file key: env key applies again.
-        apply_llm_patch(
-            &path,
-            &LlmSettingsPatch {
-                clear_key: true,
-                ..LlmSettingsPatch::default()
-            },
-        )
-        .unwrap();
-        assert_eq!(effective_llm(&cfg).key(), "env-secret-key");
+        // clear_key is an explicit keyless choice: the stored empty field
+        // suppresses the env key too.
+        assert_eq!(effective.key(), "");
+        assert!(!effective.key_configured());
+        let raw: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(raw["llm_key"], "");
 
         // A real env variable is picked up by Config::from_env and used too.
         // SAFETY: guarded by `EVOLVE_ENV_LOCK`.
@@ -1599,6 +1644,7 @@ mod tests {
         let path = settings_path(&cfg.evolution_root);
         write_evolve_interval(&path, 11).unwrap();
         apply_llm_patch(
+            &cfg,
             &path,
             &LlmSettingsPatch {
                 model: Some(Some("m".into())),
@@ -1656,6 +1702,7 @@ mod tests {
         assert_eq!(trust_semantic_override(&cfg), Some(false));
         assert!(!trust_simulate(&cfg));
         apply_llm_patch(
+            &cfg,
             &path,
             &LlmSettingsPatch {
                 trust_semantic: Some(Some(true)),
@@ -1671,6 +1718,7 @@ mod tests {
         assert!(effective.trust_simulate);
         // Resetting the file flags falls back to env.
         apply_llm_patch(
+            &cfg,
             &path,
             &LlmSettingsPatch {
                 trust_semantic: Some(None),
@@ -1681,6 +1729,83 @@ mod tests {
         .unwrap();
         assert_eq!(trust_semantic_override(&cfg), Some(false));
         assert!(!trust_simulate(&cfg));
+        clear_llm_env();
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn changing_the_url_requires_a_key_or_clear_key() {
+        let _guard = EVOLVE_ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        clear_evolve_env();
+        clear_llm_env();
+        let (mut cfg, dir) = interval_cfg("llm-url-key");
+        cfg.llm_url = "http://env.test/v1".into();
+        cfg.llm_key = "env-secret-key".into();
+        let path = settings_path(&cfg.evolution_root);
+
+        // New URL, no key, no clear_key: refused, file untouched.
+        let refused = apply_llm_patch(
+            &cfg,
+            &path,
+            &LlmSettingsPatch {
+                url: Some(Some("https://new.test/v1".into())),
+                ..LlmSettingsPatch::default()
+            },
+        );
+        assert!(matches!(refused, Err(LlmPatchError::KeyRequiredForNewUrl)));
+        assert!(!path.exists());
+
+        // New URL with a key: accepted.
+        apply_llm_patch(
+            &cfg,
+            &path,
+            &LlmSettingsPatch {
+                url: Some(Some("https://new.test/v1".into())),
+                key: Some("new-secret".into()),
+                ..LlmSettingsPatch::default()
+            },
+        )
+        .unwrap();
+        let effective = effective_llm(&cfg);
+        assert_eq!(effective.url, "https://new.test/v1");
+        assert_eq!(effective.key(), "new-secret");
+
+        // Model/protocol changes on the same URL need no key.
+        apply_llm_patch(
+            &cfg,
+            &path,
+            &LlmSettingsPatch {
+                model: Some(Some("m2".into())),
+                protocol: Some(Some("anthropic".into())),
+                ..LlmSettingsPatch::default()
+            },
+        )
+        .unwrap();
+        let effective = effective_llm(&cfg);
+        assert_eq!(effective.url, "https://new.test/v1");
+        assert_eq!(effective.model, "m2");
+        assert_eq!(effective.protocol, LlmProtocol::Anthropic);
+        assert_eq!(effective.key(), "new-secret");
+
+        // Another URL with clear_key: accepted, keyless even with env key.
+        apply_llm_patch(
+            &cfg,
+            &path,
+            &LlmSettingsPatch {
+                url: Some(Some("https://third.test/v1".into())),
+                clear_key: true,
+                ..LlmSettingsPatch::default()
+            },
+        )
+        .unwrap();
+        let effective = effective_llm(&cfg);
+        assert_eq!(effective.url, "https://third.test/v1");
+        assert_eq!(effective.key(), "");
+        assert!(!effective.key_configured());
+        let raw: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(raw["llm_key"], "");
         clear_llm_env();
         std::fs::remove_dir_all(&dir).ok();
     }

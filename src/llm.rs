@@ -21,6 +21,17 @@ use crate::store::EngineError;
 use serde::de::DeserializeOwned;
 use std::time::Duration;
 
+/// Replace every occurrence of `key` in an error message with `[REDACTED]`.
+/// A provider can echo the credential in its error body; nothing we store or
+/// return may carry it.
+pub fn redact_key(message: &str, key: &str) -> String {
+    if key.is_empty() {
+        message.to_string()
+    } else {
+        message.replace(key, "[REDACTED]")
+    }
+}
+
 /// Delay before the single retry.
 pub const RETRY_DELAY: Duration = Duration::from_secs(2);
 
@@ -622,6 +633,7 @@ mod tests {
         cfg.llm_protocol = LlmProtocol::Anthropic;
         let path = crate::evolution::settings_path(&cfg.evolution_root);
         crate::evolution::apply_llm_patch(
+            &cfg,
             &path,
             &crate::evolution::LlmSettingsPatch {
                 protocol: Some(Some("openai".into())),
