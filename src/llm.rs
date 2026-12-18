@@ -200,7 +200,7 @@ pub fn chat_json<T: DeserializeOwned>(
         .map_err(|e| EngineError::Model(format!("model returned unreadable JSON: {e}")))
 }
 
-fn strip_fence(text: &str) -> &str {
+pub(crate) fn strip_fence(text: &str) -> &str {
     let trimmed = text.trim();
     let Some(rest) = trimmed.strip_prefix("```") else {
         return trimmed;

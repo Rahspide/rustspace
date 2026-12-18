@@ -466,8 +466,11 @@ impl Mcp {
         let db_path = Arc::clone(&self.db_path);
         let run = move || match index::open(&db_path) {
             Ok(conn) => match search::search(&cfg, &conn, &query, limit) {
-                Ok(hits) => serde_json::to_string(&SearchResponse::new(hits))
-                    .unwrap_or_else(|e| error_json(&format!("serialize: {e}"))),
+                Ok(mut hits) => {
+                    crate::trust::attach_trust(cfg.legacy_store.as_deref(), &mut hits);
+                    serde_json::to_string(&SearchResponse::new(hits))
+                        .unwrap_or_else(|e| error_json(&format!("serialize: {e}")))
+                }
                 Err(e) => error_json(&format!("search failed: {e:#}")),
             },
             Err(e) => error_json(&format!("index unavailable: {e:#}")),
@@ -1073,5 +1076,84 @@ mod session_tests {
         assert_eq!(response.status(), StatusCode::OK);
         let body = String::from_utf8_lossy(&body_bytes(response).await).into_owned();
         assert!(body.contains("execute_task"), "tools/list: {body}");
+    }
+
+    #[tokio::test]
+    async fn search_skills_payload_includes_trust_fields() {
+        let dir = std::env::temp_dir().join(crate::store::mint_id("mcp_search_trust", "route"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let legacy = dir.join("store.db");
+        crate::schema::init_store(&legacy).unwrap();
+        let db = dir.join("index.db");
+        {
+            let conn = crate::index::open(&db).unwrap();
+            for (id, name, desc) in [
+                ("alpha", "alpha", "demo alpha"),
+                ("beta", "beta", "demo beta"),
+            ] {
+                conn.execute(
+                    "INSERT INTO docs (skill_id, name, description, path, content_hash, body)
+                     VALUES (?1, ?2, ?3, ?4, 'hash', 'demo body')",
+                    rusqlite::params![id, name, desc, format!("/{id}")],
+                )
+                .unwrap();
+                conn.execute(
+                    "INSERT INTO docs_fts (skill_id, name, description, category)
+                     VALUES (?1, ?2, ?2, '')",
+                    rusqlite::params![id, name],
+                )
+                .unwrap();
+                conn.execute(
+                    "INSERT INTO docs_body_fts (skill_id, body) VALUES (?1, 'demo body')",
+                    [id],
+                )
+                .unwrap();
+            }
+        }
+        {
+            let conn = rusqlite::Connection::open(&legacy).unwrap();
+            conn.execute(
+                "INSERT INTO skill_records
+                     (skill_id, name, path, trust_state, lineage_origin,
+                      lineage_created_at, first_seen, last_updated)
+                 VALUES ('alpha', 'alpha', '/alpha', 'trusted', 'FIXED',
+                         '2026-12-06T00:00:00', '2026-12-06T00:00:00', '2026-12-06T00:00:00')",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO skill_trust_observations
+                     (skill_id, observation_id, task_id, outcome, source, created_at)
+                 VALUES ('alpha', 'task:a', 'task:a', 'success', 'task_result',
+                         '2026-12-06T00:00:00')",
+                [],
+            )
+            .unwrap();
+        }
+        let mut cfg = Config::from_env();
+        cfg.embed_url.clear();
+        cfg.legacy_store = Some(legacy);
+        let mcp = Mcp {
+            cfg: Arc::new(cfg),
+            db_path: Arc::new(db),
+        };
+        let raw = mcp
+            .dispatch(
+                "search_skills",
+                serde_json::json!({"query": "demo"}).as_object().unwrap(),
+            )
+            .await;
+        let body: Value = serde_json::from_str(&raw).unwrap();
+        let results = body["results"].as_array().unwrap();
+        assert_eq!(results.len(), 2, "{body}");
+        let alpha = results.iter().find(|r| r["skill_id"] == "alpha").unwrap();
+        assert_eq!(alpha["trust_state"], "trusted");
+        assert_eq!(alpha["trust_successes"], 1);
+        assert_eq!(alpha["trust_failures"], 0);
+        let beta = results.iter().find(|r| r["skill_id"] == "beta").unwrap();
+        assert!(beta["trust_state"].is_null(), "{beta}");
+        assert!(beta["trust_successes"].is_null(), "{beta}");
+        assert!(beta["trust_failures"].is_null(), "{beta}");
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

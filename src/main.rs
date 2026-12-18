@@ -142,7 +142,8 @@ fn main() -> Result<()> {
                 bail!("usage: rustspace search <query> [--limit N] [--json]");
             }
             let conn = index::open(&cfg.index_db)?;
-            let hits = search::search(&cfg, &conn, &query, limit)?;
+            let mut hits = search::search(&cfg, &conn, &query, limit)?;
+            rustspace::trust::attach_trust(cfg.legacy_store.as_deref(), &mut hits);
             if json {
                 println!(
                     "{}",
@@ -244,6 +245,7 @@ fn main() -> Result<()> {
             let mut auto = false;
             let mut watch = false;
             let mut trust = false;
+            let mut simulate = false;
             let mut it = args.iter().skip(1);
             while let Some(arg) = it.next() {
                 match arg.as_str() {
@@ -266,11 +268,15 @@ fn main() -> Result<()> {
                     "--auto" => auto = true,
                     "--watch" => watch = true,
                     "--trust" => trust = true,
+                    "--simulate" => simulate = true,
                     other => bail!("unknown evolve flag {other}"),
                 }
             }
             if watch && !auto {
                 bail!("evolve: --watch requires --auto");
+            }
+            if simulate && !trust {
+                bail!("evolve: --simulate requires --trust");
             }
             if auto && (drain || apply.is_some() || admit.is_some() || trust) {
                 bail!(
@@ -293,10 +299,27 @@ fn main() -> Result<()> {
                 } else {
                     rustspace::trust::MAX_CANDIDATES
                 };
-                let report = rustspace::trust::promote_pass_with_limit(&cfg, &engine, trust_limit);
+                let chat: Option<rustspace::llm::HttpChat> =
+                    (!cfg.llm_url.trim().is_empty()).then(|| rustspace::llm::HttpChat::new(&cfg));
+                let options = rustspace::trust::Options {
+                    simulate: simulate || rustspace::trust::Options::from_env().simulate,
+                    max_llm: None,
+                };
+                let report = rustspace::trust::promote_pass_with_limit(
+                    &cfg,
+                    &engine,
+                    chat.as_ref().map(|chat| chat as &dyn rustspace::llm::Chat),
+                    trust_limit,
+                    options,
+                );
                 println!(
-                    "evolve trust: checked={} promoted={} rejected={} skipped={} failed={}",
-                    report.checked, report.promoted, report.rejected, report.skipped, report.failed
+                    "evolve trust: checked={} promoted={} rejected={} skipped={} deferred={} failed={}",
+                    report.checked,
+                    report.promoted,
+                    report.rejected,
+                    report.skipped,
+                    report.deferred,
+                    report.failed
                 );
                 if report.failed > 0 {
                     bail!("evolve --trust: {} step(s) failed", report.failed);
@@ -464,6 +487,10 @@ const COMMANDS: &[CommandHelp] = &[
             (
                 "--trust",
                 "check provisional skills with enough successes and promote valid ones",
+            ),
+            (
+                "--simulate",
+                "with --trust: run the LLM simulation layer after approval",
             ),
             (
                 "--auto",
@@ -636,10 +663,20 @@ fn evolve_auto_pass(
             eprintln!("evolve --apply: {error}");
         }
     }
-    let trust = rustspace::trust::promote_pass(cfg, engine);
+    let options = rustspace::trust::Options {
+        simulate: rustspace::trust::Options::from_env().simulate,
+        max_llm: Some(rustspace::trust::AUTO_LLM_BUDGET),
+    };
+    let trust = rustspace::trust::promote_pass_with_limit(
+        cfg,
+        engine,
+        Some(chat.as_ref()),
+        rustspace::trust::MAX_CANDIDATES,
+        options,
+    );
     println!(
-        "evolve trust: checked={} promoted={} rejected={} skipped={} failed={}",
-        trust.checked, trust.promoted, trust.rejected, trust.skipped, trust.failed
+        "evolve trust: checked={} promoted={} rejected={} skipped={} deferred={} failed={}",
+        trust.checked, trust.promoted, trust.rejected, trust.skipped, trust.deferred, trust.failed
     );
     errors += trust.failed;
     match rustspace::evolution_authoring::failed_actions(evidence) {

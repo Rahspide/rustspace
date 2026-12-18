@@ -4,7 +4,9 @@
 use serde::{Deserialize, Serialize};
 
 /// One search result, exactly the fields `search_skills` returns today:
-/// `{"skill_id","name","description","source","score"}`.
+/// `{"skill_id","name","description","source","score"}`, plus the trust
+/// projection from the OpenSpace store (all `None`/`null` when the skill is
+/// missing from `skill_records`).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct SearchHit {
     pub skill_id: String,
@@ -12,6 +14,12 @@ pub struct SearchHit {
     pub description: String,
     pub source: String,
     pub score: f64,
+    #[serde(default)]
+    pub trust_state: Option<String>,
+    #[serde(default)]
+    pub trust_successes: Option<i64>,
+    #[serde(default)]
+    pub trust_failures: Option<i64>,
 }
 
 impl SearchHit {
@@ -27,6 +35,9 @@ impl SearchHit {
             description: description.into(),
             source: "openspace-local".into(),
             score,
+            trust_state: None,
+            trust_successes: None,
+            trust_failures: None,
         }
     }
 }

@@ -1603,10 +1603,12 @@ async fn api_search(
     let limit = int_arg(&query, "limit", 20).clamp(1, search::MAX_LIMIT as i64) as usize;
     let db = state.index_db.clone();
     let cfg = state.cfg.clone();
+    let legacy = state.legacy.clone();
     let body = blocking(move || {
         let conn = open_ro(&db)?;
-        let hits = search::search(&cfg, &conn, &text, limit)
+        let mut hits = search::search(&cfg, &conn, &text, limit)
             .map_err(|err| ApiError::unavailable(format!("search failed: {err}")))?;
+        crate::trust::attach_trust(legacy.as_deref().filter(|path| path.is_file()), &mut hits);
         let mut category = conn.prepare("SELECT category FROM docs WHERE skill_id = ?1")?;
         let mut results = Vec::with_capacity(hits.len());
         for hit in hits {
@@ -1619,6 +1621,9 @@ async fn api_search(
                 "description": hit.description,
                 "score": round_to(hit.score, 3),
                 "category": category,
+                "trust_state": hit.trust_state,
+                "trust_successes": hit.trust_successes,
+                "trust_failures": hit.trust_failures,
             }));
         }
         let count = results.len();
@@ -6024,5 +6029,93 @@ mod tests {
         let once = redact_text("API_KEY=abc123");
         assert_eq!(redact_text(&once), once);
         assert!(!contains_secret(&json!({"token": SECRET_REDACTION})));
+    }
+
+    fn seed_search_index(dir: &std::path::Path) -> std::path::PathBuf {
+        let db = dir.join("index.db");
+        let conn = crate::index::open(&db).unwrap();
+        for (id, name, desc) in [
+            ("alpha", "alpha", "demo alpha"),
+            ("beta", "beta", "demo beta"),
+        ] {
+            conn.execute(
+                "INSERT INTO docs (skill_id, name, description, path, content_hash, body)
+                 VALUES (?1, ?2, ?3, ?4, 'hash', 'demo body')",
+                rusqlite::params![id, name, desc, format!("/{id}")],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO docs_fts (skill_id, name, description, category)
+                 VALUES (?1, ?2, ?2, '')",
+                rusqlite::params![id, name],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO docs_body_fts (skill_id, body) VALUES (?1, 'demo body')",
+                [id],
+            )
+            .unwrap();
+        }
+        db
+    }
+
+    #[tokio::test]
+    async fn search_payload_includes_trust_fields() {
+        let dir = std::env::temp_dir().join(crate::store::mint_id("dash_search_trust", "route"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let legacy = dir.join("store.db");
+        crate::schema::init_store(&legacy).unwrap();
+        let db = seed_search_index(&dir);
+        {
+            let conn = rusqlite::Connection::open(&legacy).unwrap();
+            conn.execute(
+                "INSERT INTO skill_records
+                     (skill_id, name, path, trust_state, lineage_origin,
+                      lineage_created_at, first_seen, last_updated)
+                 VALUES ('alpha', 'alpha', '/alpha', 'trusted', 'FIXED',
+                         '2026-12-06T00:00:00', '2026-12-06T00:00:00', '2026-12-06T00:00:00')",
+                [],
+            )
+            .unwrap();
+            for (obs, outcome) in [
+                ("task:a", "success"),
+                ("task:b", "success"),
+                ("task:c", "failure"),
+            ] {
+                conn.execute(
+                    "INSERT INTO skill_trust_observations
+                         (skill_id, observation_id, task_id, outcome, source, created_at)
+                     VALUES ('alpha', ?1, ?1, ?2, 'task_result', '2026-12-06T00:00:00')",
+                    rusqlite::params![obs, outcome],
+                )
+                .unwrap();
+            }
+        }
+        let mut cfg = Config::from_env();
+        cfg.embed_url.clear();
+        cfg.legacy_store = Some(legacy.clone());
+        let state = Arc::new(AppState {
+            legacy: Some(legacy),
+            evidence: dir.join("evidence.db"),
+            dist: None,
+            roots: Vec::new(),
+            project_root: dir.clone(),
+            index_db: db,
+            cfg,
+            auth: None,
+        });
+        let query = HashMap::from([("q".to_string(), "demo".to_string())]);
+        let Json(body) = api_search(State(state), Query(query)).await.ok().unwrap();
+        let results = body["results"].as_array().unwrap();
+        assert_eq!(results.len(), 2, "{body}");
+        let alpha = results.iter().find(|r| r["skill_id"] == "alpha").unwrap();
+        assert_eq!(alpha["trust_state"], "trusted");
+        assert_eq!(alpha["trust_successes"], 2);
+        assert_eq!(alpha["trust_failures"], 1);
+        let beta = results.iter().find(|r| r["skill_id"] == "beta").unwrap();
+        assert!(beta["trust_state"].is_null(), "{beta}");
+        assert!(beta["trust_successes"].is_null(), "{beta}");
+        assert!(beta["trust_failures"].is_null(), "{beta}");
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

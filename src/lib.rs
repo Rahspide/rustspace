@@ -22,3 +22,4 @@ pub mod skills;
 pub mod store;
 pub mod trajectory;
 pub mod trust;
+pub mod trust_check;

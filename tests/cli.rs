@@ -99,7 +99,7 @@ fn evolve_auto_runs_the_whole_pass_on_empty_stores() {
         "evolve drain:",
         "evolve --admit: selected=0 admitted=0 refused=0",
         "evolve --apply: nothing staged",
-        "evolve trust: checked=0 promoted=0 rejected=0 skipped=0 failed=0",
+        "evolve trust: checked=0 promoted=0 rejected=0 skipped=0 deferred=0 failed=0",
     ];
     let mut cursor = 0;
     for step in steps {
@@ -233,7 +233,9 @@ fn evolve_trust_runs_alone_and_rejects_mixing() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "{stdout}\n{stderr}");
     assert!(
-        stdout.contains("evolve trust: checked=0 promoted=0 rejected=0 skipped=0 failed=0"),
+        stdout.contains(
+            "evolve trust: checked=0 promoted=0 rejected=0 skipped=0 deferred=0 failed=0"
+        ),
         "{stdout}"
     );
     for args in [
@@ -330,6 +332,7 @@ fn evolve_trust_honors_limit() {
             .env("XDG_DATA_HOME", dir.join("data"))
             .env("RUSTSPACE_LEGACY_STORE", dir.join("skillrouter.db"))
             .env("RUSTSPACE_LLM_URL", "")
+            .env("RUSTSPACE_TRUST_SEMANTIC", "0")
             .output()
             .expect("spawn rustspace")
     };
@@ -378,5 +381,116 @@ fn evolve_trust_honors_limit() {
         stderr.contains("--limit must be greater than 0"),
         "{stderr}"
     );
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[test]
+fn evolve_simulate_requires_trust_and_reports_deferred() {
+    let (ok, help) = stdout(&["evolve", "--help"]);
+    assert!(ok && help.contains("--simulate"), "{help}");
+    let out = Command::new(binary())
+        .args(["evolve", "--simulate"])
+        .output()
+        .expect("spawn rustspace");
+    assert!(
+        !out.status.success(),
+        "--simulate without --trust must fail"
+    );
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("--simulate requires --trust"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let dir = scratch("trust-deferred");
+    let run = |args: &[&str], semantic: &str| {
+        Command::new(binary())
+            .args(args)
+            .env("HOME", &dir)
+            .env("XDG_DATA_HOME", dir.join("data"))
+            .env("RUSTSPACE_LEGACY_STORE", dir.join("skillrouter.db"))
+            .env("RUSTSPACE_LLM_URL", "")
+            .env("RUSTSPACE_TRUST_SEMANTIC", semantic)
+            .output()
+            .expect("spawn rustspace")
+    };
+    assert!(run(&["evolve", "--trust"], "1").status.success());
+    let store = rusqlite::Connection::open(dir.join("skillrouter.db")).unwrap();
+    let path = dir.join("skills/alpha/SKILL.md");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &path,
+        "---\nname: alpha\ndescription: Use when running the alpha demo skill.\n---\n\n# alpha\n\n1. Run it.\n\n```bash\necho ok\n```\n",
+    )
+    .unwrap();
+    store
+        .execute(
+            "INSERT INTO skill_records
+                 (skill_id, name, path, trust_state, lineage_origin,
+                  lineage_created_at, first_seen, last_updated)
+             VALUES ('alpha__imp_1', 'alpha', ?1, 'provisional', 'FIXED',
+                     '2026-12-06T00:00:00', '2026-12-06T00:00:00', '2026-12-06T00:00:00')",
+            [path.display().to_string()],
+        )
+        .unwrap();
+    for task in ["task_a", "task_b"] {
+        store
+            .execute(
+                "INSERT INTO skill_trust_observations
+                     (skill_id, observation_id, task_id, outcome, source, created_at)
+                 VALUES ('alpha__imp_1', ?1, ?2, 'success', 'task_result',
+                         '2026-12-06T00:00:00')",
+                [format!("task:{task}"), task.to_string()],
+            )
+            .unwrap();
+    }
+    drop(store);
+
+    // Semantic gate on by default, no LLM configured: fail-closed deferred.
+    let deferred = run(&["evolve", "--trust"], "1");
+    let stdout = String::from_utf8_lossy(&deferred.stdout);
+    assert!(deferred.status.success(), "{stdout}");
+    assert!(
+        stdout.contains("checked=0 promoted=0 rejected=0 skipped=0 deferred=1 failed=0"),
+        "{stdout}"
+    );
+    let store = rusqlite::Connection::open(dir.join("skillrouter.db")).unwrap();
+    let metadata: String = store
+        .query_row(
+            "SELECT metadata FROM skill_events
+              WHERE event_type = 'trust_evaluated' ORDER BY id DESC LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let metadata: serde_json::Value = serde_json::from_str(&metadata).unwrap();
+    assert_eq!(metadata["verdict"], "error");
+    assert_eq!(
+        metadata["reasons"],
+        serde_json::json!(["semantic_unavailable:llm_not_configured"])
+    );
+    drop(store);
+
+    // --simulate with static-only semantics: simulation has no chat -> deferred.
+    let simulated = run(&["evolve", "--trust", "--simulate"], "0");
+    let stdout = String::from_utf8_lossy(&simulated.stdout);
+    assert!(simulated.status.success(), "{stdout}");
+    assert!(
+        stdout.contains("checked=0 promoted=0 rejected=0 skipped=0 deferred=1 failed=0"),
+        "{stdout}"
+    );
+    let store = rusqlite::Connection::open(dir.join("skillrouter.db")).unwrap();
+    let metadata: String = store
+        .query_row(
+            "SELECT metadata FROM skill_events
+              WHERE event_type = 'trust_evaluated' ORDER BY id DESC LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let metadata: serde_json::Value = serde_json::from_str(&metadata).unwrap();
+    assert_eq!(metadata["simulate_requested"], true);
+    assert_eq!(metadata["checks"]["simulation"]["verdict"], "error");
+    drop(store);
     std::fs::remove_dir_all(dir).ok();
 }
