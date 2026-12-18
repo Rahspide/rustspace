@@ -36,18 +36,21 @@ export default function CuratorSettings() {
   const { t } = useTranslation();
   const [settings, setSettings] = useState<Settings | null>(null);
   const [baseline, setBaseline] = useState<Settings | null>(null);
+  const [resets, setResets] = useState<{ url?: boolean; model?: boolean }>({});
   const [key, setKey] = useState('');
   const [clearKey, setClearKey] = useState(false);
   const [busy, setBusy] = useState<'load' | 'save' | 'test' | null>('load');
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState<{ key: string; latency?: number } | null>(null);
-  const dirty = JSON.stringify(settings) !== JSON.stringify(baseline) || key.length > 0 || clearKey;
+  const dirty = JSON.stringify(settings) !== JSON.stringify(baseline) || key.length > 0 || clearKey || !!resets.url || !!resets.model;
+  const urlChanged = !!resets.url || settings?.url !== baseline?.url;
+  const needsKey = urlChanged && !key.trim() && !clearKey;
 
   const failure = (err: unknown, fallback: string) => {
     // Never echo server errors while submitting a key: an upstream error may contain it.
     const data = isAxiosError(err) ? err.response?.data : null;
     const message = typeof data?.error === 'string' ? data.error : data?.message;
-    setError(key ? t(fallback) : typeof message === 'string' ? message : t(fallback));
+    setError(message === 'key_required_for_new_url' ? t('curator.newUrlKeyHint') : key ? t(fallback) : typeof message === 'string' ? message : t(fallback));
   };
   const load = async () => {
     setBusy('load'); setError(null);
@@ -60,16 +63,28 @@ export default function CuratorSettings() {
   useEffect(() => { void load(); }, []);
 
   const change = (values: Partial<Settings>) => {
+    setResets(current => ({ ...current, ...('url' in values ? { url: false } : {}), ...('model' in values ? { model: false } : {}) }));
     setSettings(current => current ? { ...current, ...values } : current);
     setStatus(null); setError(null);
   };
   const save = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (!settings || busy || !dirty) return;
+    if (!settings || !baseline || busy || !dirty || needsKey) return;
     setBusy('save'); setError(null); setStatus(null);
     try {
-      const { key_configured: _, ...values } = settings;
-      const next = normalize(await curatorApi.save({ ...values, provider: values.provider ?? 'custom', ...(key && !clearKey ? { key } : {}), clear_key: clearKey }));
+      const patch: Parameters<typeof curatorApi.save>[0] = {};
+      for (const field of ['provider', 'protocol', 'url', 'model', 'trust_semantic', 'trust_simulate'] as const) {
+        if (settings[field] !== baseline[field]) Object.assign(patch, { [field]: settings[field] });
+      }
+      if (resets.url) patch.url = null;
+      if (resets.model) patch.model = null;
+      if (clearKey) patch.clear_key = true;
+      else if (key.trim()) patch.key = key;
+      const response = await curatorApi.save(patch);
+      // A reset resolves against the environment; reload its effective value.
+      setKey('');
+      const next = normalize(resets.url || resets.model ? await curatorApi.get() : response);
+      setResets({});
       setSettings(next); setBaseline(next); setKey(''); setClearKey(false);
       setStatus({ key: 'curator.saved' });
     } catch (err) { failure(err, 'curator.saveError'); }
@@ -103,15 +118,18 @@ export default function CuratorSettings() {
                   <option value="custom">{t('curator.custom')}</option>
                 </select>
               </label>
-              <label className="control min-w-0">{t('curator.model')}<input required value={settings.model} onChange={event => change({ model: event.target.value })} /></label>
-              <label className="control min-w-0">{t('curator.url')}<input required type="url" pattern="https?://.+" value={settings.url} onChange={event => change({ url: event.target.value })} aria-describedby="curator-local-hint" /></label>
+              {(['model', 'url'] as const).map(field => <div key={field} className="min-w-0 space-y-1">
+                <label className="control min-w-0">{t(`curator.${field}`)}<input required={!resets[field]} disabled={resets[field]} type={field === 'url' ? 'url' : 'text'} pattern={field === 'url' ? 'https?://.+' : undefined} value={settings[field]} onChange={event => change({ [field]: event.target.value })} aria-describedby={field === 'url' ? 'curator-local-hint' : undefined} /></label>
+                <button type="button" className="btn-outline-ink" onClick={() => { setResets(current => ({ ...current, [field]: !current[field] })); setStatus(null); setError(null); }}>{t(resets[field] ? 'curator.undoReset' : 'curator.resetEnv')}<span className="sr-only">: {t(`curator.${field}`)}</span></button>
+                {resets[field] ? <p className="text-xs text-muted">{t('curator.resetPending')}</p> : null}
+              </div>)}
               <label className="control min-w-0">{t('curator.protocol')}<select value={settings.protocol} onChange={event => change({ protocol: event.target.value as Settings['protocol'] })}><option value="openai">OpenAI</option><option value="anthropic">Anthropic</option></select></label>
             </div>
             <p id="curator-local-hint" className="text-xs text-muted">{t('curator.localHint')}</p>
             <div className="space-y-2">
-              <label className="control min-w-0">{t('curator.apiKey')}<input type="password" autoComplete="new-password" spellCheck={false} disabled={clearKey} value={key} placeholder={t(settings.key_configured ? 'curator.keyConfigured' : 'curator.keyPlaceholder')} aria-describedby="curator-key-hint" onChange={event => { setKey(event.target.value); setStatus(null); setError(null); }} /></label>
+              <label className="control min-w-0">{t('curator.apiKey')}<input type="password" autoComplete="new-password" spellCheck={false} disabled={clearKey} value={key} placeholder={t(settings.key_configured && !clearKey ? 'curator.keyConfigured' : 'curator.keyUnused')} aria-describedby="curator-key-hint" onChange={event => { setKey(event.target.value); setStatus(null); setError(null); }} /></label>
               {settings.key_configured ? <p className="text-xs text-muted">{t('curator.keyConfigured')}</p> : null}
-              {settings.key_configured ? <button type="button" className="btn-outline-ink" onClick={() => { setClearKey(!clearKey); setKey(''); setStatus(null); }}>{t(clearKey ? 'curator.undoClear' : 'curator.clearKey')}</button> : null}
+              <button type="button" className="btn-outline-ink" aria-pressed={clearKey} onClick={() => { setClearKey(!clearKey); setKey(''); setStatus(null); setError(null); }}>{t(clearKey ? 'curator.undoClear' : 'curator.clearKey')}</button>
               {clearKey ? <p className="text-xs text-danger">{t('curator.clearPending')}</p> : null}
               <p id="curator-key-hint" className="text-xs text-muted">{t('curator.keyHint')}</p>
             </div>
@@ -119,8 +137,9 @@ export default function CuratorSettings() {
               {(['trust_semantic', 'trust_simulate'] as const).map(field => <label key={field} className="flex items-start gap-3 text-sm cursor-pointer"><input type="checkbox" className="mt-1 shrink-0" checked={settings[field]} onChange={event => change({ [field]: event.target.checked })} /><span><span className="font-semibold">{t(`curator.${field}`)}</span><span className="block text-xs text-muted mt-1">{t(`curator.${field}Hint`)}</span></span></label>)}
             </div>
           </fieldset>
+          {needsKey ? <p className="text-sm text-danger" role="note">{t('curator.newUrlKeyHint')}</p> : null}
           <div className="flex flex-wrap gap-3 items-center">
-            <button type="submit" className="btn-primary disabled:opacity-50" disabled={!!busy || !dirty}>{t(busy === 'save' ? 'curator.saving' : 'curator.save')}</button>
+            <button type="submit" className="btn-primary disabled:opacity-50" disabled={!!busy || !dirty || needsKey}>{t(busy === 'save' ? 'curator.saving' : 'curator.save')}</button>
             <button type="button" className="btn-outline-ink disabled:opacity-50" disabled={!!busy || dirty} onClick={() => void test()}>{busy === 'test' ? <span className="inline-block h-3 w-3 mr-2 rounded-full border-2 border-current border-t-transparent animate-spin motion-reduce:animate-none" aria-hidden="true" /> : null}{t(busy === 'test' ? 'curator.testing' : 'curator.test')}</button>
             <span className="text-xs text-muted">{t(dirty ? 'curator.saveFirst' : 'curator.testHint')}</span>
           </div>
