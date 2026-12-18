@@ -242,6 +242,7 @@ fn main() -> Result<()> {
             let mut source_validated = false;
             let mut auto = false;
             let mut watch = false;
+            let mut trust = false;
             let mut it = args.iter().skip(1);
             while let Some(arg) = it.next() {
                 match arg.as_str() {
@@ -260,19 +261,36 @@ fn main() -> Result<()> {
                     "--source-validated" => source_validated = true,
                     "--auto" => auto = true,
                     "--watch" => watch = true,
+                    "--trust" => trust = true,
                     other => bail!("unknown evolve flag {other}"),
                 }
             }
             if watch && !auto {
                 bail!("evolve: --watch requires --auto");
             }
-            if auto && (drain || apply.is_some() || admit.is_some()) {
-                bail!("evolve: --auto cannot be combined with --drain, --apply or --admit");
+            if auto && (drain || apply.is_some() || admit.is_some() || trust) {
+                bail!(
+                    "evolve: --auto cannot be combined with --drain, --apply, --admit or --trust"
+                );
+            }
+            if trust && (drain || apply.is_some() || admit.is_some()) {
+                bail!("evolve: --trust cannot be combined with --drain, --apply or --admit");
             }
             if source_validated && (auto || admit.is_none()) {
                 bail!("evolve: --source-validated only applies to --admit");
             }
             let (engine, evidence) = engine_stores(&cfg)?;
+            if trust {
+                let report = rustspace::trust::promote_pass(&cfg, &engine);
+                println!(
+                    "evolve trust: checked={} promoted={} rejected={} skipped={} failed={}",
+                    report.checked, report.promoted, report.rejected, report.skipped, report.failed
+                );
+                if report.failed > 0 {
+                    bail!("evolve --trust: {} step(s) failed", report.failed);
+                }
+                return Ok(());
+            }
             if auto {
                 let chat: std::sync::Arc<dyn rustspace::llm::Chat> =
                     std::sync::Arc::new(rustspace::llm::HttpChat::new(&cfg));
@@ -335,7 +353,7 @@ fn main() -> Result<()> {
                     Ok(())
                 }
                 _ => bail!(
-                    "evolve needs --drain, --apply <action_id>|all or --admit <candidate_id>|all"
+                    "evolve needs --drain, --apply <action_id>|all, --admit <candidate_id>|all or --trust"
                 ),
             }
         }
@@ -419,7 +437,14 @@ const COMMANDS: &[CommandHelp] = &[
                 "with --admit: operator asserts source validity",
             ),
             ("--apply ID|all", "apply staged actions"),
-            ("--auto", "one pass: drain, admit all, drain, apply staged"),
+            (
+                "--trust",
+                "check provisional skills with enough successes and promote valid ones",
+            ),
+            (
+                "--auto",
+                "one pass: drain, admit all, drain, apply staged, trust",
+            ),
             (
                 "--watch",
                 "with --auto: repeat every RUSTSPACE_EVOLVE_INTERVAL_MINUTES (default 30)",
@@ -587,6 +612,12 @@ fn evolve_auto_pass(
             eprintln!("evolve --apply: {error}");
         }
     }
+    let trust = rustspace::trust::promote_pass(cfg, engine);
+    println!(
+        "evolve trust: checked={} promoted={} rejected={} skipped={} failed={}",
+        trust.checked, trust.promoted, trust.rejected, trust.skipped, trust.failed
+    );
+    errors += trust.failed;
     match rustspace::evolution_authoring::failed_actions(evidence) {
         Ok(failed) if !failed.is_empty() => println!(
             "evolve auto: failed actions={} (retry manually: evolve --apply <id>)",
