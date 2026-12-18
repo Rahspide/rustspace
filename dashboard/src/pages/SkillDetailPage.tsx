@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams, useParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { skillsApi, type SkillDetail, type SkillLineage } from '../api';
+import SkillTrustBadge from '../components/SkillTrustBadge';
 import EmptyState from '../components/EmptyState';
 import MetricCard from '../components/MetricCard';
 import SkillEvolutionGraph from '../components/skill-detail/SkillEvolutionGraph';
@@ -237,6 +238,7 @@ export default function SkillDetailPage() {
               <h2 className="text-2xl font-bold font-serif mt-1">{t('skillDetail.evolutionOverview')}</h2>
             </div>
             <div className="flex flex-wrap gap-2 text-xs">
+              <SkillTrustBadge skill={skillClass} showCounts />
               {skillClass.category?.trim() && <span className="tag px-2 py-1">{skillClass.category}</span>}
               {skillClass.visibility?.trim() && <span className="tag px-2 py-1">{skillClass.visibility}</span>}
               <span className="tag px-2 py-1">{skillClass.is_active ? t('skillDetail.activeTip') : t('skillDetail.inactiveAnchor')}</span>

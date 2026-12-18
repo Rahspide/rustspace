@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import type { SkillDetail } from '../../api';
 import { parseDiff } from '../../utils/diffParser';
+import SkillTrustBadge from '../SkillTrustBadge';
 import EmptyState from '../EmptyState';
 import ProgressBar from '../ProgressBar';
 import DiffViewer from './DiffViewer';
@@ -74,6 +75,7 @@ export default function SkillVersionDrawer({ skill, isOpen, onClose }: SkillVers
                   <div className="text-xs uppercase tracking-[0.16em] text-muted">{t('drawer.versionSummary')}</div>
                   <div className="text-sm text-muted">{skill.description || t('drawer.noDescriptionAvailable')}</div>
                   <div className="flex flex-wrap gap-2 text-xs">
+                    <SkillTrustBadge skill={skill} showCounts />
                     {skill.category?.trim() && <span className="tag px-2 py-1">{skill.category}</span>}
                     {skill.origin?.trim() && <span className="tag px-2 py-1">{skill.origin}</span>}
                     <span className="tag px-2 py-1">{t('drawer.gen', { generation: skill.generation })}</span>

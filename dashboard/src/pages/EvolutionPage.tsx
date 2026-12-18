@@ -10,6 +10,7 @@ import {
   type EvolutionReviewItem,
   type QualitySignalAuditRow,
 } from '../api';
+import CuratorSettings from '../components/CuratorSettings';
 import EmptyState from '../components/EmptyState';
 import MetricCard from '../components/MetricCard';
 import { formatDate, truncate } from '../utils/format';
@@ -326,6 +327,7 @@ export default function EvolutionPage() {
       </div>
 
       <EvolutionIntervalControl />
+      <CuratorSettings />
 
       <section className="metrics-row">
         <MetricCard label={t('evolution.openJobs')} value={summary.openJobs} hint={t('evolution.visibleJobs', { count: jobs.length })} />
