@@ -319,3 +319,64 @@ fn evolve_trust_exits_nonzero_when_the_pass_fails() {
     );
     std::fs::remove_dir_all(dir).ok();
 }
+
+#[test]
+fn evolve_trust_honors_limit() {
+    let dir = scratch("trust-limit");
+    let run = |args: &[&str]| {
+        Command::new(binary())
+            .args(args)
+            .env("HOME", &dir)
+            .env("XDG_DATA_HOME", dir.join("data"))
+            .env("RUSTSPACE_LEGACY_STORE", dir.join("skillrouter.db"))
+            .env("RUSTSPACE_LLM_URL", "")
+            .output()
+            .expect("spawn rustspace")
+    };
+    assert!(run(&["evolve", "--trust"]).status.success());
+    let store = rusqlite::Connection::open(dir.join("skillrouter.db")).unwrap();
+    for skill_id in ["alpha", "beta"] {
+        let path = dir.join(format!("skills/{skill_id}/SKILL.md"));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &path,
+            format!("---\nname: {skill_id}\ndescription: {skill_id} skill\n---\n\n# {skill_id}\n\n1. Run it.\n"),
+        )
+        .unwrap();
+        store
+            .execute(
+                "INSERT INTO skill_records
+                     (skill_id, name, path, trust_state, lineage_origin,
+                      lineage_created_at, first_seen, last_updated)
+                 VALUES (?1, ?1, ?2, 'provisional', 'FIXED',
+                         '2026-12-06T00:00:00', '2026-12-06T00:00:00', '2026-12-06T00:00:00')",
+                rusqlite::params![skill_id, path.display().to_string()],
+            )
+            .unwrap();
+        for task in ["task_a", "task_b"] {
+            store
+                .execute(
+                    "INSERT INTO skill_trust_observations
+                         (skill_id, observation_id, task_id, outcome, source, created_at)
+                     VALUES (?1, ?2, ?3, 'success', 'task_result', '2026-12-06T00:00:00')",
+                    rusqlite::params![skill_id, format!("task:{task}"), task],
+                )
+                .unwrap();
+        }
+    }
+    drop(store);
+    for _ in 0..2 {
+        let out = run(&["evolve", "--trust", "--limit", "1"]);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success(), "{stdout}");
+        assert!(stdout.contains("checked=1 promoted=1"), "{stdout}");
+    }
+    let out = run(&["evolve", "--trust", "--limit", "0"]);
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("--limit must be greater than 0"),
+        "{stderr}"
+    );
+    std::fs::remove_dir_all(dir).ok();
+}
