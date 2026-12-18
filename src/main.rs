@@ -304,7 +304,7 @@ fn main() -> Result<()> {
                     .then(|| rustspace::llm::HttpChat::effective(&cfg));
                 let options = rustspace::trust::Options {
                     simulate: simulate || rustspace::evolution::trust_simulate(&cfg),
-                    max_llm: None,
+                    call_budget: None,
                 };
                 let report = rustspace::trust::promote_pass_with_limit(
                     &cfg,
@@ -669,7 +669,7 @@ fn evolve_auto_pass(
     }
     let options = rustspace::trust::Options {
         simulate: rustspace::evolution::trust_simulate(cfg),
-        max_llm: Some(rustspace::trust::AUTO_LLM_BUDGET),
+        call_budget: Some(rustspace::trust::llm_call_budget()),
     };
     let trust = rustspace::trust::promote_pass_with_limit(
         cfg,
