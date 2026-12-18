@@ -322,6 +322,16 @@
     "openVersion": "Inspect version"
   },
   "evolution": {
+    "intervalLabel": "Evolution interval",
+    "intervalHint": "Applies to the next pass, no restart needed.",
+    "intervalMinutes": "{{count}} min",
+    "intervalHours": "{{count}} h",
+    "intervalSave": "Save",
+    "intervalSaving": "Saving…",
+    "intervalSaved": "Saved",
+    "intervalUnavailable": "Unavailable",
+    "intervalLoadError": "Could not load the interval. Try again.",
+    "intervalSaveError": "Could not save the interval. Try again.",
     "title": "Evolution audit",
     "refresh": "Refresh",
     "failedToLoad": "Failed to load evolution audit data",

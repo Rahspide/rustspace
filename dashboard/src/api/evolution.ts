@@ -9,7 +9,22 @@ import type {
   QualitySignalAuditRow,
 } from './types';
 
+type EvolutionInterval = {
+  minutes: number;
+  source: 'file' | 'env' | 'default';
+};
+
 export const evolutionApi = {
+  async getInterval(): Promise<EvolutionInterval> {
+    const response = await apiClient.get<EvolutionInterval>('/settings/evolution-interval');
+    return response.data;
+  },
+
+  async setInterval(minutes: number): Promise<EvolutionInterval> {
+    const response = await apiClient.put<EvolutionInterval>('/settings/evolution-interval', { minutes });
+    return response.data;
+  },
+
   async listJobs(params?: { status?: string; limit?: number }): Promise<EvolutionJob[]> {
     const response = await apiClient.get<{ items: EvolutionJob[] }>('/evolution/jobs', {
       params: {

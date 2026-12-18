@@ -382,6 +382,16 @@
     "noAnalysesDesc": "Результаты анализа появятся после сохранения записанного запуска в SQLite."
   },
   "evolution": {
+    "intervalLabel": "Интервал эволюции",
+    "intervalHint": "Применится к следующему проходу, без перезапуска",
+    "intervalMinutes": "{{count}} мин",
+    "intervalHours": "{{count}} ч",
+    "intervalSave": "Сохранить",
+    "intervalSaving": "Сохранение…",
+    "intervalSaved": "Сохранено",
+    "intervalUnavailable": "Недоступно",
+    "intervalLoadError": "Не удалось загрузить интервал. Повторите попытку.",
+    "intervalSaveError": "Не удалось сохранить интервал. Повторите попытку.",
     "title": "Проверка эволюции",
     "refresh": "Обновить",
     "failedToLoad": "Не удалось загрузить данные проверки эволюции",
