@@ -200,7 +200,22 @@
     "catalog": "Каталог навыков",
     "loadedClasses": "Загружено классов: {{count}}",
     "loadedClassesLabel": "Загруженные классы",
-    "emptySearchDesc": "Попробуйте другой запрос или очистите поиск."
+    "emptySearchDesc": "Попробуйте другой запрос или очистите поиск.",
+    "librarySummary": "Вся библиотека",
+    "totalClasses": "Классы",
+    "libraryVersions": "Все версии",
+    "scoredSkills": "Версии с оценкой",
+    "activityVersions": "Версии с активностью",
+    "libraryCompletions": "Завершения",
+    "searchResults": "Результаты",
+    "queryScope": "Поиск: «{{query}}»",
+    "allClasses": "Все классы",
+    "resultCount": "Найдено классов: {{count}}",
+    "resetFilters": "Сбросить поиск",
+    "pagination": "Страницы каталога",
+    "previous": "Назад",
+    "next": "Далее",
+    "pageRange": "{{start}}–{{end}} из {{total}} классов"
   },
   "skillDetail": {
     "loadingDetail": "Загрузка навыка…",
@@ -550,7 +565,17 @@
     "noGraphData": "Нет данных графа происхождения.",
     "tooltipScore": "Балл: {{value}}",
     "tooltipGeneration": "Поколение: {{value}}",
-    "tooltipOrigin": "Источник: {{value}}"
+    "tooltipOrigin": "Источник: {{value}}",
+    "legend": "Как читать схему.",
+    "legendDescription": "Стрелка: родитель → потомок. Зелёный узел — активная версия, серый — неактивная. Размер одинаковый. Применения: число выборов версии.",
+    "canvasDescription": "Происхождение версий. Полные имена и все связи доступны в таблице ниже.",
+    "textView": "Связи версий",
+    "parent": "Родитель",
+    "child": "Потомок",
+    "generation": "Поколение",
+    "status": "Статус",
+    "usage": "Выборы",
+    "root": "Корень"
   },
   "diffViewer": {
     "noFiles": "В diff нет файлов",

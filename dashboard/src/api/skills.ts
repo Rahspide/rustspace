@@ -1,7 +1,11 @@
 import apiClient from './client';
-import type { Skill, SkillDetail, SkillLineage, SkillStats } from './types';
+import type { Skill, SkillClassPage, SkillDetail, SkillLineage, SkillStats } from './types';
 
 export const skillsApi = {
+  async listSkillClasses(params: { query: string; sort: 'score' | 'updated' | 'name'; limit: number; offset: number }): Promise<SkillClassPage> {
+    const response = await apiClient.get<SkillClassPage>('/skills/classes', { params });
+    return response.data;
+  },
   async listSkills(params?: { activeOnly?: boolean; sort?: string; limit?: number; query?: string }): Promise<Skill[]> {
     const response = await apiClient.get<{ items: Skill[] }>('/skills', {
       params: {

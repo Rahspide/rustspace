@@ -1,207 +1,97 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
-import ForceGraph2D from 'react-force-graph-2d';
 import type { SkillGraphNode } from '../../hooks/useSkillEvolutionGraphData';
+import '../../pages/Skills.css';
 
-interface SkillGraphLink {
-  source: string;
-  target: string;
-}
-
-interface SkillEvolutionGraphProps {
-  graphData: {
-    nodes: SkillGraphNode[];
-    links: SkillGraphLink[];
-  };
+interface Props {
+  graphData: { nodes: SkillGraphNode[]; links: { source: string; target: string }[] };
   selectedNodeId?: string | null;
   onNodeClick: (node: SkillGraphNode) => void;
   onBackgroundClick?: () => void;
 }
 
-
-
-export default function SkillEvolutionGraph({
-  graphData,
-  selectedNodeId,
-  onNodeClick,
-  onBackgroundClick,
-}: SkillEvolutionGraphProps) {
+export default function SkillEvolutionGraph({ graphData, selectedNodeId, onNodeClick }: Props) {
   const { t } = useTranslation();
-  const graphContainerRef = useRef<HTMLDivElement>(null);
-  const fgRef = useRef<any>(null);
-  const [graphDim, setGraphDim] = useState({ width: 0, height: 0 });
-  const [colors, setColors] = useState({ background: '#121615', ink: '#E6EDE8', primary: '#D9EE74', muted: '#A3B0A6', border: '#4B5B4E' });
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const nodes = useMemo(() => [...graphData.nodes].sort((a, b) => a.generation - b.generation || a.name.localeCompare(b.name)), [graphData]);
+  const byId = new Map(nodes.map(node => [node.id, node]));
+  const incoming = (id: string) => graphData.links.filter(edge => edge.target === id);
+  const roots = nodes.filter(node => incoming(node.id).length === 0);
+  const chain = useMemo(() => {
+    if (!nodes.length || nodes.length > 5 || roots.length !== 1 || graphData.links.length !== nodes.length - 1) return null;
+    const ordered: SkillGraphNode[] = [];
+    let next: SkillGraphNode | undefined = roots[0];
+    while (next && !ordered.includes(next)) {
+      ordered.push(next);
+      const outgoing = graphData.links.filter(edge => edge.source === next!.id);
+      if (outgoing.length > 1 || incoming(next.id).length > 1) return null;
+      next = byId.get(outgoing[0]?.target);
+    }
+    return ordered.length === nodes.length ? ordered : null;
+  }, [graphData, nodes]);
+  const height = Math.max(220, nodes.length * 72 + 28);
   useEffect(() => {
-    const update = () => { const css = getComputedStyle(document.documentElement); setColors({ background: css.getPropertyValue('--color-bg-page').trim(), ink: css.getPropertyValue('--color-ink').trim(), primary: css.getPropertyValue('--color-primary').trim(), muted: css.getPropertyValue('--color-muted').trim(), border: css.getPropertyValue('--color-border-dark').trim() }); };
-    update(); const observer = new MutationObserver(update); observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] }); return () => observer.disconnect();
-  }, []);
-  const forceConfigured = useRef(false);
-
-  useEffect(() => {
-    if (!graphContainerRef.current) {
-      return;
-    }
-
-    const observer = new ResizeObserver((entries) => {
-      const entry = entries[0];
-      if (!entry) {
-        return;
-      }
-      const { width, height } = entry.contentRect;
-      if (width > 0 && height > 0) {
-        setGraphDim({ width, height });
-      }
-    });
-
-    observer.observe(graphContainerRef.current);
-    return () => observer.disconnect();
-  }, []);
-
-  useEffect(() => {
-    if (!fgRef.current || forceConfigured.current) {
-      return;
-    }
-    forceConfigured.current = true;
-
-    const fg = fgRef.current;
-    fg.d3Force('charge')?.strength(-100);
-    fg.d3Force('link')?.distance(40);
-    fg.d3Force('center')?.strength(0.05);
-  }, [graphDim]);
-
-  const paintNode = useCallback((node: object, ctx: CanvasRenderingContext2D, globalScale: number) => {
-    const graphNode = node as SkillGraphNode;
-    const baseRadius = 7 + graphNode.usageRatio * 7;
-    const fontSize = 12 / globalScale;
-    const x = graphNode.x ?? 0;
-    const y = graphNode.y ?? 0;
-    const isSelected = graphNode.id === selectedNodeId;
-
-    const nodeColor = graphNode.isActive ? colors.primary : colors.muted;
-    ctx.beginPath();
-    ctx.arc(x, y, baseRadius + 1.5, 0, 2 * Math.PI, false);
-    ctx.fillStyle = colors.background;
-    ctx.fill();
-
-    ctx.beginPath();
-    ctx.arc(x, y, baseRadius, 0, 2 * Math.PI, false);
-    ctx.fillStyle = nodeColor;
-    ctx.shadowBlur = 0;
-    ctx.fill();
-    ctx.shadowBlur = 0;
-
-    ctx.beginPath();
-    ctx.arc(x, y, Math.max(2.6, baseRadius * 0.45), 0, 2 * Math.PI, false);
-    ctx.fillStyle = colors.background;
-    ctx.fill();
-
-    if (isSelected) {
-      ctx.beginPath();
-      ctx.arc(x, y, baseRadius + 4, 0, 2 * Math.PI, false);
-      ctx.strokeStyle = colors.ink;
-      ctx.lineWidth = 2 / globalScale;
-      ctx.stroke();
-    }
-
-    ctx.font = `${fontSize}px ui-monospace`;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'top';
-    ctx.fillStyle = colors.ink;
-    ctx.fillText(graphNode.name, x, y + baseRadius + 5 / globalScale);
-  }, [selectedNodeId, colors]);
-
-  const paintLink = useCallback((link: object, ctx: CanvasRenderingContext2D) => {
-    const source = (link as any).source as SkillGraphNode | undefined;
-    const target = (link as any).target as SkillGraphNode | undefined;
-    if (!source || !target) {
-      return;
-    }
-
-    const sx = source.x;
-    const sy = source.y;
-    const tx = target.x;
-    const ty = target.y;
-    if (sx === undefined || sy === undefined || tx === undefined || ty === undefined) {
-      return;
-    }
-
-    const dx = tx - sx;
-    const dy = ty - sy;
-    const dist = Math.hypot(dx, dy) || 1;
-    const nx = -dy / dist;
-    const ny = dx / dist;
-
-    const curveKey = `${source.id}->${target.id}`;
-    let hash = 0;
-    for (let i = 0; i < curveKey.length; i += 1) {
-      hash = ((hash << 5) - hash + curveKey.charCodeAt(i)) | 0;
-    }
-    const curveSign = hash % 2 === 0 ? 1 : -1;
-    const baseOffset = Math.min(14, dist * 0.08) * curveSign;
-
-    const c1x = sx + dx * 0.33 + nx * baseOffset;
-    const c1y = sy + dy * 0.33 + ny * baseOffset;
-    const c2x = sx + dx * 0.67 + nx * baseOffset;
-    const c2y = sy + dy * 0.67 + ny * baseOffset;
-
-    ctx.save();
-    ctx.lineCap = 'round';
-
-    ctx.beginPath();
-    ctx.moveTo(sx, sy);
-    ctx.bezierCurveTo(c1x, c1y, c2x, c2y, tx, ty);
-    ctx.strokeStyle = colors.border;
-    ctx.lineWidth = 1.5;
-    ctx.stroke();
-    ctx.restore();
-  }, [colors]);
-
-  if (graphData.nodes.length === 0) {
-    return <div className="text-sm text-muted p-4">{t('graph.noGraphData')}</div>;
-  }
-
-  return (
-    <div className="graph-canvas" ref={graphContainerRef}>
-      {graphDim.width > 0 && graphDim.height > 0 ? (
-        <ForceGraph2D
-          ref={fgRef}
-          backgroundColor={colors.background}
-          onEngineStop={() => { if (graphData.nodes.length === 1) { fgRef.current?.centerAt(0, 0, 0); fgRef.current?.zoom(1.5, 0); } else { fgRef.current?.zoomToFit(300, 45); } }}
-          width={graphDim.width}
-          height={graphDim.height}
-          graphData={graphData}
-          cooldownTicks={120}
-          nodeRelSize={6}
-          maxZoom={2.3}
-          nodeLabel={(node) => {
-            const graphNode = node as SkillGraphNode;
-            return [
-              graphNode.name,
-              t('graph.tooltipScore', { value: graphNode.score.toFixed(1) }),
-              t('graph.tooltipGeneration', { value: graphNode.generation }),
-              t('graph.tooltipOrigin', { value: graphNode.origin }),
-            ].join('\n');
-          }}
-          onNodeClick={(node) => {
-            const graphNode = node as SkillGraphNode;
-            if (fgRef.current && typeof graphNode.x === 'number' && typeof graphNode.y === 'number') {
-              fgRef.current.centerAt(graphNode.x, graphNode.y, 600);
-              fgRef.current.zoom(2.3, 600);
-            }
-            onNodeClick(graphNode);
-          }}
-          onBackgroundClick={() => onBackgroundClick?.()}
-          onNodeHover={(node) => {
-            document.body.style.cursor = node ? 'pointer' : 'default';
-          }}
-          nodeCanvasObject={paintNode}
-          linkCanvasObject={paintLink}
-          linkCanvasObjectMode={() => 'replace'}
-          d3AlphaDecay={0.02}
-          d3VelocityDecay={0.3}
-          warmupTicks={80}
-        />
-      ) : null}
+    const element = canvas.current;
+    if (!element || chain) return;
+    const draw = () => {
+      const width = element.parentElement?.clientWidth ?? 300;
+      const ratio = window.devicePixelRatio || 1;
+      element.width = width * ratio; element.height = height * ratio;
+      element.style.width = `${width}px`; element.style.height = `${height}px`;
+      const ctx = element.getContext('2d');
+      if (!ctx) return;
+      ctx.scale(ratio, ratio);
+      const css = getComputedStyle(document.documentElement);
+      const ink = css.getPropertyValue('--color-ink').trim();
+      const muted = css.getPropertyValue('--color-muted').trim();
+      const primary = css.getPropertyValue('--color-primary').trim();
+      const border = css.getPropertyValue('--color-border-dark').trim();
+      // Fixed non-overlapping label rows: each node owns 72px and the full remaining width.
+      const x = Math.min(110, width * .27);
+      const y = (id: string) => nodes.findIndex(node => node.id === id) * 72 + 38;
+      graphData.links.forEach((edge, index) => {
+        if (!byId.has(edge.source) || !byId.has(edge.target)) return;
+        const sy = y(edge.source), ty = y(edge.target);
+        const lane = 16 + (index % 8) * 8;
+        ctx.strokeStyle = border; ctx.lineWidth = 1.5;
+        ctx.beginPath(); ctx.moveTo(x - 9, sy); ctx.lineTo(lane, sy); ctx.lineTo(lane, ty); ctx.lineTo(x - 12, ty); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(x - 18, ty - 4); ctx.lineTo(x - 12, ty); ctx.lineTo(x - 18, ty + 4); ctx.stroke();
+      });
+      nodes.forEach(node => {
+        const cy = y(node.id);
+        ctx.fillStyle = node.isActive ? primary : muted;
+        ctx.beginPath(); ctx.arc(x, cy, 7, 0, Math.PI * 2); ctx.fill();
+        if (selectedNodeId === node.id) { ctx.strokeStyle = ink; ctx.beginPath(); ctx.arc(x, cy, 11, 0, Math.PI * 2); ctx.stroke(); }
+        ctx.fillStyle = ink; ctx.font = '13px ui-monospace';
+        let label = node.name;
+        while (label.length && ctx.measureText(label).width > width - x - 40) label = label.slice(0, -1);
+        if (label !== node.name) label = label.slice(0, -1) + '…';
+        ctx.fillText(label, x + 20, cy + 4);
+        ctx.fillStyle = muted; ctx.font = '12px sans-serif';
+        ctx.fillText(t('graph.tooltipGeneration', { value: node.generation }), x + 20, cy + 24);
+      });
+    };
+    draw(); const observer = new ResizeObserver(draw); observer.observe(element.parentElement!);
+    const theme = new MutationObserver(draw); theme.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+    return () => { observer.disconnect(); theme.disconnect(); };
+  }, [nodes, graphData, chain, height, selectedNodeId, t]);
+  const versionButton = (node: SkillGraphNode) => <button type="button" className="graph-version" aria-pressed={selectedNodeId === node.id} onClick={() => onNodeClick(node)}>{node.name}</button>;
+  return <div className="graph-content">
+    <p className="graph-legend"><strong>{t('graph.legend')}</strong> {t('graph.legendDescription')}</p>
+    <div className="graph-visual">
+      {chain ? <ol className="graph-chain">{chain.map(node => <li key={node.id}><span className={`graph-dot ${node.isActive ? 'graph-dot-active' : ''}`} />{versionButton(node)}<span>{t('graph.tooltipGeneration', { value: node.generation })} · {t(node.isActive ? 'common.active' : 'common.inactive')}</span></li>)}</ol> : <canvas ref={canvas} role="img" aria-label={t('graph.canvasDescription')} onClick={event => {
+        const index = Math.round((event.clientY - event.currentTarget.getBoundingClientRect().top - 38) / 72);
+        if (nodes[index]) onNodeClick(nodes[index]);
+      }} onMouseMove={event => {
+        const index = Math.round((event.clientY - event.currentTarget.getBoundingClientRect().top - 38) / 72);
+        event.currentTarget.title = nodes[index]?.name ?? '';
+      }} />}
     </div>
-  );
+    <div className="graph-text"><h3>{t('graph.textView')}</h3>
+      <table className="graph-table"><thead><tr><th>{t('graph.parent')}</th><th>{t('graph.child')}</th><th>{t('graph.generation')}</th><th>{t('graph.status')}</th><th>{t('graph.usage')}</th></tr></thead><tbody>{nodes.flatMap(node => {
+        const parents = incoming(node.id);
+        return (parents.length ? parents : [{ source: '', target: node.id }]).map(edge => <tr key={`${edge.source}-${node.id}`}><td data-label={t('graph.parent')}>{byId.get(edge.source) ? versionButton(byId.get(edge.source)!) : edge.source || t('graph.root')}</td><td data-label={t('graph.child')}>{versionButton(node)}</td><td data-label={t('graph.generation')}>{node.generation}</td><td data-label={t('graph.status')}>{t(node.isActive ? 'common.active' : 'common.inactive')}</td><td data-label={t('graph.usage')}>{node.totalSelections}</td></tr>);
+      })}</tbody></table>
+    </div>
+  </div>;
 }

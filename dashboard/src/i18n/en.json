@@ -156,7 +156,22 @@
     "catalog": "Skill catalog",
     "loadedClasses": "Loaded classes: {{count}}",
     "loadedClassesLabel": "Loaded classes",
-    "emptySearchDesc": "Try another query or clear the search."
+    "emptySearchDesc": "Try another query or clear the search.",
+    "librarySummary": "Entire library",
+    "totalClasses": "Classes",
+    "libraryVersions": "All versions",
+    "scoredSkills": "Scored versions",
+    "activityVersions": "Versions with activity",
+    "libraryCompletions": "Completions",
+    "searchResults": "Results",
+    "queryScope": "Search: “{{query}}”",
+    "allClasses": "All classes",
+    "resultCount": "Classes found: {{count}}",
+    "resetFilters": "Clear search",
+    "pagination": "Catalog pages",
+    "previous": "Previous",
+    "next": "Next",
+    "pageRange": "{{start}}–{{end}} of {{total}} classes"
   },
   "skillDetail": {
     "loadingDetail": "Loading skill detail…",
@@ -488,7 +503,17 @@
     "noGraphData": "No lineage graph data.",
     "tooltipScore": "score: {{value}}",
     "tooltipGeneration": "generation: {{value}}",
-    "tooltipOrigin": "origin: {{value}}"
+    "tooltipOrigin": "origin: {{value}}",
+    "legend": "Reading this graph.",
+    "legendDescription": "Arrow: parent → child. Green nodes are active; grey nodes are inactive. All nodes have equal size. Usage means the number of version selections.",
+    "canvasDescription": "Version lineage. Full names and all relationships are available in the table below.",
+    "textView": "Version relationships",
+    "parent": "Parent",
+    "child": "Child",
+    "generation": "Generation",
+    "status": "Status",
+    "usage": "Selections",
+    "root": "Root"
   },
   "diffViewer": {
     "noFiles": "No files in diff",

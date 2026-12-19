@@ -1,117 +1,89 @@
-import { useEffect, useMemo, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { useEffect, useRef, useState } from 'react';
+import { Link, useLocation, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { skillsApi, type Skill, type SkillStats } from '../api';
+import { skillsApi, type SkillClassPage, type SkillStats } from '../api';
 import SkillTrustBadge from '../components/SkillTrustBadge';
 import EmptyState from '../components/EmptyState';
-import MetricCard from '../components/MetricCard';
 import { formatDate } from '../utils/format';
-import { buildSkillClasses } from '../utils/skillClasses';
+import './Skills.css';
 
 export default function SkillsPage() {
   const { t } = useTranslation();
-  const [skills, setSkills] = useState<Skill[]>([]);
+  const [params, setParams] = useSearchParams();
+  const location = useLocation();
+  const q = params.get('q') ?? '';
+  const sort = ['score', 'updated', 'name'].includes(params.get('sort') ?? '') ? params.get('sort') as 'score' | 'updated' | 'name' : 'score';
+  const rawPage = Number(params.get('page'));
+  const page = Number.isSafeInteger(rawPage) && rawPage > 0 ? rawPage : 1;
+  const [query, setQuery] = useState(q);
+  const [data, setData] = useState<SkillClassPage | null>(null);
   const [stats, setStats] = useState<SkillStats | null>(null);
+  const [statsError, setStatsError] = useState(false);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [query, setQuery] = useState('');
-  const [searchQuery, setSearchQuery] = useState('');
-  useEffect(() => { const timer = window.setTimeout(() => setSearchQuery(query), 250); return () => window.clearTimeout(timer); }, [query]);
-  const [sort, setSort] = useState<'score' | 'updated' | 'name'>('score');
-
+  const [error, setError] = useState(false);
+  const [retry, setRetry] = useState(0);
+  const restored = useRef('');
+  useEffect(() => setQuery(q), [q]);
+  const update = (nextQ: string, nextSort: string, nextPage: number, replace = false) => {
+    setParams({ ...(nextQ ? { q: nextQ } : {}), sort: nextSort, page: String(nextPage) }, { replace });
+  };
   useEffect(() => {
-    let cancelled = false;
-    const load = async () => {
-      setLoading(true);
-      setError(null);
-      try {
-        const [skillItems, skillStats] = await Promise.all([
-          skillsApi.listSkills({ activeOnly: false, sort, limit: 200, query: searchQuery }),
-          skillsApi.getSkillStats(),
-        ]);
-        if (!cancelled) {
-          setSkills(skillItems);
-          setStats(skillStats);
-        }
-      } catch (err) {
-        if (!cancelled) {
-          setError(err instanceof Error ? err.message : t('skills.failedToLoad'));
-        }
-      } finally {
-        if (!cancelled) {
-          setLoading(false);
-        }
+    if (query === q) return;
+    const timer = window.setTimeout(() => update(query, sort, 1, true), 250);
+    return () => window.clearTimeout(timer);
+  }, [query, q, sort]);
+  useEffect(() => {
+    let ignore = false;
+    skillsApi.getSkillStats().then(value => { if (!ignore) { setStats(value); setStatsError(false); } }).catch(() => { if (!ignore) setStatsError(true); });
+    return () => { ignore = true; };
+  }, [retry]);
+  useEffect(() => {
+    let ignore = false;
+    setLoading(true); setError(false);
+    skillsApi.listSkillClasses({ query: q, sort, limit: 25, offset: (page - 1) * 25 }).then(value => {
+      if (!ignore) { setData(value); setLoading(false); }
+    }).catch(() => { if (!ignore) { setError(true); setLoading(false); } });
+    return () => { ignore = true; };
+  }, [q, sort, page, retry]);
+  useEffect(() => {
+    if (loading || error || restored.current === location.key) return;
+    restored.current = location.key;
+    try {
+      const saved = sessionStorage.getItem(`skills:${location.search}`);
+      if (saved) {
+        const { y, id } = JSON.parse(saved);
+        if (typeof id === 'string' && Number.isFinite(y)) requestAnimationFrame(() => { document.getElementById(id)?.focus({ preventScroll: true }); window.scrollTo(0, y); });
       }
-    };
-    void load();
-    return () => {
-      cancelled = true;
-    };
-  }, [sort, searchQuery, t]);
-
-  const skillClasses = useMemo(() => buildSkillClasses(skills), [skills]);
-
-  const filteredClasses = useMemo(() => {
-    const base = skillClasses;
-    return [...base].sort((left, right) => {
-      if (sort === 'name') {
-        return left.representative.name.localeCompare(right.representative.name);
-      }
-      if (sort === 'updated') {
-        return Date.parse(right.latest_updated) - Date.parse(left.latest_updated);
-      }
-      return right.best_score - left.best_score;
-    });
-  }, [skillClasses, sort]);
-
-  const totalActiveVersions = useMemo(
-    () => skillClasses.reduce((sum, skillClass) => sum + skillClass.active_count, 0),
-    [skillClasses],
-  );
-
-  const averageBestScore = useMemo(() => {
-    if (skillClasses.length === 0) {
-      return 0;
-    }
-    return skillClasses.reduce((sum, skillClass) => sum + skillClass.best_score, 0) / skillClasses.length;
-  }, [skillClasses]);
-
-  return (
-    <div className="page">
-      <div className="page-heading"><div><div className="eyebrow">RustSpace / {t('nav.skills')}</div><h1>{t('skills.title')}</h1></div></div>
-      <div className="skill-tools" role="search">
-        <label className="control search">{t('skills.searchLabel')}<input type="search" value={query} onChange={event => setQuery(event.target.value)} placeholder={t('skills.searchPlaceholder')} /></label>
-        <label className="control">{t('skills.sortLabel')}<select value={sort} onChange={event => setSort(event.target.value as typeof sort)}><option value="score">{t('skills.sortByScore')}</option><option value="updated">{t('skills.sortByUpdated')}</option><option value="name">{t('skills.sortByName')}</option></select></label>
-      </div>
-      <p className="text-xs text-muted">{t('skills.loadedScope')}</p>
-      {stats ? (
-        <section className="metrics-row">
-          <MetricCard label={t('skills.loadedClassesLabel')} value={skillClasses.length} hint={t('skills.versionsHint', { count: stats.total_skills_all })} />
-          <MetricCard label={t('skills.activeVersions')} value={totalActiveVersions} hint={t('skills.withActivity', { count: stats.skills_with_activity })} />
-          <MetricCard label={t('skills.avgBestScore')} value={averageBestScore.toFixed(1)} hint={t('skills.bestNodeScoreHint')} />
-          <MetricCard label={t('skills.selections')} value={stats.total_selections} hint={t('skills.completionsHint', { count: stats.total_completions })} />
-        </section>
-      ) : null}
-
-      {loading ? <div className="text-sm text-muted">{t('skills.loadingSkills')}</div> : null}
-      {error ? <div className="text-sm text-danger">{error}</div> : null}
-
-      {!loading && !error && filteredClasses.length === 0 ? (
-        <EmptyState title={t('skills.noSkillsMatch')} description={t(query.trim() ? 'skills.emptySearchDesc' : 'skills.noSkillsMatchDesc')} />
-      ) : null}
-
-      {!loading && !error && filteredClasses.length > 0 ? (
-        <section className="panel-surface">
-          <div className="panel-heading"><h2>{t('skills.catalog')}</h2><span className="text-xs text-muted font-mono">{t('skills.loadedClasses', { count: filteredClasses.length })}</span></div>
-          <div className="table-scroll"><table className="data-table skills-table"><thead><tr><th>{t('skills.skill')}</th><th>{t('skillDetail.versions')}</th><th className="secondary-column">{t('skills.selections')}</th><th className="secondary-column">{t('drawer.lastUpdated')}</th><th className="number">{t('skills.bestScore')}</th></tr></thead><tbody>
-          {filteredClasses.map(skillClass => <tr key={skillClass.class_id}>
-            <td><Link className="skill-link" to={`/skills/${encodeURIComponent(skillClass.representative.skill_id)}`}>{skillClass.representative.name}</Link><p className="table-description" title={skillClass.representative.description || undefined}>{skillClass.representative.description || t('skills.noClassDescription')}</p><div className="flex flex-wrap gap-1 mt-2">{skillClass.versions.every(version => version.trust_state === skillClass.representative.trust_state) && <SkillTrustBadge skill={{ trust_state: skillClass.representative.trust_state }} />}{[...skillClass.origins, ...skillClass.tags.slice(0, 5)].map((tag, index) => <span className="tag" key={`${tag}-${index}`}>{tag}</span>)}{skillClass.tags.length > 5 && <span className="tag">{t('common.tags', { count: skillClass.tags.length - 5 })}</span>}</div></td>
-            <td className="skills-versions"><span className="skills-desktop-versions font-mono">{skillClass.version_count}</span><div className="skills-desktop-versions text-xs text-muted mt-1">{t('skills.active', { count: skillClass.active_count })}</div><span className="skills-mobile-meta">{t('skills.cardVersions', { count: skillClass.version_count, active: skillClass.active_count })}</span></td>
-            <td className="secondary-column font-mono">{skillClass.total_selections}</td><td className="secondary-column font-mono text-xs text-muted">{formatDate(skillClass.latest_updated)}</td><td className="number text-primary">{skillClass.best_score.toFixed(1)}</td>
-          </tr>)}
-          </tbody></table></div>
-        </section>
-      ) : null}
+    } catch { /* Navigation still works when storage is disabled. */ }
+  }, [loading, error, location.key, location.search]);
+  const savePosition = (id: string) => {
+    try { sessionStorage.setItem(`skills:${location.search}`, JSON.stringify({ y: window.scrollY, id })); } catch { /* Storage is optional. */ }
+  };
+  const summary = stats ? [
+    ['skills.totalClasses', stats.total_classes], ['skills.libraryVersions', stats.total_skills_all],
+    ['skills.scoredSkills', stats.scored_skills], ['skills.activityVersions', stats.skills_with_activity],
+    ['skills.selections', stats.total_selections], ['skills.libraryCompletions', stats.total_completions],
+  ] as const : [];
+  return <div className="page skills-page">
+    <h1>{t('skills.title')}</h1>
+    <section className="panel-surface skills-library" aria-labelledby="skills-library-title">
+      <h2 id="skills-library-title">{t('skills.librarySummary')}</h2>
+      {stats ? <dl>{summary.map(([label, value]) => <div key={label}><dt>{t(label)}</dt><dd>{value.toLocaleString()}</dd></div>)}</dl> : <p role="status">{t(statsError ? 'skills.failedToLoad' : 'skills.loadingSkills')}</p>}
+    </section>
+    <div className="skill-tools" role="search">
+      <label className="control search">{t('skills.searchLabel')}<input type="search" value={query} onChange={event => setQuery(event.target.value)} placeholder={t('skills.searchPlaceholder')} /></label>
+      <label className="control">{t('skills.sortLabel')}<select value={sort} onChange={event => { setQuery(q); update(q, event.target.value, 1); }}><option value="score">{t('skills.sortByScore')}</option><option value="updated">{t('skills.sortByUpdated')}</option><option value="name">{t('skills.sortByName')}</option></select></label>
     </div>
-  );
+    <section className="panel-surface skills-results" aria-busy={loading}>
+      <div className="panel-heading"><div><h2>{t('skills.searchResults')}</h2><p>{q ? t('skills.queryScope', { query: q }) : t('skills.allClasses')} · {t(`skills.${sort === 'score' ? 'sortByScore' : sort === 'updated' ? 'sortByUpdated' : 'sortByName'}`)}</p></div>{!loading && !error && data && <span role="status">{t('skills.resultCount', { count: data.total })}</span>}</div>
+      {loading ? <p className="skills-message" role="status">{t('skills.loadingSkills')}</p> : error ? <div className="skills-message" role="alert"><p>{t('skills.failedToLoad')}</p><button className="btn-outline" onClick={() => setRetry(value => value + 1)}>{t('common.retry')}</button></div> : data && <>
+        {data.items.length === 0 ? <><EmptyState title={t('skills.noSkillsMatch')} description={t(q ? 'skills.emptySearchDesc' : 'skills.noSkillsMatchDesc')} />{q && <button className="btn-outline" onClick={() => { setQuery(''); update('', sort, 1); }}>{t('skills.resetFilters')}</button>}</> :
+          <table className="data-table skills-table"><thead><tr><th>{t('skills.skill')}</th><th>{t('skillDetail.versions')}</th><th className="skills-secondary">{t('skills.selections')}</th><th className="skills-secondary">{t('drawer.lastUpdated')}</th><th>{t('skills.bestScore')}</th></tr></thead><tbody>{data.items.map(item => {
+            const id = `skill-${item.class_id}`;
+            return <tr key={item.class_id}><td><div className="skills-name"><Link id={id} className="skill-link" to={`/skills/${encodeURIComponent(item.representative.skill_id)}`} state={{ skillsReturn: `/skills${location.search}` }} onClick={() => savePosition(id)}>{item.representative.name}</Link>{item.trust_uniform && <SkillTrustBadge skill={item.representative} />}</div><p className="table-description">{item.representative.description || t('skills.noClassDescription')}</p></td><td><span className="font-mono">{item.version_count}</span><span className="skills-active">{t('skills.active', { count: item.active_count })}</span></td><td className="skills-secondary font-mono">{item.total_selections}</td><td className="skills-secondary">{formatDate(item.latest_updated)}</td><td className="skills-score"><span className="skills-mobile-label">{t('skills.bestScore')}: </span>{item.best_score.toFixed(1)}</td></tr>;
+          })}</tbody></table>}
+        <nav className="skills-pagination" aria-label={t('skills.pagination')}><p>{t('skills.pageRange', { start: data.count ? data.offset + 1 : 0, end: data.offset + data.count, total: data.total })}</p><div><button className="btn-outline" disabled={page === 1} onClick={() => update(q, sort, page - 1)}>{t('skills.previous')}</button><span>{page}</span><button className="btn-outline" disabled={data.offset + data.count >= data.total} onClick={() => update(q, sort, page + 1)}>{t('skills.next')}</button></div></nav>
+      </>}
+    </section>
+  </div>;
 }

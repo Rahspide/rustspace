@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import type { SkillDetail } from '../../api';
 import { parseDiff } from '../../utils/diffParser';
@@ -39,6 +39,7 @@ function resolveSourcePreview(skill: SkillDetail) {
 
 export default function SkillVersionDrawer({ skill, isOpen, onClose }: SkillVersionDrawerProps) {
   const { t } = useTranslation();
+  const location = useLocation();
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
     if (isOpen && skill) heading.current?.focus();
@@ -63,7 +64,7 @@ export default function SkillVersionDrawer({ skill, isOpen, onClose }: SkillVers
               <p className="text-xs text-muted font-mono break-all">{skill.skill_id}</p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              <Link to={`/skills/${encodeURIComponent(skill.skill_id)}`} className="btn-outline-ink text-sm whitespace-nowrap">
+              <Link to={`/skills/${encodeURIComponent(skill.skill_id)}`} state={location.state} className="btn-outline-ink text-sm whitespace-nowrap">
                 {t('drawer.openAsMainShort')}
               </Link>
               <button type="button" onClick={onClose} className="btn-outline-ink text-sm whitespace-nowrap">
