@@ -57,7 +57,7 @@ export default function SkillDetailPage() {
       try {
         const [detail, lineage] = await Promise.all([
           skillsApi.getSkill(skillId),
-          skillsApi.getLineage(skillId).catch(() => { throw new Error('lineage-load-failed'); }),
+          skillsApi.getLineage(skillId).catch(() => null),
         ]);
         if (!cancelled) {
           setSkillClass(detail);
