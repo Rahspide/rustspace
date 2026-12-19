@@ -15,6 +15,8 @@ export type {
   PipelineStage,
   QualitySignalAuditRow,
   Skill,
+  SkillClass,
+  SkillClassPage,
   SkillDetail,
   SkillLineage,
   SkillLineageEdge,

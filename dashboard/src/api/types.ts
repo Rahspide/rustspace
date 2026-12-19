@@ -129,7 +129,31 @@ export interface SkillDetail extends Skill {
   source: SkillSource;
 }
 
+export interface SkillClass {
+  class_id: string;
+  representative: Skill;
+  version_count: number;
+  active_count: number;
+  best_score: number;
+  average_score: number;
+  latest_updated: string;
+  origins: string[];
+  tags: string[];
+  total_selections: number;
+  trust_uniform: boolean;
+}
+
+export interface SkillClassPage {
+  items: SkillClass[];
+  count: number;
+  total: number;
+  limit: number;
+  offset: number;
+}
+
 export interface SkillStats {
+  total_classes: number;
+  scored_skills: number;
   by_trust_state?: Record<string, number>;
   total_skills: number;
   total_skills_all: number;

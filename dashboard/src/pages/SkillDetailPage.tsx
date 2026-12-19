@@ -1,6 +1,6 @@
 import { isAxiosError } from 'axios';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Link, useSearchParams, useParams } from 'react-router-dom';
+import { Link, useSearchParams, useParams, useLocation } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { skillsApi, type SkillDetail, type SkillLineage } from '../api';
 import SkillTrustBadge from '../components/SkillTrustBadge';
@@ -19,6 +19,9 @@ const DRAWER_ANIMATION_DURATION_MS = 300;
 export default function SkillDetailPage() {
   const { t } = useTranslation();
   const { skillId = '' } = useParams();
+  const location = useLocation();
+  const returnTo = typeof location.state?.skillsReturn === 'string' && /^\/skills(?:\?|$)/.test(location.state.skillsReturn) ? location.state.skillsReturn : '/skills';
+  const [notFound, setNotFound] = useState(false);
   const [searchParams, setSearchParams] = useSearchParams();
   const [skillClass, setSkillClass] = useState<SkillDetail | null>(null);
   const [lineageGraph, setLineageGraph] = useState<SkillLineage | null>(null);
@@ -29,6 +32,8 @@ export default function SkillDetailPage() {
   const [drawerVersion, setDrawerVersion] = useState<SkillDetail | null>(null);
   const [drawerLoading, setDrawerLoading] = useState(false);
   const [drawerError, setDrawerError] = useState<string | null>(null);
+  const [drawerNotFound, setDrawerNotFound] = useState(false);
+  const [drawerRetry, setDrawerRetry] = useState(0);
   const [originFilter, setOriginFilter] = useState('all');
   const [tagFilter, setTagFilter] = useState('all');
 
@@ -40,19 +45,19 @@ export default function SkillDetailPage() {
     const load = async () => {
       setLoading(true);
       setError(null);
+      setNotFound(false);
       setSkillClass(null);
       setLineageGraph(null);
       try {
-        const [detail, lineage] = await Promise.all([
-          skillsApi.getSkill(skillId),
-          skillsApi.getLineage(skillId),
-        ]);
+        const detail = await skillsApi.getSkill(skillId);
+        const lineage = await skillsApi.getLineage(skillId).catch(() => { throw new Error('lineage-load-failed'); });
         if (!cancelled) {
           setSkillClass(detail);
           setLineageGraph(lineage);
         }
       } catch (err) {
         if (!cancelled) {
+          setNotFound(isAxiosError(err) && err.response?.status === 404);
           setError(t(isAxiosError(err) && err.response?.status === 404 ? 'skillDetail.skillNotFound' : 'skillDetail.failedToLoad'));
         }
       } finally {
@@ -73,12 +78,15 @@ export default function SkillDetailPage() {
 
   useEffect(() => {
     if (!selectedVersionId) {
+      setDrawerLoading(false);
+      versionTrigger.current?.focus();
       setSelectedVersion(null);
       setDrawerError(null);
       return;
     }
 
     if (skillClass && selectedVersionId === skillClass.skill_id) {
+      setDrawerLoading(false);
       setSelectedVersion(skillClass);
       setDrawerError(null);
       return;
@@ -87,6 +95,8 @@ export default function SkillDetailPage() {
     let cancelled = false;
     const loadSelectedVersion = async () => {
       setDrawerLoading(true);
+      setSelectedVersion(null);
+      setDrawerNotFound(false);
       setDrawerError(null);
       try {
         const detail = await skillsApi.getSkill(selectedVersionId);
@@ -96,7 +106,8 @@ export default function SkillDetailPage() {
       } catch (err) {
         if (!cancelled) {
           setSelectedVersion(null);
-          setDrawerError(err instanceof Error ? err.message : t('skillDetail.failedToLoad'));
+          setDrawerNotFound(isAxiosError(err) && err.response?.status === 404);
+          setDrawerError(t(isAxiosError(err) && err.response?.status === 404 ? 'skillDetail.skillNotFound' : 'skillDetail.failedToLoad'));
         }
       } finally {
         if (!cancelled) {
@@ -109,7 +120,7 @@ export default function SkillDetailPage() {
     return () => {
       cancelled = true;
     };
-  }, [selectedVersionId, skillClass, t]);
+  }, [selectedVersionId, skillClass, t, drawerRetry]);
 
   useEffect(() => {
     if (selectedVersion) {
@@ -138,7 +149,7 @@ export default function SkillDetailPage() {
     if (!exists && skillClass && selectedVersionId !== skillClass.skill_id) {
       const next = new URLSearchParams(searchParams);
       next.delete('version');
-      setSearchParams(next);
+      setSearchParams(next, { state: location.state });
     }
   }, [lineageGraph, searchParams, selectedVersionId, setSearchParams, skillClass]);
 
@@ -205,13 +216,13 @@ export default function SkillDetailPage() {
     versionTrigger.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const next = new URLSearchParams(searchParams);
     next.set('version', nextSkillId);
-    setSearchParams(next);
+    setSearchParams(next, { state: location.state });
   };
 
   const closeDrawer = () => {
     const next = new URLSearchParams(searchParams);
     next.delete('version');
-    setSearchParams(next);
+    setSearchParams(next, { state: location.state });
     versionTrigger.current?.focus();
   };
 
@@ -220,13 +231,13 @@ export default function SkillDetailPage() {
   }
 
   if (error || !skillClass) {
-    return <div className="page"><section className="panel-surface p-6 space-y-4"><h1 className="text-xl">{t('skillDetail.failedToLoad')}</h1><p role="alert" className="text-sm text-muted">{error ?? t('skillDetail.skillNotFound')}</p><button type="button" className="btn-outline" onClick={() => setRetry(value => value + 1)}>{t('common.retry')}</button></section></div>;
+    return <div className="page"><section className="panel-surface p-6 space-y-4"><h1 className="text-xl">{t(notFound ? 'skillDetail.skillNotFound' : 'skillDetail.failedToLoad')}</h1><p role="alert" className="text-sm text-muted">{error ?? t('skillDetail.skillNotFound')}</p>{!notFound && <button type="button" className="btn-outline" onClick={() => setRetry(value => value + 1)}>{t('common.retry')}</button>} <Link className="btn-outline" to={returnTo}>{t('skillDetail.backToSkills')}</Link></section></div>;
   }
 
   return (
-    <div className="page relative">
+    <div className="page relative skill-detail-page">
       <div className="flex items-start gap-4 flex-wrap">
-        <Link to="/skills" className="chip text-sm transition-colors hover:border-[color:var(--color-border-dark)] hover:text-ink">{t('skillDetail.backToSkills')}</Link>
+        <Link to={returnTo} className="skill-detail-back chip text-sm transition-colors hover:border-[color:var(--color-border-dark)] hover:text-ink">{t('skillDetail.backToSkills')}</Link>
         <div className="min-w-0">
           <h1 className="text-3xl font-bold font-mono break-all">{skillClass.name}</h1>
           <div className="text-sm text-muted mt-1">{t('skillDetail.anchoredOn', { id: skillClass.skill_id })}</div>
@@ -314,7 +325,7 @@ export default function SkillDetailPage() {
           <div className="absolute bottom-4 left-4 text-xs text-muted">{t('skillDetail.loadingDrawer')}</div>
         ) : null}
         {drawerError ? (
-          <div className="absolute bottom-4 left-4 text-xs text-danger">{drawerError}</div>
+          <div role="alert" className="skills-message text-danger">{drawerError}{!drawerNotFound && <button type="button" className="btn-outline" onClick={() => setDrawerRetry(value => value + 1)}>{t('common.retry')}</button>}<button type="button" className="btn-outline" onClick={closeDrawer}>{t('common.close')}</button></div>
         ) : null}
       </section>
 
@@ -323,7 +334,7 @@ export default function SkillDetailPage() {
       ) : null}
 
       <div className="version-workspace">
-        <section className="panel-surface min-w-0"><div className="panel-heading"><div><div className="eyebrow">02 / {t('drawer.diff')}</div><h2>{t('drawer.contentDiff')}</h2></div><button type="button" className="btn-outline" onClick={() => openVersion(skillClass.skill_id)}>{t('drawer.openVersion')}</button></div><div className="p-4">
+        <section className="panel-surface min-w-0"><div className="panel-heading"><div><h2>{t('drawer.contentDiff')}</h2></div><button type="button" className="btn-outline" onClick={() => openVersion(skillClass.skill_id)}>{t('drawer.openVersion')}</button></div><div className="p-4">
           {(selectedVersion ?? skillClass).lineage.content_diff ? ((selectedVersion ?? skillClass).lineage.content_diff!.length > 250000 ? <EmptyState title={t('drawer.diffTooLarge')} description={t('drawer.diffTooLargeDesc')} /> : <DiffViewer files={parseDiff((selectedVersion ?? skillClass).lineage.content_diff!)} />) : <EmptyState title={t('drawer.noContentDiff')} description={t('drawer.noContentDiffDesc')} />}
         </div></section>
         <aside className="panel-surface version-sidebar"><div className="panel-heading"><h2>{t('skillDetail.versions')}</h2></div><div className="version-list">{(lineageGraph?.nodes ?? []).map(node => <button key={node.skill_id} type="button" aria-pressed={selectedVersionId === node.skill_id} onClick={() => openVersion(node.skill_id)}><span className="font-mono break-all block">{node.name}</span><span className="block text-muted mt-1">{t('drawer.gen', { generation: node.generation })} · {node.score.toFixed(1)} · {t(node.is_active ? 'common.active' : 'common.inactive')}</span></button>)}</div></aside>
