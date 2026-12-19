@@ -10,7 +10,7 @@ interface Props {
   onBackgroundClick?: () => void;
 }
 
-export default function SkillEvolutionGraph({ graphData, selectedNodeId, onNodeClick }: Props) {
+export default function SkillEvolutionGraph({ graphData, selectedNodeId, onNodeClick, onBackgroundClick }: Props) {
   const { t } = useTranslation();
   const canvas = useRef<HTMLCanvasElement>(null);
   const nodes = useMemo(() => [...graphData.nodes].sort((a, b) => a.generation - b.generation || a.name.localeCompare(b.name)), [graphData]);
@@ -76,12 +76,18 @@ export default function SkillEvolutionGraph({ graphData, selectedNodeId, onNodeC
     return () => { observer.disconnect(); theme.disconnect(); };
   }, [nodes, graphData, chain, height, selectedNodeId, t]);
   const versionButton = (node: SkillGraphNode) => <button type="button" className="graph-version" aria-pressed={selectedNodeId === node.id} onClick={() => onNodeClick(node)}>{node.name}</button>;
+  if (!nodes.length) return <p className="graph-empty" role="status">{t('graph.noVersions')}</p>;
   return <div className="graph-content">
     <p className="graph-legend"><strong>{t('graph.legend')}</strong> {t('graph.legendDescription')}</p>
     <div className="graph-visual">
       {chain ? <ol className="graph-chain">{chain.map(node => <li key={node.id}><span className={`graph-dot ${node.isActive ? 'graph-dot-active' : ''}`} />{versionButton(node)}<span>{t('graph.tooltipGeneration', { value: node.generation })} · {t(node.isActive ? 'common.active' : 'common.inactive')}</span></li>)}</ol> : <canvas ref={canvas} role="img" aria-label={t('graph.canvasDescription')} onClick={event => {
-        const index = Math.round((event.clientY - event.currentTarget.getBoundingClientRect().top - 38) / 72);
-        if (nodes[index]) onNodeClick(nodes[index]);
+        const rect = event.currentTarget.getBoundingClientRect();
+        const x = event.clientX - rect.left;
+        const y = event.clientY - rect.top;
+        const index = Math.round((y - 38) / 72);
+        const nodeX = Math.min(110, rect.width * .27);
+        if (nodes[index] && x >= nodeX - 12 && x <= rect.width - 12 && Math.abs(y - (index * 72 + 38)) <= 24) onNodeClick(nodes[index]);
+        else onBackgroundClick?.();
       }} onMouseMove={event => {
         const index = Math.round((event.clientY - event.currentTarget.getBoundingClientRect().top - 38) / 72);
         event.currentTarget.title = nodes[index]?.name ?? '';

@@ -87,7 +87,8 @@
     "committed": "Сохранено",
     "committed_reconciled": "Сохранено и согласовано",
     "failed_needs_review": "Ошибка · нужна проверка",
-    "committing": "Сохранение"
+    "committing": "Сохранение",
+    "partial": "Частично"
   },
   "pipeline": {
     "initialize": "Инициализация",
@@ -440,7 +441,9 @@
     "unknownLogFolder": "Неизвестный каталог журналов",
     "agentCount": "Агентов: {{count}}",
     "sourceData": "Исходные данные",
-    "copyOriginal": "Копировать оригинал"
+    "copyOriginal": "Копировать оригинал",
+    "copied": "Скопировано",
+    "copyFailed": "Не удалось скопировать"
   },
   "drawer": {
     "openAsMainShort": "Открыть страницу",
@@ -700,7 +703,8 @@
     "generation": "Поколение",
     "status": "Статус",
     "usage": "Выборы",
-    "root": "Корень"
+    "root": "Корень",
+    "noVersions": "Нет версий для отображения"
   },
   "diffViewer": {
     "noFiles": "В diff нет файлов",

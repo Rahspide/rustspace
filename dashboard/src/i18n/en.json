@@ -378,7 +378,9 @@
     "unknownLogFolder": "Unknown log folder",
     "agentCount": "Agents: {{count}}",
     "sourceData": "Source data",
-    "copyOriginal": "Copy original"
+    "copyOriginal": "Copy original",
+    "copied": "Copied",
+    "copyFailed": "Could not copy"
   },
   "drawer": {
     "openAsMainShort": "Open page",
@@ -638,7 +640,8 @@
     "generation": "Generation",
     "status": "Status",
     "usage": "Selections",
-    "root": "Root"
+    "root": "Root",
+    "noVersions": "No versions to display"
   },
   "diffViewer": {
     "noFiles": "No files in diff",
@@ -676,7 +679,8 @@
     "committed": "Committed",
     "committed_reconciled": "Committed and reconciled",
     "failed_needs_review": "Failed · review needed",
-    "committing": "Committing"
+    "committing": "Committing",
+    "partial": "Partial"
   },
   "pipeline": {
     "initialize": "Initialize",

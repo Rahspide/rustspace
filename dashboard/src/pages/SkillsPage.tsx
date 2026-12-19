@@ -49,7 +49,7 @@ export default function SkillsPage() {
     if (loading || error || restored.current === location.key) return;
     restored.current = location.key;
     try {
-      const saved = sessionStorage.getItem(`skills:${location.search}`);
+      const saved = sessionStorage.getItem(`skills:${location.key}:${location.search}`);
       if (saved) {
         const { y, id } = JSON.parse(saved);
         if (typeof id === 'string' && Number.isFinite(y)) requestAnimationFrame(() => { document.getElementById(id)?.focus({ preventScroll: true }); window.scrollTo(0, y); });
@@ -57,7 +57,7 @@ export default function SkillsPage() {
     } catch { /* Navigation still works when storage is disabled. */ }
   }, [loading, error, location.key, location.search]);
   const savePosition = (id: string) => {
-    try { sessionStorage.setItem(`skills:${location.search}`, JSON.stringify({ y: window.scrollY, id })); } catch { /* Storage is optional. */ }
+    try { sessionStorage.setItem(`skills:${location.key}:${location.search}`, JSON.stringify({ y: window.scrollY, id })); } catch { /* Storage is optional. */ }
   };
   const summary = stats ? [
     ['skills.totalClasses', stats.total_classes], ['skills.libraryVersions', stats.total_skills_all],
@@ -68,7 +68,7 @@ export default function SkillsPage() {
     <h1>{t('skills.title')}</h1>
     <section className="panel-surface skills-library" aria-labelledby="skills-library-title">
       <h2 id="skills-library-title">{t('skills.librarySummary')}</h2>
-      {stats ? <dl>{summary.map(([label, value]) => <div key={label}><dt>{t(label)}</dt><dd>{value.toLocaleString()}</dd></div>)}</dl> : <p role="status">{t(statsError ? 'skills.failedToLoad' : 'skills.loadingSkills')}</p>}
+      {stats ? <dl>{summary.map(([label, value]) => <div key={label}><dt>{t(label)}</dt><dd>{value.toLocaleString()}</dd></div>)}</dl> : statsError ? <div role="alert"><p>{t('skills.failedToLoad')}</p><button className="btn-outline" onClick={() => setRetry(value => value + 1)}>{t('common.retry')}</button></div> : <p role="status">{t('skills.loadingSkills')}</p>}
     </section>
     <div className="skill-tools" role="search">
       <label className="control search">{t('skills.searchLabel')}<input type="search" value={query} onChange={event => setQuery(event.target.value)} placeholder={t('skills.searchPlaceholder')} /></label>
@@ -80,7 +80,7 @@ export default function SkillsPage() {
         {data.items.length === 0 ? <><EmptyState title={t('skills.noSkillsMatch')} description={t(q ? 'skills.emptySearchDesc' : 'skills.noSkillsMatchDesc')} />{q && <button className="btn-outline" onClick={() => { setQuery(''); update('', sort, 1); }}>{t('skills.resetFilters')}</button>}</> :
           <table className="data-table skills-table"><thead><tr><th>{t('skills.skill')}</th><th>{t('skillDetail.versions')}</th><th className="skills-secondary">{t('skills.selections')}</th><th className="skills-secondary">{t('drawer.lastUpdated')}</th><th>{t('skills.bestScore')}</th></tr></thead><tbody>{data.items.map(item => {
             const id = `skill-${item.class_id}`;
-            return <tr key={item.class_id}><td><div className="skills-name"><Link id={id} className="skill-link" to={`/skills/${encodeURIComponent(item.representative.skill_id)}`} state={{ skillsReturn: `/skills${location.search}` }} onClick={() => savePosition(id)}>{item.representative.name}</Link>{item.trust_uniform && <SkillTrustBadge skill={item.representative} />}</div><p className="table-description">{item.representative.description || t('skills.noClassDescription')}</p></td><td><span className="font-mono">{item.version_count}</span><span className="skills-active">{t('skills.active', { count: item.active_count })}</span></td><td className="skills-secondary font-mono">{item.total_selections}</td><td className="skills-secondary">{formatDate(item.latest_updated)}</td><td className="skills-score"><span className="skills-mobile-label">{t('skills.bestScore')}: </span>{item.best_score.toFixed(1)}</td></tr>;
+            return <tr key={item.class_id}><td><div className="skills-name"><Link id={id} className="skill-link" to={`/skills/${encodeURIComponent(item.representative.skill_id)}`} state={{ skillsReturn: `/skills${location.search}`, skillsReturnKey: location.key, skillsReturnIndex: window.history.state?.idx }} onClick={() => savePosition(id)}>{item.representative.name}</Link>{item.trust_uniform && <SkillTrustBadge skill={item.representative} />}</div><p className="table-description">{item.representative.description || t('skills.noClassDescription')}</p></td><td><span className="font-mono">{item.version_count}</span><span className="skills-active">{t('skills.active', { count: item.active_count })}</span></td><td className="skills-secondary font-mono">{item.total_selections}</td><td className="skills-secondary">{formatDate(item.latest_updated)}</td><td className="skills-score"><span className="skills-mobile-label">{t('skills.bestScore')}: </span>{item.best_score.toFixed(1)}</td></tr>;
           })}</tbody></table>}
         <nav className="skills-pagination" aria-label={t('skills.pagination')}><p>{t('skills.pageRange', { start: data.count ? data.offset + 1 : 0, end: data.offset + data.count, total: data.total })}</p><div><button className="btn-outline" disabled={page === 1} onClick={() => update(q, sort, page - 1)}>{t('skills.previous')}</button><span>{page}</span><button className="btn-outline" disabled={data.offset + data.count >= data.total} onClick={() => update(q, sort, page + 1)}>{t('skills.next')}</button></div></nav>
       </>}

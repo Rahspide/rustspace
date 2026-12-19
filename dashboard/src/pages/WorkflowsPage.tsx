@@ -12,6 +12,14 @@ function validDate(value: string | null): string {
   return new Date(value).toISOString().slice(0, 10) === value ? value : '';
 }
 
+function localDate(date: Date): string {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+}
+function presetDates(days: number) {
+  const now = new Date();
+  return { from: localDate(new Date(now.getFullYear(), now.getMonth(), now.getDate() - days)), to: localDate(now) };
+}
+
 export default function WorkflowsPage() {
   const { t, i18n } = useTranslation();
   const [params, setParams] = useSearchParams();
@@ -23,6 +31,7 @@ export default function WorkflowsPage() {
   const outcome = ['success', 'failed', 'unknown'].includes(params.get('outcome') ?? '') ? params.get('outcome')! : 'all';
   const from = validDate(params.get('from'));
   const to = validDate(params.get('to'));
+  const period = !from && !to ? 'all' : [7, 30].find(days => { const preset = presetDates(days); return from === preset.from && to === preset.to; })?.toString() ?? 'custom';
   const [draft, setDraft] = useState(query);
   useEffect(() => setDraft(query), [query]);
   useEffect(() => {
@@ -48,7 +57,7 @@ export default function WorkflowsPage() {
       && (!from || date >= Date.parse(`${from}T00:00:00`))
       && (!to || date < Date.parse(`${to}T00:00:00`) + 86400000);
   }).sort((a, b) => Date.parse(b.start_time ?? '') - Date.parse(a.start_time ?? '')), [workflows, query, outcome, from, to]);
-  const result = (run: WorkflowSummary) => run.recorded_status ? t(`status.${run.recorded_status}`, { defaultValue: t('common.unknown') }) : t('common.unknown');
+  const result = (run: WorkflowSummary) => run.recorded_status ? t(`status.${run.recorded_status}`, { defaultValue: run.recorded_status }) : t('common.unknown');
   const success = (run: WorkflowSummary) => stepSuccess(run, t, i18n.language);
   const runLink = (run: WorkflowSummary) => <Link className="skill-link workflows-title" state={{ workflowsSearch: params.toString() }} to={`/workflows/${encodeURIComponent(run.id)}`}>{run.task_name}</Link>;
   return <div className="page workflows-page">
@@ -57,7 +66,7 @@ export default function WorkflowsPage() {
     <section className="workflows-filters" aria-label={t('workflows.filters')}>
       <label className="control">{t('workflows.searchLabel')}<input type="search" value={draft} onChange={event => setDraft(event.target.value)} placeholder={t('workflows.searchPlaceholder')} /></label>
       <label className="control">{t('workflows.outcomeFilter')}<select value={outcome} onChange={event => update({ outcome: event.target.value })}>{['all', 'success', 'failed', 'unknown'].map(value => <option key={value} value={value}>{t(`workflows.outcome.${value}`)}</option>)}</select></label>
-      <label className="control">{t('workflows.period')}<select value="custom" onChange={event => { if (event.target.value === 'all') update({ from: '', to: '' }); else { const date = new Date(); date.setDate(date.getDate() - Number(event.target.value)); update({ from: date.toISOString().slice(0, 10), to: new Date().toISOString().slice(0, 10) }); } }}><option value="custom">{from || to ? t('workflows.dateRange') : t('workflows.allTime')}</option><option value="all">{t('workflows.allTime')}</option><option value="7">{t('workflows.days', { count: 7 })}</option><option value="30">{t('workflows.days', { count: 30 })}</option></select></label>
+      <label className="control">{t('workflows.period')}<select value={period} onChange={event => update(event.target.value === 'all' ? { from: '', to: '' } : presetDates(Number(event.target.value)))}><option value="all">{t('workflows.allTime')}</option><option value="7">{t('workflows.days', { count: 7 })}</option><option value="30">{t('workflows.days', { count: 30 })}</option>{period === 'custom' && <option value="custom">{t('workflows.dateRange')}</option>}</select></label>
       <label className="control">{t('workflows.from')}<input type="date" value={from} max={to || undefined} onChange={event => update({ from: event.target.value })} /></label>
       <label className="control">{t('workflows.to')}<input type="date" value={to} min={from || undefined} onChange={event => update({ to: event.target.value })} /></label>
       <button className="btn-outline" onClick={() => { setDraft(''); setParams({}); }}>{t('workflows.resetFilters')}</button>

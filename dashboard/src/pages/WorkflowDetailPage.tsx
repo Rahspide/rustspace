@@ -489,7 +489,7 @@ export default function WorkflowDetailPage() {
   const toolExecutionCount = timelineSummary.byType.tool_execution ?? 0;
   const latestEventLabel = timelineSummary.lastTimestamp ? formatTimeLabel(timelineSummary.lastTimestamp) : '—';
   const timelineEventLabel = t('workflowDetail.mergedEvent', { count: timelineSummary.total });
-  const statusLabel = workflow.recorded_status ? t(`status.${workflow.recorded_status}`, { defaultValue: t('common.unknown') }) : t('common.unknown');
+  const statusLabel = workflow.recorded_status ? t(`status.${workflow.recorded_status}`, { defaultValue: workflow.recorded_status }) : t('common.unknown');
   const selectionMethodLabel = selectionMethod ? humanizeToken(selectionMethod) : t('workflowDetail.notRecorded');
   const successRateLabel = stepSuccess(workflow, t, i18n.language);
   const traceEventCount = workflow.trace?.summary.total_events ?? 0;
@@ -513,7 +513,7 @@ export default function WorkflowDetailPage() {
                 >
                   {t('workflowDetail.openAgentTrace')}
                 </Link>
-                <WorkflowChip className={getStatusChipClasses(workflow.status)}>{statusLabel}</WorkflowChip>
+                <WorkflowChip className={getStatusChipClasses(workflow.recorded_status ?? workflow.status)}>{statusLabel}</WorkflowChip>
                 <WorkflowChip>{selectedSkillLabel}</WorkflowChip>
                 <WorkflowChip>{timelineEventLabel}</WorkflowChip>
               </div>

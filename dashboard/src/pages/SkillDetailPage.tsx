@@ -1,6 +1,6 @@
 import { isAxiosError } from 'axios';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Link, useSearchParams, useParams, useLocation } from 'react-router-dom';
+import { Link, useSearchParams, useParams, useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { skillsApi, type SkillDetail, type SkillLineage } from '../api';
 import SkillTrustBadge from '../components/SkillTrustBadge';
@@ -20,6 +20,12 @@ export default function SkillDetailPage() {
   const { t } = useTranslation();
   const { skillId = '' } = useParams();
   const location = useLocation();
+  const navigate = useNavigate();
+  const returnToSkills = (event: React.MouseEvent<HTMLAnchorElement>) => {
+    const index = location.state?.skillsReturnIndex;
+    const current = window.history.state?.idx;
+    if (!event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey && location.state?.skillsReturnKey && Number.isInteger(index) && Number.isInteger(current) && current > index) { event.preventDefault(); navigate(index - current); }
+  };
   const returnTo = typeof location.state?.skillsReturn === 'string' && /^\/skills(?:\?|$)/.test(location.state.skillsReturn) ? location.state.skillsReturn : '/skills';
   const [notFound, setNotFound] = useState(false);
   const [searchParams, setSearchParams] = useSearchParams();
@@ -49,8 +55,10 @@ export default function SkillDetailPage() {
       setSkillClass(null);
       setLineageGraph(null);
       try {
-        const detail = await skillsApi.getSkill(skillId);
-        const lineage = await skillsApi.getLineage(skillId).catch(() => { throw new Error('lineage-load-failed'); });
+        const [detail, lineage] = await Promise.all([
+          skillsApi.getSkill(skillId),
+          skillsApi.getLineage(skillId).catch(() => { throw new Error('lineage-load-failed'); }),
+        ]);
         if (!cancelled) {
           setSkillClass(detail);
           setLineageGraph(lineage);
@@ -231,13 +239,13 @@ export default function SkillDetailPage() {
   }
 
   if (error || !skillClass) {
-    return <div className="page"><section className="panel-surface p-6 space-y-4"><h1 className="text-xl">{t(notFound ? 'skillDetail.skillNotFound' : 'skillDetail.failedToLoad')}</h1><p role="alert" className="text-sm text-muted">{error ?? t('skillDetail.skillNotFound')}</p>{!notFound && <button type="button" className="btn-outline" onClick={() => setRetry(value => value + 1)}>{t('common.retry')}</button>} <Link className="btn-outline" to={returnTo}>{t('skillDetail.backToSkills')}</Link></section></div>;
+    return <div className="page"><section className="panel-surface p-6 space-y-4"><h1 className="text-xl">{t(notFound ? 'skillDetail.skillNotFound' : 'skillDetail.failedToLoad')}</h1><p role="alert" className="text-sm text-muted">{error ?? t('skillDetail.skillNotFound')}</p>{!notFound && <button type="button" className="btn-outline" onClick={() => setRetry(value => value + 1)}>{t('common.retry')}</button>} <Link className="btn-outline" to={returnTo} onClick={returnToSkills}>{t('skillDetail.backToSkills')}</Link></section></div>;
   }
 
   return (
     <div className="page relative skill-detail-page">
       <div className="flex items-start gap-4 flex-wrap">
-        <Link to={returnTo} className="skill-detail-back chip text-sm transition-colors hover:border-[color:var(--color-border-dark)] hover:text-ink">{t('skillDetail.backToSkills')}</Link>
+        <Link to={returnTo} onClick={returnToSkills} className="skill-detail-back chip text-sm transition-colors hover:border-[color:var(--color-border-dark)] hover:text-ink">{t('skillDetail.backToSkills')}</Link>
         <div className="min-w-0">
           <h1 className="text-3xl font-bold font-mono break-all">{skillClass.name}</h1>
           <div className="text-sm text-muted mt-1">{t('skillDetail.anchoredOn', { id: skillClass.skill_id })}</div>

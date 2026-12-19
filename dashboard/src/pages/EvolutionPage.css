@@ -18,3 +18,5 @@
   .evolution-page summary { min-height: 44px; }
   .curator-key-toggle { white-space: normal; }
 }
+
+.evolution-page .curator-key-toggle[aria-pressed="true"] { background: var(--color-paper); border-color: var(--color-primary); color: var(--color-primary); box-shadow: inset 0 0 0 1px var(--color-primary); }

@@ -1,6 +1,6 @@
-.workflows-filters { display: grid; grid-template-columns: minmax(180px, 2fr) repeat(4, minmax(120px, 1fr)) auto; align-items: end; gap: 12px; margin: 24px 0; }
-.workflows-filters .control { min-width: 0; display: flex; flex-direction: column; gap: 8px; font-size: 14px; }
-.workflows-filters input, .workflows-filters select { width: 100%; min-height: 40px; padding: 8px; border: 1px solid var(--color-border-dark); border-radius: 4px; background: var(--color-surface); color: var(--color-ink); }
+.workflows-filters { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; margin: 24px 0; }
+.workflows-filters .control { flex: 1 1 140px; min-width: 0; max-width: 100%; display: flex; flex-direction: column; gap: 8px; font-size: 14px; }
+.workflows-filters input, .workflows-filters select { width: 100%; max-width: 100%; min-width: 0; min-height: 40px; padding: 8px; border: 1px solid var(--color-border-dark); border-radius: 4px; background: var(--color-surface); color: var(--color-ink); }
 .workflows-page button, .dashboard-page button, .trace-page button { min-height: 40px; }
 .workflows-table { table-layout: fixed; width: 100%; }
 .workflows-table th:first-child { width: 36%; }
@@ -24,12 +24,12 @@
 .dashboard-page .metric-hint { font-size: 12px; line-height: 18px; }
 .dashboard-page .health-grid dd { overflow-wrap: anywhere; }
 .dashboard-pipeline { margin: 24px 0; }
-@media (max-width: 1100px) { .workflows-filters { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+
 @media (max-width: 640px) {
   .workflows-desktop { display: none; }
   .workflows-mobile { display: block; }
-  .workflows-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .workflows-filters label:first-child { grid-column: 1 / -1; }
+  .workflows-filters .control { flex-basis: calc(50% - 12px); }
+  .workflows-filters label:first-child { flex-basis: 100%; }
   .workflows-filters input, .workflows-filters select { font-size: 16px; min-height: 44px; }
   .workflows-page button, .dashboard-page button, .trace-page button, .workflow-detail-page a.workflow-chip { min-height: 44px; }
   .workflow-detail-page h1, .trace-page h1 { font-size: 24px; line-height: 30px; }
@@ -39,3 +39,5 @@
 .dashboard-page .overview-secondary { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
 .dashboard-page .table-description { overflow-wrap: anywhere; }
 @media (max-width: 900px) { .dashboard-page .overview-secondary { grid-template-columns: minmax(0, 1fr); } }
+
+.workflows-filters > button { max-width: 100%; white-space: normal; }

@@ -140,6 +140,7 @@ export default function EvolutionPage() {
   const mobileDetail = Boolean(location.state?.evolutionDetail);
   const origin = useRef<{ button: HTMLElement | null; scroll: number }>({ button: null, scroll: 0 });
   const wasDetail = useRef(false);
+  const enteredDetail = useRef(false);
   const [historyLimit, setHistoryLimit] = useState(10);
   const [groupLimit, setGroupLimit] = useState(10);
   const [intervalSummary, setIntervalSummary] = useState('');
@@ -147,6 +148,7 @@ export default function EvolutionPage() {
   const label = (code: string | null | undefined) => code ? t(`evolution.codes.${code}`, { defaultValue: t('evolution.unknownReason') }) : t('common.none');
   const enterDetail = () => {
     if (window.innerWidth >= 1000 || mobileDetail) return;
+    enteredDetail.current = true;
     origin.current = { button: document.activeElement as HTMLElement, scroll: window.scrollY };
     navigate(location.pathname + location.search, { state: { ...location.state, evolutionDetail: true } });
   };
@@ -164,6 +166,22 @@ export default function EvolutionPage() {
   const [selectedReviewItem, setSelectedReviewItem] = useState<EvolutionReviewItem | null>(null);
   const [selectedJob, setSelectedJob] = useState<EvolutionJob | null>(null);
   const [selectedQualitySignal, setSelectedQualitySignal] = useState<QualitySignalAuditRow | null>(null);
+  const closeMobileDetail = () => {
+    if (enteredDetail.current && window.history.state?.idx > 0) {
+      enteredDetail.current = false;
+      navigate(-1);
+    } else {
+      const { evolutionDetail: _detail, ...state } = location.state ?? {};
+      navigate(location.pathname + location.search, { replace: true, state });
+      setSelectedQualitySignal(null); setSelectedCandidate(null); setSelectedReviewItem(null); setSelectedJob(null);
+    }
+  };
+  useEffect(() => {
+    if (!mobileDetail) return;
+    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape' && window.innerWidth < 1000) { event.preventDefault(); closeMobileDetail(); } };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [mobileDetail, location.key]);
   const [selectedDecision, setSelectedDecision] = useState<JsonRecord | null>(null);
   const [selectedAction, setSelectedAction] = useState<EvolutionAction | null>(null);
   const [selectedRef, setSelectedRef] = useState<EvidenceRefPreview | null>(null);
@@ -419,7 +437,7 @@ export default function EvolutionPage() {
 
         <aside id="evolution-inspector" tabIndex={-1} aria-label={t('evolution.auditDetail')} className="panel-surface p-5 space-y-5 evolution-inspector">
           <div>
-            <button type="button" className="btn-outline-ink evolution-back" onClick={() => navigate(-1)}>{t('evolution.backToSignals')}</button>
+            <button type="button" className="btn-outline-ink evolution-back" onClick={closeMobileDetail}>{t('evolution.backToSignals')}</button>
             <h2 id="evolution-inspector-title" tabIndex={-1} className="font-semibold mt-1">{selectedQualitySignal ? label(selectedQualitySignal.signal_type) : selectedJob ? label(selectedJob.reason) : selectedCandidate ? label(selectedCandidate.proposed_action) : selectedReviewItem ? label(selectedReviewItem.item_type) : t('evolution.auditDetail')}</h2>
           </div>
           {detailLoading ? <div className="text-sm text-muted">{t('common.loading')}</div> : null}
@@ -442,7 +460,6 @@ export default function EvolutionPage() {
               <div className="space-y-2">
                 <div><strong>{t('evolution.signalType')}</strong> {label(selectedQualitySignal.signal_type)}</div>
                 <div><strong>{t('evolution.subject')}</strong> {label(selectedQualitySignal.subject_type)} / <span className="font-mono break-all">{selectedQualitySignal.subject_id || t('common.none')}</span></div>
-                <div><strong>{t('evolution.toolKey')}</strong> <span className="font-mono break-all">{selectedQualitySignal.tool_key || t('common.none')}</span></div>
                 <div><strong>{t('evolution.skillId')}</strong> <span className="font-mono break-all">{selectedQualitySignal.skill_id || t('common.none')}</span></div>
                 <div><strong>{t('evolution.actionability')}</strong> {label(selectedQualitySignal.actionability)} / {label(selectedQualitySignal.evidence_status)}</div>
                 <div><strong>{t('evolution.notTriggerableReason')}</strong> {selectedQualitySignal.not_triggerable_reason ? label(selectedQualitySignal.not_triggerable_reason) : t('evolution.triggerable')}</div>
@@ -451,7 +468,6 @@ export default function EvolutionPage() {
                 <div><strong>{t('evolution.hardFailures')}</strong> {selectedQualitySignal.admission_hard_failures.length ? selectedQualitySignal.admission_hard_failures.map(label).join(', ') : t('common.none')}</div>
                 <div><strong>{t('evolution.warnings')}</strong> {selectedQualitySignal.admission_warnings.length ? selectedQualitySignal.admission_warnings.map(label).join(', ') : t('common.none')}</div>
                 <div><strong>{t('evolution.rawBackrefs')}</strong> {selectedQualitySignal.raw_backref_count}</div>
-                <div><strong>{t('evolution.mergeKey')}</strong> <span className="font-mono break-all">{selectedQualitySignal.merge_key || t('common.none')}</span></div>
               </div>
               <JsonPreview value={selectedQualitySignal} />
             </section>

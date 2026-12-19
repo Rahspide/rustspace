@@ -31,7 +31,7 @@ export default function DashboardPage() {
   return (
     <div className="page dashboard-page" aria-busy={refreshing}>
       <div className="page-heading"><h1>{t('dashboard.title')}</h1><button className="btn-outline" disabled={refreshing} onClick={() => setAttempt(value => value + 1)}>{t(refreshing ? 'dashboard.refreshing' : 'dashboard.refresh')}</button></div>
-      <div className="dashboard-freshness" role="status"><span>{checkedLabel}</span><strong>{error ? t('dashboard.refreshFailed') : stale ? t('dashboard.stale') : Number.isFinite(checkedAt) ? t(`status.${data.health.status}`, { defaultValue: data.health.status }) : t('dashboard.unknownCheckTime')}</strong></div>
+      <div className="dashboard-freshness" role="status">{Number.isFinite(checkedAt) && <span>{checkedLabel}</span>}<strong>{error ? t('dashboard.refreshFailed') : stale ? t('dashboard.stale') : Number.isFinite(checkedAt) ? t(`status.${data.health.status}`, { defaultValue: data.health.status }) : t('dashboard.unknownCheckTime')}</strong></div>
       <section className="metrics-row" aria-label={t('dashboard.metrics')}>
         <MetricCard label={t('dashboard.totalSkills')} value={data.skills.summary.total_skills_all} hint={t('dashboard.libraryPopulation', { count: data.skills.summary.total_classes })} />
         <MetricCard label={t('dashboard.avgSkillScore')} value={data.skills.average_score.toFixed(1)} hint={t('dashboard.scorePopulation', { scored: data.skills.summary.scored_skills, total: data.skills.summary.total_skills_all })} />

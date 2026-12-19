@@ -2,7 +2,7 @@ import type { TFunction } from 'i18next';
 import type { WorkflowSummary } from '../api/types';
 
 export function recordedOutcome(run: WorkflowSummary): 'success' | 'failed' | 'unknown' {
-  const status = (run.recorded_status ?? run.status ?? '').toLowerCase();
+  const status = (run.recorded_status ?? '').toLowerCase();
   if (['success', 'completed', 'succeeded'].includes(status)) return 'success';
   if (['failed', 'failure', 'error', 'cancelled', 'canceled'].includes(status)) return 'failed';
   return 'unknown';

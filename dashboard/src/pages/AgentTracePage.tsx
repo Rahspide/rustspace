@@ -90,7 +90,15 @@ function comparableText(value: string): string {
 
 function TraceDatumCard({ item }: { item: WorkflowTraceDatum }) {
   const { t } = useTranslation();
+  const [copyStatus, setCopyStatus] = useState('');
   const value = datumText(item);
+  const copyOriginal = async () => {
+    try {
+      if (!navigator.clipboard?.writeText) throw new Error('clipboard-unavailable');
+      await navigator.clipboard.writeText(value);
+      setCopyStatus('agentTrace.copied');
+    } catch { setCopyStatus('agentTrace.copyFailed'); }
+  };
   const preview = item.preview?.trim() ?? '';
   const equal = comparableText(preview) === comparableText(value);
   const structured = item.kind === 'json' || typeof item.value === 'object';
@@ -101,7 +109,7 @@ function TraceDatumCard({ item }: { item: WorkflowTraceDatum }) {
     <details className="trace-inline-details mt-3">
       <summary>{technical || structured ? t('agentTrace.sourceData') : equal || !preview ? t('agentTrace.sourceData') : t('agentTrace.showFullValue')}</summary>
       <pre className="trace-io-value mt-2 whitespace-pre-wrap break-words">{value}</pre>
-      <button className="btn-outline" type="button" onClick={() => navigator.clipboard.writeText(value)}>{t('agentTrace.copyOriginal')}</button>
+      <button className="btn-outline" type="button" onClick={() => void copyOriginal()}>{t('agentTrace.copyOriginal')}</button><span role="status" aria-live="polite">{copyStatus ? t(copyStatus) : ''}</span>
     </details>
   </div>;
 }
@@ -389,7 +397,7 @@ export default function AgentTracePage() {
             <div className="trace-panel w-full xl:max-w-md p-4">
               <div className="grid grid-cols-2 gap-4">
                 <TraceMetric label={t('agentTrace.started')} value={<time className="trace-start-date" dateTime={workflow.start_time ?? undefined}>{formatDate(workflow.start_time)}</time>} hint={workflow.end_time && formatDate(workflow.end_time) !== formatDate(workflow.start_time) ? t('workflowDetail.ended', { date: formatDate(workflow.end_time) }) : undefined} />
-                <TraceMetric label={t('workflows.recordedOutcome')} value={workflow.recorded_status ? t(`status.${workflow.recorded_status}`, { defaultValue: t('common.unknown') }) : t('common.unknown')} hint={workflow.step_statistics?.available ? t('common.steps', { count: workflow.step_statistics.total_steps }) : t('workflows.noData')} />
+                <TraceMetric label={t('workflows.recordedOutcome')} value={workflow.recorded_status ? t(`status.${workflow.recorded_status}`, { defaultValue: workflow.recorded_status }) : t('common.unknown')} hint={workflow.step_statistics?.available ? t('common.steps', { count: workflow.step_statistics.total_steps }) : t('workflows.noData')} />
                 <TraceMetric label={t('agentTrace.events')} value={trace.summary.total_events} hint={t('workflowDetail.iteration', { count: trace.summary.iterations.length })} />
                 <TraceMetric label={t('agentTrace.tools')} value={trace.summary.tools.length} hint={t('agentTrace.agentCount', { count: trace.summary.agents.length })} />
               </div>
