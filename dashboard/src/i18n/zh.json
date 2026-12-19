@@ -530,7 +530,7 @@
     "decisionPayload": "决定负载",
     "lastRecheckResult": "历史复审结果（旧机制）",
     "selectedAction": "已选操作",
-    "skillId": "Skill ID：",
+    "skillId": "技能 ID：",
     "targetDir": "目标目录：",
     "stagingDir": "暂存目录：",
     "changedFiles": "变更文件：",
