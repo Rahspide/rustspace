@@ -155,12 +155,10 @@ export interface SkillClassPage {
 }
 
 export interface SkillStats {
-  total_classes: number;
-  scored_skills: number;
   by_trust_state?: Record<string, number>;
   total_skills: number;
   total_skills_all: number;
-  skills_scored: number;
+  scored_skills: number;
   total_classes: number;
   total_uses: number;
   by_category: Record<string, number>;

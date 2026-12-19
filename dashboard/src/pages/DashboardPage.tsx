@@ -34,13 +34,13 @@ export default function DashboardPage() {
       <div className="dashboard-freshness" role="status"><span>{checkedLabel}</span><strong>{error ? t('dashboard.refreshFailed') : stale ? t('dashboard.stale') : Number.isFinite(checkedAt) ? t(`status.${data.health.status}`, { defaultValue: data.health.status }) : t('dashboard.unknownCheckTime')}</strong></div>
       <section className="metrics-row" aria-label={t('dashboard.metrics')}>
         <MetricCard label={t('dashboard.totalSkills')} value={data.skills.summary.total_skills_all} hint={t('dashboard.libraryPopulation', { count: data.skills.summary.total_classes })} />
-        <MetricCard label={t('dashboard.avgSkillScore')} value={data.skills.average_score.toFixed(1)} hint={t('dashboard.scorePopulation', { scored: data.skills.summary.skills_scored, total: data.skills.summary.total_skills_all })} />
+        <MetricCard label={t('dashboard.avgSkillScore')} value={data.skills.average_score.toFixed(1)} hint={t('dashboard.scorePopulation', { scored: data.skills.summary.scored_skills, total: data.skills.summary.total_skills_all })} />
         <MetricCard label={t('dashboard.workflowSessions')} value={data.workflows.total} hint={t('dashboard.recordedUnder', { location: t('dashboard.workspace') })} />
         <MetricCard label={t('workflows.stepSuccess')} value={data.workflows.measured_count > 0 && data.workflows.average_step_success_rate !== null ? new Intl.NumberFormat(i18n.language, { style: 'percent', maximumFractionDigits: 1 }).format(data.workflows.average_step_success_rate) : t('workflows.noData')} hint={t('dashboard.measuredRuns', { count: data.workflows.measured_count })} />
       </section>
       <section className="dashboard-definitions" aria-label={t('dashboard.metricDefinitions')}>
         <p>{t('dashboard.scoreDefinition')}</p>
-        <p>{t('dashboard.unscoredSkills', { count: Math.max(0, data.skills.summary.total_skills_all - data.skills.summary.skills_scored) })}</p>
+        <p>{t('dashboard.unscoredSkills', { count: Math.max(0, data.skills.summary.total_skills_all - data.skills.summary.scored_skills) })}</p>
         <p>{t('dashboard.effectiveDefinition', { completed: data.skills.summary.total_completions, uses: data.skills.summary.total_uses })}</p>
       </section>
       <section className="panel-surface">
