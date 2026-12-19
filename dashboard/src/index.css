@@ -1139,3 +1139,42 @@ input::placeholder, textarea::placeholder { color: var(--color-muted); opacity: 
 @media (max-width: 640px) { .evolution-page .empty-state { padding: 1rem .5rem; } }
 
 .trace-start-date { display: block; font-size: .75rem; white-space: nowrap; letter-spacing: -.025em; }
+
+.curator-utility { padding: 0; background: transparent; color: var(--color-muted); font-size: .75rem; line-height: 1.4; text-decoration: underline; text-underline-offset: 3px; }
+.curator-utility:hover { color: var(--color-ink); }
+.skills-mobile-meta { display: none; }
+@media (min-width: 641px) and (max-width: 900px) {
+ .skills-table { table-layout: fixed; }
+ .skills-table th:first-child { width: 65%; }
+ .skills-table th:nth-child(2) { width: 18%; }
+ .skills-table th:last-child { width: 17%; }
+ .skills-table .secondary-column { display: none; }
+ .skills-table th, .skills-table td { padding: .65rem .6rem; overflow-wrap: anywhere; }
+ .skills-table .number { white-space: normal; }
+}
+@media (max-width: 640px) {
+ .skills-table, .skills-table tbody { display: block; width: 100%; }
+ .skills-table thead { display: none; }
+ .skills-table tr { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: .6rem; padding: .9rem; border-bottom: 1px solid var(--color-border); }
+ .skills-table tr:last-child { border-bottom: 0; }
+ .skills-table td { display: block; min-width: 0; padding: 0; border: 0; }
+ .skills-table td:first-child { grid-column: 1 / -1; grid-row: 1; }
+ .skills-table .skill-link { display: block; margin-right: 4.5rem; min-height: 1.3rem; }
+ .skills-table .number { grid-column: 2; grid-row: 1; align-self: start; padding: 0; line-height: 1.3rem; }
+ .skills-table .table-description { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; font-size: .75rem; }
+ .skills-table .skills-versions { grid-column: 1 / -1; font-size: .75rem; color: var(--color-muted); }
+ .skills-table .secondary-column, .skills-table .skills-desktop-versions { display: none; }
+ .skills-mobile-meta { display: inline; }
+ .version-inspector .drawer-scroll-region > section { padding: .75rem; }
+}
+/* Native page scrolling needs no nested scrollbar gutters in the inline inspector. */
+.version-inspector .drawer-scroll { scrollbar-gutter: auto; }
+@media (max-width: 640px) {
+ section[aria-labelledby="curator-title"] { padding: .75rem; }
+ section[aria-labelledby="curator-title"] form > fieldset > .grid:first-child { grid-template-columns: repeat(2,minmax(0,1fr)); }
+ section[aria-labelledby="curator-title"] .curator-utility { font-size: .7rem; }
+ section[aria-labelledby="curator-title"] form > fieldset > .grid:last-child { grid-template-columns: repeat(2,minmax(0,1fr)); gap: .6rem; }
+ section[aria-labelledby="curator-title"] form > fieldset > .grid:last-child label { gap: .4rem; font-size: .75rem; }
+ section[aria-labelledby="curator-title"] form > .flex > button { padding: .5rem; font-size: .75rem; white-space: nowrap; }
+ section[aria-labelledby="curator-title"] form > .flex { gap: .4rem; }
+}

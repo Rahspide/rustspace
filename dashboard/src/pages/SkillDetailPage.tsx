@@ -1,5 +1,5 @@
 import { isAxiosError } from 'axios';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams, useParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { skillsApi, type SkillDetail, type SkillLineage } from '../api';
@@ -32,6 +32,7 @@ export default function SkillDetailPage() {
   const [originFilter, setOriginFilter] = useState('all');
   const [tagFilter, setTagFilter] = useState('all');
 
+  const versionTrigger = useRef<HTMLElement | null>(null);
   const selectedVersionId = searchParams.get('version');
 
   useEffect(() => {
@@ -201,6 +202,7 @@ export default function SkillDetailPage() {
   }, [lineageGraph]);
 
   const openVersion = (nextSkillId: string) => {
+    versionTrigger.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const next = new URLSearchParams(searchParams);
     next.set('version', nextSkillId);
     setSearchParams(next);
@@ -210,6 +212,7 @@ export default function SkillDetailPage() {
     const next = new URLSearchParams(searchParams);
     next.delete('version');
     setSearchParams(next);
+    versionTrigger.current?.focus();
   };
 
   if (loading) {

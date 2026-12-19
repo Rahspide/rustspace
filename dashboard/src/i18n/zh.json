@@ -1,8 +1,9 @@
 {
   "curator": {
+    "keyPendingPlaceholder": "将不使用密钥",
     "keyUnused": "未使用密钥，如有需要可输入新密钥",
     "newUrlKeyHint": "更改 URL 时，请输入新密钥或选择“不使用密钥”。",
-    "resetPending": "保存后将删除文件中的覆盖值，使用环境变量或默认值。",
+    "resetPending": "保存后使用环境配置。",
     "undoReset": "取消重置",
     "resetEnv": "重置为环境配置",
     "title": "策展模型",
@@ -14,17 +15,17 @@
     "apiKey": "API 密钥",
     "fromEnv": "来自环境变量",
     "custom": "自定义 URL",
-    "localHint": "在容器中访问本地模型，请使用 host.docker.internal 或局域网 IP。仅在主机上直接运行 RustSpace 时使用 127.0.0.1。",
+    "localHint": "容器访问本地模型：host.docker.internal 或局域网 IP；仅在主机运行 RustSpace 时使用 127.0.0.1。",
     "keyConfigured": "已配置密钥，留空以保持不变",
-    "keyPlaceholder": "如有需要，请输入密钥",
+    "keyPlaceholder": "输入新密钥",
     "clearKey": "不使用密钥",
     "undoClear": "取消不使用密钥",
     "clearPending": "保存后不再发送密钥，即使环境变量中已设置密钥。",
-    "keyHint": "密钥保存在权限为 600 的设置文件中，不会返回到面板。",
+    "keyHint": "保存在权限为 600 的文件中，不返回到面板。",
     "trust_semantic": "LLM 信任检查",
-    "trust_semanticHint": "技能获得已验证状态前的必要步骤。关闭后仅执行静态检查。",
+    "trust_semanticHint": "验证前的必要步骤；关闭后仅执行静态检查。",
     "trust_simulate": "技能检查模拟",
-    "trust_simulateHint": "每个候选技能调用模型两次，默认关闭。",
+    "trust_simulateHint": "每个候选调用 2 次，默认关闭。",
     "save": "保存",
     "saving": "保存中…",
     "saved": "已保存，无需重启。",
@@ -123,6 +124,7 @@
     "recentSkills": "最近索引的技能"
   },
   "skills": {
+    "cardVersions": "{{count}} 个版本 · 活跃：{{active}}",
     "title": "技能类别",
     "searchPlaceholder": "技能名称、ID 或描述",
     "sortByScore": "按最佳评分排序",
@@ -318,6 +320,7 @@
     "agentCount": "智能体：{{count}}"
   },
   "drawer": {
+    "openAsMainShort": "打开页面",
     "skillVersion": "Skill 版本",
     "openAsMain": "作为主视图打开",
     "versionSummary": "版本摘要",
