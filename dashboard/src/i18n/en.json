@@ -13,7 +13,7 @@
     "url": "URL",
     "protocol": "Protocol",
     "apiKey": "API key",
-    "fromEnv": "From environment",
+    "fromEnv": "Environment",
     "custom": "Custom URL",
     "localHint": "Local model from a container: host.docker.internal or LAN IP; 127.0.0.1 only when RustSpace runs on the host.",
     "keyConfigured": "Key configured — leave empty to keep it",
