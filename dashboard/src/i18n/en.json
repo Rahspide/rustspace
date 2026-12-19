@@ -219,7 +219,8 @@
     "versionLineage": "Version lineage",
     "loadingDrawer": "Loading version drawer…",
     "noLineageGraph": "No lineage graph",
-    "noLineageGraphDesc": "This skill does not yet have lineage data to visualize."
+    "noLineageGraphDesc": "This skill does not yet have lineage data to visualize.",
+    "skillNotFoundDesc": "Check the skill ID or return to the skills catalog."
   },
   "workflows": {
     "title": "Recorded sessions",

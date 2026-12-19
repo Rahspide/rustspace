@@ -239,7 +239,7 @@ export default function SkillDetailPage() {
   }
 
   if (error || !skillClass) {
-    return <div className="page"><section className="panel-surface p-6 space-y-4"><h1 className="text-xl">{t(notFound ? 'skillDetail.skillNotFound' : 'skillDetail.failedToLoad')}</h1><p role="alert" className="text-sm text-muted">{error ?? t('skillDetail.skillNotFound')}</p>{!notFound && <button type="button" className="btn-outline" onClick={() => setRetry(value => value + 1)}>{t('common.retry')}</button>} <Link className="btn-outline" to={returnTo} onClick={returnToSkills}>{t('skillDetail.backToSkills')}</Link></section></div>;
+    return <div className="page"><section className="panel-surface p-6 space-y-4"><h1 className="text-xl">{t(notFound ? 'skillDetail.skillNotFound' : 'skillDetail.failedToLoad')}</h1><p role={notFound ? undefined : 'alert'} className="text-sm text-muted">{notFound ? t('skillDetail.skillNotFoundDesc') : (error ?? t('skillDetail.failedToLoad'))}</p>{!notFound && <button type="button" className="btn-outline" onClick={() => setRetry(value => value + 1)}>{t('common.retry')}</button>} <Link className="btn-outline" to={returnTo} onClick={returnToSkills}>{t('skillDetail.backToSkills')}</Link></section></div>;
   }
 
   return (

@@ -36,7 +36,7 @@
 }
 .trace-page .trace-hero p { overflow-wrap: anywhere; max-width: 68ch; }
 .trace-page .trace-panel, .trace-page .trace-debug-layout > *, .dashboard-page .overview-secondary > * { min-width: 0; }
-.dashboard-page .overview-secondary { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+.dashboard-page .overview-secondary { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: start; }
 .dashboard-page .table-description { overflow-wrap: anywhere; }
 @media (max-width: 900px) { .dashboard-page .overview-secondary { grid-template-columns: minmax(0, 1fr); } }
 

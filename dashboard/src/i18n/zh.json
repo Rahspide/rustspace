@@ -219,7 +219,8 @@
     "versionLineage": "版本谱系",
     "loadingDrawer": "正在加载版本抽屉…",
     "noLineageGraph": "暂无谱系图",
-    "noLineageGraphDesc": "该技能尚无可供可视化的版本谱系数据。"
+    "noLineageGraphDesc": "该技能尚无可供可视化的版本谱系数据。",
+    "skillNotFoundDesc": "请检查技能 ID 或返回技能目录。"
   },
   "workflows": {
     "title": "已录制的会话",
