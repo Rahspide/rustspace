@@ -1,8 +1,9 @@
 {
   "curator": {
+    "keyPendingPlaceholder": "No key will be used",
     "keyUnused": "No key in use — enter one if needed",
     "newUrlKeyHint": "When changing the URL, enter a new key or choose “No key”.",
-    "resetPending": "Saving removes the file override and uses the environment or default value.",
+    "resetPending": "After saving: use the environment value.",
     "undoReset": "Cancel reset",
     "resetEnv": "Reset to environment",
     "title": "Curator",
@@ -14,17 +15,17 @@
     "apiKey": "API key",
     "fromEnv": "From environment",
     "custom": "Custom URL",
-    "localHint": "From a container, use host.docker.internal or a LAN IP for local models. Use 127.0.0.1 only when RustSpace runs directly on the host.",
+    "localHint": "Local model from a container: host.docker.internal or LAN IP; 127.0.0.1 only when RustSpace runs on the host.",
     "keyConfigured": "Key configured — leave empty to keep it",
-    "keyPlaceholder": "Enter a key if needed",
+    "keyPlaceholder": "Enter a new key",
     "clearKey": "No key (do not use)",
     "undoClear": "Cancel no-key choice",
     "clearPending": "After saving, no key will be sent, even if set in the environment.",
-    "keyHint": "The key is stored in the settings file with permissions 600 and is never returned to the dashboard.",
+    "keyHint": "Stored in a file with permissions 600; never returned to the dashboard.",
     "trust_semantic": "LLM trust check",
-    "trust_semanticHint": "Required before a skill becomes trusted. Turning this off leaves only the static check.",
+    "trust_semanticHint": "Required before Trusted. Turn off to use only static checks.",
     "trust_simulate": "Skill check simulation",
-    "trust_simulateHint": "Two model calls per candidate. Off by default.",
+    "trust_simulateHint": "2 calls per candidate. Off by default.",
     "save": "Save",
     "saving": "Saving…",
     "saved": "Saved. No restart needed.",
@@ -123,6 +124,9 @@
     "recentSkills": "Recently indexed skills"
   },
   "skills": {
+    "cardVersions_one": "{{count}} version · active: {{active}}",
+    "cardVersions_other": "{{count}} versions · active: {{active}}",
+    "cardVersions": "{{count}} versions · active: {{active}}",
     "title": "Skill classes",
     "searchPlaceholder": "Skill name, ID, or description",
     "sortByScore": "Sort by best score",
@@ -318,6 +322,7 @@
     "agentCount": "Agents: {{count}}"
   },
   "drawer": {
+    "openAsMainShort": "Open page",
     "skillVersion": "Skill Version",
     "openAsMain": "Open as main",
     "versionSummary": "Version Summary",

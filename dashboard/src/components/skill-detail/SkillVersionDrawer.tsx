@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import type { SkillDetail } from '../../api';
@@ -39,6 +39,10 @@ function resolveSourcePreview(skill: SkillDetail) {
 
 export default function SkillVersionDrawer({ skill, isOpen, onClose }: SkillVersionDrawerProps) {
   const { t } = useTranslation();
+  const heading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    if (isOpen && skill) heading.current?.focus();
+  }, [isOpen, skill?.skill_id]);
 
   const rawDiff = skill?.lineage.content_diff ?? '';
   const isOversizedDiff = rawDiff.length > MAX_RENDERABLE_DIFF_LENGTH;
@@ -50,32 +54,32 @@ export default function SkillVersionDrawer({ skill, isOpen, onClose }: SkillVers
   const sourcePreview = resolveSourcePreview(skill);
 
   return (
-      <section role="region" aria-labelledby="skill-version-drawer-title" className="version-inspector panel-surface">
+      <section role="region" aria-labelledby="skill-version-drawer-title" className="version-inspector panel-surface" onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); onClose(); } }}>
         <div className="drawer-scroll flex h-full w-full flex-col overflow-hidden overscroll-contain">
           <header className="p-4 border-b-2 border-[color:var(--color-border)] flex items-start justify-between gap-3 shrink-0">
             <div className="min-w-0">
               <p className="text-xs uppercase tracking-wide text-muted">{t('drawer.skillVersion')}</p>
-              <h2 id="skill-version-drawer-title" className="font-semibold text-lg break-all">{skill.name}</h2>
+              <h2 ref={heading} tabIndex={-1} id="skill-version-drawer-title" className="font-semibold text-lg break-all">{skill.name}</h2>
               <p className="text-xs text-muted font-mono break-all">{skill.skill_id}</p>
             </div>
-            <div className="flex items-center gap-2">
-              <Link to={`/skills/${encodeURIComponent(skill.skill_id)}`} className="btn-outline-ink text-sm">
-                {t('drawer.openAsMain')}
+            <div className="flex flex-wrap items-center gap-2">
+              <Link to={`/skills/${encodeURIComponent(skill.skill_id)}`} className="btn-outline-ink text-sm whitespace-nowrap">
+                {t('drawer.openAsMainShort')}
               </Link>
-              <button type="button" onClick={onClose} className="btn-outline-ink text-sm">
+              <button type="button" onClick={onClose} className="btn-outline-ink text-sm whitespace-nowrap">
                 {t('common.close')}
               </button>
             </div>
           </header>
 
-          <div className="drawer-scroll drawer-scroll-region flex-1 overflow-y-auto overscroll-contain space-y-4 bg-bg-page p-4">
-            <section className="rounded-[var(--radius)] border-2 border-[color:var(--color-border-dark)] bg-surface p-4 space-y-3">
-              <div className="flex items-start justify-between gap-4">
-                <div className="space-y-2 min-w-0">
+          <div className="drawer-scroll drawer-scroll-region flex-1 overflow-y-auto overscroll-contain space-y-4 bg-bg-page p-3 sm:p-4">
+            <section className="rounded-[var(--radius)] border-2 border-[color:var(--color-border-dark)] bg-surface p-3 sm:p-4 space-y-3">
+              <div className="version-summary flex flex-col sm:flex-row items-start justify-between gap-3">
+                <div className="space-y-2 min-w-0 w-full sm:flex-1">
                   <div className="text-xs uppercase tracking-[0.16em] text-muted">{t('drawer.versionSummary')}</div>
-                  <div className="text-sm text-muted">{skill.description || t('drawer.noDescriptionAvailable')}</div>
+                  <SkillTrustBadge skill={skill} showCounts />
+                  <div className="version-description text-sm text-muted">{skill.description || t('drawer.noDescriptionAvailable')}</div>
                   <div className="flex flex-wrap gap-2 text-xs">
-                    <SkillTrustBadge skill={skill} showCounts />
                     {skill.category?.trim() && <span className="tag px-2 py-1">{skill.category}</span>}
                     {skill.origin?.trim() && <span className="tag px-2 py-1">{skill.origin}</span>}
                     <span className="tag px-2 py-1">{t('drawer.gen', { generation: skill.generation })}</span>
