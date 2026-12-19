@@ -547,7 +547,7 @@ fn a_reused_skill_file_ref_repairs_a_dead_uri() {
 
     analysis(&fixture, fix("alpha__imp_1", "stop passing --force"));
     drain_task(&fixture.engine, &fixture.evidence, "task_1");
-    let dead = "/home/opencode/optional-skills/alpha/SKILL.md";
+    let dead = "/home/user/optional-skills/alpha/SKILL.md";
     fixture
         .evidence
         .connect()

@@ -74,7 +74,7 @@ pub fn open(db_path: &Path) -> Result<rusqlite::Connection> {
 
 /// The file a skill actually lives in. The registry row is written by whatever
 /// host imported the skill and may name a tree this one does not have
-/// (`/home/opencode/optional-skills/...` vs `.local/optional-skills/...`), so
+/// (`/home/user/optional-skills/...` vs `.local/optional-skills/...`), so
 /// the recorded path is used only when it reads; the index records what the
 /// sweep found, tried by id first and by name second.
 pub fn skill_file(

@@ -981,7 +981,7 @@ mod session_tests {
         mcp_router(
             handler,
             sessions.clone(),
-            vec!["127.0.0.1".into(), "192.168.1.134".into()],
+            vec!["127.0.0.1".into(), "192.0.2.10".into()],
             None,
         )
     }
