@@ -8,7 +8,7 @@ export const workflowsApi = {
   },
 
   async getWorkflow(workflowId: string): Promise<WorkflowDetail> {
-    const response = await apiClient.get<WorkflowDetail>(`/workflows/${workflowId}`);
+    const response = await apiClient.get<WorkflowDetail>(`/workflows/${encodeURIComponent(workflowId)}`);
     return response.data;
   },
 };

@@ -121,7 +121,20 @@
     "viewSkills": "View skills",
     "viewRuns": "View runs",
     "run": "Task",
-    "recentSkills": "Recently indexed skills"
+    "recentSkills": "Recently indexed skills",
+    "checkedAt": "Checked at {{date}}",
+    "unknownCheckTime": "Check time unknown",
+    "stale": "Data is stale",
+    "refreshFailed": "Could not refresh",
+    "refresh": "Refresh",
+    "refreshing": "Refreshing…",
+    "libraryPopulation": "{{count}} classes; all library versions",
+    "scorePopulation": "Scale 0–100; observations for {{scored}} of {{total}} versions",
+    "measuredRuns": "Mean step success across {{count}} measured runs",
+    "metricDefinitions": "Metric definitions",
+    "scoreDefinition": "Mean score covers all skill versions, from accumulated data. For each version: completions × 100 / maximum of selections and invocations, rounded to 0.1. Versions without observations enter the mean as 0; this is not evidence of zero effect.",
+    "unscoredSkills": "No usage observations: {{count}} versions. Their effect is unknown.",
+    "effectiveDefinition": "Effective rate: completions / maximum of selections and invocations. Aggregate observations: {{completed}} completions / {{uses}} uses. A zero denominator means no data. Top skills below are ranked by score, not by usage count."
   },
   "skills": {
     "cardVersions_one": "{{count}} version · active: {{active}}",
@@ -201,7 +214,30 @@
     "more": "+{{count}} more",
     "searchLabel": "Filter recorded runs",
     "recordedRuns": "Recorded runs",
-    "filteredCount": "Matching runs: {{count}}"
+    "filteredCount": "Matching runs: {{count}}",
+    "noData": "No data",
+    "filters": "Run filters",
+    "scope": "{{count}} runs loaded. Search and filters cover all loaded runs; newest first.",
+    "recordedOutcome": "Recorded outcome",
+    "stepSuccess": "Step success",
+    "measuredOnly": "Measured steps only; successful / total",
+    "outcomeFilter": "Outcome",
+    "outcome": {
+      "all": "All",
+      "success": "Successful",
+      "failed": "Failed",
+      "unknown": "Unknown"
+    },
+    "period": "Period",
+    "dateRange": "Date range",
+    "allTime": "All time",
+    "days": "{{count}} days",
+    "from": "From date",
+    "to": "To date",
+    "resetFilters": "Reset filters",
+    "emptyFilters": "No runs match these conditions. Change or reset the filters above.",
+    "traceAvailable": "No events in the main history; {{count}} in the trace",
+    "stepCounts": "{{success}} of {{total}} ({{rate}})"
   },
   "workflowDetail": {
     "loadingDetail": "Loading workflow detail…",
@@ -319,7 +355,9 @@
     "searchLabel": "Filter trace events",
     "noBasis": "No explicit basis was recorded for this event.",
     "unknownLogFolder": "Unknown log folder",
-    "agentCount": "Agents: {{count}}"
+    "agentCount": "Agents: {{count}}",
+    "sourceData": "Source data",
+    "copyOriginal": "Copy original"
   },
   "drawer": {
     "openAsMainShort": "Open page",

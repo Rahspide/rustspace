@@ -1,6 +1,8 @@
+import './WorkflowPages.css';
+import { stepSuccess } from '../utils/workflowStats';
 import i18n from '../i18n';
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { Link, useLocation, useParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { workflowsApi, type WorkflowDetail, type WorkflowTimelineEvent } from '../api';
 import { formatDate, formatInstruction } from '../utils/format';
@@ -46,9 +48,6 @@ function formatDurationSeconds(value?: number | null): string {
   return `${minutes} ${i18n.t('units.minute')} ${seconds} ${i18n.t('units.second')}`;
 }
 
-function formatPercent(value: number): string {
-  return `${(value * 100).toFixed(1)}%`;
-}
 
 function getString(value: unknown): string | null {
   return typeof value === 'string' && value.trim().length > 0 ? value : null;
@@ -210,7 +209,7 @@ function WorkflowChip({ children, className = '' }: WorkflowChipProps) {
 
 interface QuietEmptyStateProps {
   title: string;
-  description: string;
+  description: ReactNode;
 }
 
 function QuietEmptyState({ title, description }: QuietEmptyStateProps) {
@@ -361,6 +360,8 @@ function describeTimelineEvent(event: WorkflowTimelineEvent): TimelinePresentati
 export default function WorkflowDetailPage() {
   const { t } = useTranslation();
   const { workflowId = '' } = useParams();
+  const location = useLocation();
+  const listSearch = typeof location.state?.workflowsSearch === 'string' ? location.state.workflowsSearch : '';
   const [workflow, setWorkflow] = useState<WorkflowDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -482,15 +483,15 @@ export default function WorkflowDetailPage() {
   const executionDurationLabel = formatDurationSeconds(workflow.execution_time);
   const selectedSkillLabel = t('workflowDetail.skillsSelected', { count: workflow.selected_skills.length });
   const iterationsLabel = t('workflowDetail.iteration', { count: workflow.iterations });
-  const totalStepLabel = t('workflowDetail.step', { count: workflow.total_steps });
+  const totalStepLabel = workflow.step_statistics?.available ? t('workflowDetail.step', { count: workflow.step_statistics.total_steps }) : t('workflows.noData');
   const actionCountLabel = t('workflowDetail.agentAction', { count: workflow.agent_action_count });
   const agentActionCount = timelineSummary.byType.agent_action ?? 0;
   const toolExecutionCount = timelineSummary.byType.tool_execution ?? 0;
   const latestEventLabel = timelineSummary.lastTimestamp ? formatTimeLabel(timelineSummary.lastTimestamp) : '—';
   const timelineEventLabel = t('workflowDetail.mergedEvent', { count: timelineSummary.total });
-  const statusLabel = t(`status.${workflow.status || 'unknown'}`, { defaultValue: workflow.status });
+  const statusLabel = workflow.recorded_status ? t(`status.${workflow.recorded_status}`, { defaultValue: t('common.unknown') }) : t('common.unknown');
   const selectionMethodLabel = selectionMethod ? humanizeToken(selectionMethod) : t('workflowDetail.notRecorded');
-  const successRateLabel = formatPercent(workflow.success_rate);
+  const successRateLabel = stepSuccess(workflow, t, i18n.language);
   const traceEventCount = workflow.trace?.summary.total_events ?? 0;
 
   return (
@@ -501,7 +502,7 @@ export default function WorkflowDetailPage() {
             <div className="min-w-0 flex-1 space-y-5">
               <div className="flex flex-wrap items-center gap-3">
                 <Link
-                  to="/workflows"
+                  to={listSearch ? `/workflows?${listSearch}` : "/workflows"}
                   className="workflow-chip text-sm transition-colors hover:border-[color:var(--color-border-dark)] hover:text-ink"
                 >
                   {t('workflowDetail.backToWorkflows')}
@@ -530,7 +531,7 @@ export default function WorkflowDetailPage() {
 
             <div className="workflow-soft-card w-full xl:max-w-sm shrink-0 p-4 space-y-4">
               <p className="workflow-copy text-base leading-7 text-muted">
-                {t('workflowDetail.runDescription', { status: statusLabel, iterations: iterationsLabel, actions: actionCountLabel })}
+                {t('workflows.recordedOutcome')}: {statusLabel}
               </p>
 
               <div className="grid gap-4 sm:grid-cols-2">
@@ -556,13 +557,13 @@ export default function WorkflowDetailPage() {
 
           <section className="workflow-metrics-row">
             <SummaryMetric
-              label={t('workflowDetail.successRate')}
+              label={t('workflows.stepSuccess')}
               value={successRateLabel}
-              hint={t('workflowDetail.successRateHint', { count: workflow.success_count, iterations: iterationsLabel })}
+              hint={t('workflows.measuredOnly')}
             />
             <SummaryMetric
-              label={t('workflowDetail.iterations')}
-              value={workflow.iterations}
+              label={t('workflowDetail.stepsLabel')}
+              value={workflow.step_statistics?.available ? workflow.step_statistics.total_steps : t('workflows.noData')}
               hint={t('workflowDetail.totalRuntime', { duration: executionDurationLabel })}
             />
             <SummaryMetric
@@ -587,8 +588,8 @@ export default function WorkflowDetailPage() {
           <div className="workflow-panel p-5 space-y-4">
             {timeline.length === 0 ? (
               <QuietEmptyState
-                title={t('workflowDetail.noTimelineData')}
-                description={t('workflowDetail.noTimelineDesc')}
+                title={traceEventCount > 0 ? t('workflows.traceAvailable', { count: traceEventCount }) : t('workflowDetail.noTimelineData')}
+                description={traceEventCount > 0 ? <Link to={`/workflows/${encodeURIComponent(workflow.id)}/trace`}>{t('workflowDetail.openAgentTrace')}</Link> : t('workflowDetail.noTimelineDesc')}
               />
             ) : (
               <div role="list" aria-label={t('workflowDetail.timelineEvents')}>
