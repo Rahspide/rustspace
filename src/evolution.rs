@@ -435,7 +435,10 @@ pub fn llm_overrides(cfg: &Config) -> LlmOverrides {
     let map = read_settings_map(&settings_path(&cfg.evolution_root));
     LlmOverrides {
         provider: file_string(&map, "llm_provider").is_some(),
-        protocol: file_string(&map, "llm_protocol").is_some(),
+        protocol: matches!(
+            file_string(&map, "llm_protocol").as_deref(),
+            Some("openai" | "anthropic")
+        ),
         url: file_string(&map, "llm_url").is_some(),
         model: file_string(&map, "llm_model").is_some(),
         key: map.contains_key("llm_key"),
@@ -1845,7 +1848,8 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         clear_evolve_env();
         clear_llm_env();
-        let (cfg, dir) = interval_cfg("llm-overrides");
+        let (mut cfg, dir) = interval_cfg("llm-overrides");
+        cfg.llm_protocol = LlmProtocol::Anthropic;
         let path = settings_path(&cfg.evolution_root);
         let none = LlmOverrides {
             provider: false,
@@ -1922,6 +1926,18 @@ mod tests {
         assert!(!overrides.trust_semantic);
         assert!(!overrides.trust_simulate);
         assert!(overrides.provider);
+
+        // Only valid protocol names count as a file override.
+        std::fs::write(&path, json!({"llm_protocol": "bogus"}).to_string()).unwrap();
+        assert!(!llm_overrides(&cfg).protocol);
+        assert_eq!(
+            effective_llm(&cfg).protocol,
+            LlmProtocol::Anthropic,
+            "invalid file value falls back to env/config"
+        );
+        std::fs::write(&path, json!({"llm_protocol": "anthropic"}).to_string()).unwrap();
+        assert!(llm_overrides(&cfg).protocol);
+        assert_eq!(effective_llm(&cfg).protocol, LlmProtocol::Anthropic);
         std::fs::remove_dir_all(&dir).ok();
     }
 }
