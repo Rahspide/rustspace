@@ -109,9 +109,9 @@ export default function CuratorSettings() {
         <form onSubmit={event => void save(event)} className="space-y-3">
           <fieldset disabled={!!busy} className="min-w-0 space-y-2 disabled:opacity-60">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-2">
-              {(['provider', 'model', 'url', 'protocol'] as const).map(field => (
-                <div key={field} className="min-w-0">
-                  <div className="flex items-baseline justify-between gap-2 min-h-5 mb-1">
+              {(['provider', 'protocol', 'model', 'url'] as const).map(field => (
+                <div key={field} className={`curator-field curator-field-${field} min-w-0`}>
+                  <div className="curator-field-heading flex items-baseline justify-between gap-2 min-h-5 mb-1">
                     <label className="text-xs text-muted" htmlFor={`curator-${field}`}>{t(`curator.${field}`)}</label>
                     {settings.overrides?.[field] || settings[field] !== baseline?.[field] || resets[field] ? (
                       <button type="button" className="curator-utility" aria-label={`${t(resets[field] ? 'curator.undoReset' : 'curator.resetEnv')}: ${t(`curator.${field}`)}`} onClick={() => { setResets(current => ({ ...current, [field]: !current[field] })); setStatus(null); setError(null); }}>{t(resets[field] ? 'curator.undoReset' : 'curator.resetEnv')}</button>

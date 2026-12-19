@@ -1178,3 +1178,9 @@ input::placeholder, textarea::placeholder { color: var(--color-muted); opacity: 
  section[aria-labelledby="curator-title"] form > .flex > button { padding: .5rem; font-size: .75rem; white-space: nowrap; }
  section[aria-labelledby="curator-title"] form > .flex { gap: .4rem; }
 }
+
+.curator-field-heading .curator-utility { white-space: nowrap; }
+@media (max-width: 640px) {
+ .curator-field-model, .curator-field-url { grid-column: 1 / -1; }
+ .curator-field-provider .curator-field-heading, .curator-field-protocol .curator-field-heading { flex-wrap: wrap; row-gap: .2rem; }
+}
