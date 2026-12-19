@@ -416,6 +416,34 @@ fn env_string(name: &'static str) -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
+/// Which curator LLM fields the settings file itself decides. Mirrors the
+/// resolution in [`effective_llm`]: `key` is true when the file has an
+/// `llm_key` field, including the empty string written by `clear_key`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub struct LlmOverrides {
+    pub provider: bool,
+    pub protocol: bool,
+    pub url: bool,
+    pub model: bool,
+    pub key: bool,
+    pub trust_semantic: bool,
+    pub trust_simulate: bool,
+}
+
+/// File-level overrides of the effective curator LLM settings.
+pub fn llm_overrides(cfg: &Config) -> LlmOverrides {
+    let map = read_settings_map(&settings_path(&cfg.evolution_root));
+    LlmOverrides {
+        provider: file_string(&map, "llm_provider").is_some(),
+        protocol: file_string(&map, "llm_protocol").is_some(),
+        url: file_string(&map, "llm_url").is_some(),
+        model: file_string(&map, "llm_model").is_some(),
+        key: map.contains_key("llm_key"),
+        trust_semantic: map.get("trust_semantic").and_then(Value::as_bool).is_some(),
+        trust_simulate: map.get("trust_simulate").and_then(Value::as_bool).is_some(),
+    }
+}
+
 /// Explicit trust-semantic override: settings-file bool, then
 /// `RUSTSPACE_TRUST_SEMANTIC`. `None` keeps the trust pass default (gate on
 /// when a chat is available, fail-closed otherwise).
@@ -1807,6 +1835,93 @@ mod tests {
         let raw: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(raw["llm_key"], "");
         clear_llm_env();
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn llm_overrides_report_which_fields_the_file_decides() {
+        let _guard = EVOLVE_ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        clear_evolve_env();
+        clear_llm_env();
+        let (cfg, dir) = interval_cfg("llm-overrides");
+        let path = settings_path(&cfg.evolution_root);
+        let none = LlmOverrides {
+            provider: false,
+            protocol: false,
+            url: false,
+            model: false,
+            key: false,
+            trust_semantic: false,
+            trust_simulate: false,
+        };
+
+        // No file yet: everything comes from env/default.
+        assert_eq!(llm_overrides(&cfg), none);
+
+        // Only the interval in the file: still no LLM overrides.
+        write_evolve_interval(&path, 15).unwrap();
+        assert_eq!(llm_overrides(&cfg), none);
+
+        // File fields flip their own flags only.
+        std::fs::write(
+            &path,
+            json!({
+                "llm_model": "file-model",
+                "llm_url": "https://file.test/v1",
+                "llm_key": "file-secret",
+                "trust_semantic": true,
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert_eq!(
+            llm_overrides(&cfg),
+            LlmOverrides {
+                provider: false,
+                protocol: false,
+                url: true,
+                model: true,
+                key: true,
+                trust_semantic: true,
+                trust_simulate: false,
+            }
+        );
+
+        // clear_key stores an empty key field: override stays, key is not configured.
+        apply_llm_patch(
+            &cfg,
+            &path,
+            &LlmSettingsPatch {
+                clear_key: true,
+                ..LlmSettingsPatch::default()
+            },
+        )
+        .unwrap();
+        let effective = effective_llm(&cfg);
+        assert!(!effective.key_configured());
+        assert!(llm_overrides(&cfg).key);
+
+        // Blank/whitespace strings and non-bool trust values are not overrides.
+        std::fs::write(
+            &path,
+            json!({
+                "llm_model": "  ",
+                "llm_url": 5,
+                "llm_provider": "openai",
+                "trust_simulate": "yes",
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let overrides = llm_overrides(&cfg);
+        assert!(!overrides.model);
+        assert!(!overrides.url);
+        assert!(!overrides.key);
+        assert!(!overrides.trust_semantic);
+        assert!(!overrides.trust_simulate);
+        assert!(overrides.provider);
         std::fs::remove_dir_all(&dir).ok();
     }
 }

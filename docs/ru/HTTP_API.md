@@ -18,11 +18,11 @@
 
 ### `GET /settings/llm`
 
-Возвращает `200` с `{ provider: string|null, protocol: "openai"|"anthropic", url: string, model: string, key_configured: boolean, trust_semantic: boolean, trust_simulate: boolean }`. Сам ключ API никогда не возвращается.
+Возвращает `200` с `{ provider: string|null, protocol: "openai"|"anthropic", url: string, model: string, key_configured: boolean, trust_semantic: boolean, trust_simulate: boolean, overrides: { provider: boolean, protocol: boolean, url: boolean, model: boolean, key: boolean, trust_semantic: boolean, trust_simulate: boolean } }`. Сам ключ API никогда не возвращается. `overrides` равно `true` для поля, значение которого задаёт файл настроек, а не env/дефолт; `overrides.key` равно `true`, когда в файле есть поле `llm_key`, в том числе пустое после `clear_key`.
 
 ### `PUT /settings/llm`
 
-Принимает частичный JSON-объект с полями `provider`, `protocol`, `url`, `model`, `key`, `clear_key`, `trust_semantic`, `trust_simulate`; возвращает эффективные настройки выше. `null` или пустая строка для provider/protocol/url/model удаляет файловое переопределение и включает env/default. Пустой или отсутствующий `key` не меняет ключ. `clear_key:true` явно сохраняет пустой ключ и запрещает env fallback; если поля ключа в файле нет, env fallback действует. Смена текущего URL без нового непустого `key` или `clear_key:true` возвращает `400` `{ "error": "key_required_for_new_url" }`. Неверные значения дают `400`, ошибка записи — `500`. На Unix файл записывается атомарно с правами `0600`.
+Принимает частичный JSON-объект с полями `provider`, `protocol`, `url`, `model`, `key`, `clear_key`, `trust_semantic`, `trust_simulate`; возвращает эффективные настройки выше (включая `overrides`). `null` или пустая строка для provider/protocol/url/model удаляет файловое переопределение и включает env/default. Пустой или отсутствующий `key` не меняет ключ. `clear_key:true` явно сохраняет пустой ключ и запрещает env fallback; если поля ключа в файле нет, env fallback действует. Смена текущего URL без нового непустого `key` или `clear_key:true` возвращает `400` `{ "error": "key_required_for_new_url" }`. Неверные значения дают `400`, ошибка записи — `500`. На Unix файл записывается атомарно с правами `0600`.
 
 ### `POST /settings/llm/test`
 

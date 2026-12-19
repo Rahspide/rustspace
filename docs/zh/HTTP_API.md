@@ -18,11 +18,11 @@ JSON 响应类型使用标准 JSON 值：字符串、数字、布尔值、对象
 
 ### `GET /settings/llm`
 
-返回 `200` 和 `{ provider: string|null, protocol: "openai"|"anthropic", url: string, model: string, key_configured: boolean, trust_semantic: boolean, trust_simulate: boolean }`。API 不会返回密钥。
+返回 `200` 和 `{ provider: string|null, protocol: "openai"|"anthropic", url: string, model: string, key_configured: boolean, trust_semantic: boolean, trust_simulate: boolean, overrides: { provider: boolean, protocol: boolean, url: boolean, model: boolean, key: boolean, trust_semantic: boolean, trust_simulate: boolean } }`。API 不会返回密钥。`overrides` 中为 `true` 表示该字段由设置文件决定而不是环境变量/默认值；文件含 `llm_key` 字段时（包括 `clear_key` 写入的空字符串）`overrides.key` 为 `true`。
 
 ### `PUT /settings/llm`
 
-接受含 `provider`、`protocol`、`url`、`model`、`key`、`clear_key`、`trust_semantic` 和 `trust_simulate` 的部分 JSON 对象；返回上述有效设置。`provider`/`protocol`/`url`/`model` 为 `null` 或空字符串时，移除文件覆盖并回退到环境值/默认值。`key` 为空或缺省时保持不变。`clear_key:true` 明确写入空密钥并屏蔽环境密钥；若文件中没有 key 字段，则回退到环境值。更改当前 URL 时，若未提供新的非空 `key` 或 `clear_key:true`，返回 `400` `{ "error": "key_required_for_new_url" }`。无效值返回 `400`，写入失败返回 `500`。Unix 上文件以 `0600` 权限原子写入。
+接受含 `provider`、`protocol`、`url`、`model`、`key`、`clear_key`、`trust_semantic` 和 `trust_simulate` 的部分 JSON 对象；返回上述有效设置（含 `overrides`）。`provider`/`protocol`/`url`/`model` 为 `null` 或空字符串时，移除文件覆盖并回退到环境值/默认值。`key` 为空或缺省时保持不变。`clear_key:true` 明确写入空密钥并屏蔽环境密钥；若文件中没有 key 字段，则回退到环境值。更改当前 URL 时，若未提供新的非空 `key` 或 `clear_key:true`，返回 `400` `{ "error": "key_required_for_new_url" }`。无效值返回 `400`，写入失败返回 `500`。Unix 上文件以 `0600` 权限原子写入。
 
 ### `POST /settings/llm/test`
 

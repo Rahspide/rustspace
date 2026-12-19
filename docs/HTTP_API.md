@@ -18,11 +18,11 @@ Dashboard Basic authentication applies to these routes like other `/api/v1` rout
 
 ### `GET /settings/llm`
 
-Returns `200` with `{ provider: string|null, protocol: "openai"|"anthropic", url: string, model: string, key_configured: boolean, trust_semantic: boolean, trust_simulate: boolean }`. The API never returns the key.
+Returns `200` with `{ provider: string|null, protocol: "openai"|"anthropic", url: string, model: string, key_configured: boolean, trust_semantic: boolean, trust_simulate: boolean, overrides: { provider: boolean, protocol: boolean, url: boolean, model: boolean, key: boolean, trust_semantic: boolean, trust_simulate: boolean } }`. The API never returns the key. `overrides` is `true` for a field decided by the settings file rather than env/default; `overrides.key` is `true` whenever the file has an `llm_key` field, including the empty one written by `clear_key`.
 
 ### `PUT /settings/llm`
 
-Accepts a partial JSON object with fields `provider`, `protocol`, `url`, `model`, `key`, `clear_key`, `trust_semantic`, and `trust_simulate`; returns the effective settings payload above. `null` or blank `provider`, `protocol`, `url`, or `model` removes that file override and falls back to environment/default. Empty or omitted `key` leaves the key unchanged. `clear_key: true` explicitly stores an empty key, suppressing an environment key; if the file has no key field, environment fallback applies. Setting a different active URL without a new non-empty `key` or `clear_key: true` returns `400` `{ "error": "key_required_for_new_url" }`. Invalid values return `400`; write failures return `500`. File overrides are written atomically with mode `0600` on Unix.
+Accepts a partial JSON object with fields `provider`, `protocol`, `url`, `model`, `key`, `clear_key`, `trust_semantic`, and `trust_simulate`; returns the effective settings payload above (including `overrides`). `null` or blank `provider`, `protocol`, `url`, or `model` removes that file override and falls back to environment/default. Empty or omitted `key` leaves the key unchanged. `clear_key: true` explicitly stores an empty key, suppressing an environment key; if the file has no key field, environment fallback applies. Setting a different active URL without a new non-empty `key` or `clear_key: true` returns `400` `{ "error": "key_required_for_new_url" }`. Invalid values return `400`; write failures return `500`. File overrides are written atomically with mode `0600` on Unix.
 
 ### `POST /settings/llm/test`
 

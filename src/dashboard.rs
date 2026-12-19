@@ -2407,6 +2407,7 @@ async fn put_evolution_interval_setting(
 
 fn llm_settings_payload(cfg: &Config) -> Value {
     let effective = crate::evolution::effective_llm(cfg);
+    let overrides = crate::evolution::llm_overrides(cfg);
     json!({
         "provider": effective.provider,
         "protocol": effective.protocol.as_str(),
@@ -2415,6 +2416,7 @@ fn llm_settings_payload(cfg: &Config) -> Value {
         "key_configured": effective.key_configured(),
         "trust_semantic": effective.trust_semantic,
         "trust_simulate": effective.trust_simulate,
+        "overrides": overrides,
     })
 }
 
@@ -6455,6 +6457,15 @@ mod tests {
                 "key_configured": false,
                 "trust_semantic": false,
                 "trust_simulate": false,
+                "overrides": {
+                    "provider": false,
+                    "protocol": false,
+                    "url": false,
+                    "model": false,
+                    "key": false,
+                    "trust_semantic": false,
+                    "trust_simulate": false,
+                },
             })
         );
 
@@ -6481,6 +6492,15 @@ mod tests {
                 "key_configured": true,
                 "trust_semantic": true,
                 "trust_simulate": true,
+                "overrides": {
+                    "provider": true,
+                    "protocol": true,
+                    "url": true,
+                    "model": true,
+                    "key": true,
+                    "trust_semantic": true,
+                    "trust_simulate": true,
+                },
             })
         );
         assert!(!raw.contains(secret), "PUT response leaked the key: {raw}");
@@ -6521,6 +6541,18 @@ mod tests {
             "default follows configured url"
         );
         assert_eq!(body["trust_simulate"], false);
+        assert_eq!(
+            body["overrides"],
+            json!({
+                "provider": false,
+                "protocol": false,
+                "url": true,
+                "model": false,
+                "key": true,
+                "trust_semantic": false,
+                "trust_simulate": false,
+            })
+        );
 
         // A blank key leaves the stored key alone.
         let (status, body, raw) =
@@ -6565,9 +6597,28 @@ mod tests {
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(body["url"], "https://keyless.test/v1");
         assert_eq!(body["key_configured"], false);
+        assert_eq!(
+            body["overrides"]["key"], true,
+            "clear_key leaves the key field in the file"
+        );
         let raw_file: Value =
             serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
         assert_eq!(raw_file["llm_key"], "");
+
+        // null url/model removes those file overrides.
+        let (status, body, _) = settings_call(
+            &app,
+            "PUT",
+            uri,
+            Some(json!({"url": null, "model": null, "clear_key": true}).to_string()),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["overrides"]["url"], false);
+        assert_eq!(body["overrides"]["model"], false);
+        assert_eq!(body["overrides"]["key"], true);
+        assert_eq!(body["url"], "");
+        assert_eq!(body["model"], "");
 
         // The interval written earlier (or later) shares the file and survives.
         let (status, _, _) = settings_call(
