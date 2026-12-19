@@ -35,6 +35,7 @@ JSON 响应类型使用标准 JSON 值：字符串、数字、布尔值、对象
 没有查询参数或请求正文。成功时返回 `200`，内容如下：
 
 - `status: string` — 存储打开时为 `"ok"`。
+- `checked_at: string` — 本次检查的 UTC ISO-8601 时间戳（例如 `2026-12-19T12:00:00.000000Z`）。
 - `project_root: string` — 已配置的项目根目录。
 - `db_path: string`、`evidence_db_path: string` — 存储路径。
 - `db_exists: boolean`、`evidence_db_exists: boolean` — 文件是否存在的标志。
@@ -62,10 +63,10 @@ JSON 响应类型使用标准 JSON 值：字符串、数字、布尔值、对象
 
 没有参数或请求正文。成功时返回 `200` 和 `OverviewResponse`：
 
-- `health: object` — 包含 `status: string`、`db_path: string`、`evidence_db_path: string`、`workflow_count: number`、`frontend_dist_exists: boolean`。
+- `health: object` — 包含 `status: string`、`checked_at: string`、`db_path: string`、`evidence_db_path: string`、`workflow_count: number`、`frontend_dist_exists: boolean`。
 - `pipeline: PipelineStage[]` — 每项包含字符串类型的 `id`、`title` 和 `description`。
 - `skills: object` — 包含 `summary: SkillStats`、`average_score: number`、`top: Skill[]`、`recent: Skill[]`。
-- `workflows: object` — 包含 `total: number`、`average_success_rate: number`、`recent: WorkflowSummary[]`。
+- `workflows: object` — 包含 `total: number`、`average_success_rate: number`、`measured_count: number`、`average_step_success_rate: number|null`（已测量运行的 `step_statistics.success_rate` 平均值，范围 `0..1`；`measured_count` 为 `0` 时为 `null`）、`recent: WorkflowSummary[]`。
 
 无法读取旧版存储时返回 `503`；工作线程或序列化失败时返回 `500`。
 
@@ -93,11 +94,35 @@ JSON 响应类型使用标准 JSON 值：字符串、数字、布尔值、对象
 
 存储失败时返回 `503`；工作线程或 JSON 序列化失败时返回 `500`。
 
+### `GET /skills/classes`
+
+查询参数：
+
+- `query: string` — 默认为空；去除首尾空白后，不区分大小写地与技能名称、ID、说明或标签匹配。只要类中至少一个版本匹配，该类即匹配；指标仍按类的所有版本计算。
+- `sort: string` — 默认为 `score`；`score` 先按 `best_score` 降序，再按 `total_selections` 降序，再按代表项名称的小写升序；`updated` 按 `latest_updated` 降序；`name` 按代表项名称的小写升序。
+- `limit: integer` — 默认为 `50`，限制在 `1..=200` 范围内。非整数值返回 `400`。
+- `offset: integer` — 默认为 `0`，负值按 `0` 处理。非整数值返回 `400`。
+
+类是按 `skill_lineage_parents` 在全部 `skill_records` 行上得到的无向连通分量；指向不存在技能 ID 的边会被忽略。没有请求正文。成功时返回 `200` 和 `{ items: SkillClass[], count: number, total: number, limit: number, offset: number }`；`count` 是返回项数，`total` 是分页前匹配 `query` 的类数。每个 `SkillClass` 包含：
+
+- `class_id: string` — 代表项的 `skill_id`；
+- `representative: Skill` — 代表项的完整 `Skill` 对象，选择顺序为：活动版本优先，然后 `generation` 更高、`score` 更高、`last_updated` 更晚；
+- `version_count: number`、`active_count: number` — 类的版本总数与活动版本数；
+- `best_score: number`、`average_score: number` — 所有版本 `score` 的最大值与平均值；
+- `latest_updated: string` — 所有版本中最大的 `last_updated`；
+- `origins: string[]` — 排序去重后的 `lineage_origin` 值；
+- `tags: string[]` — 所有版本排序去重后的标签；
+- `total_selections: number` — 所有版本的总和；
+- `trust_uniform: boolean` — 是否所有版本的 `trust_state` 都与代表项相同。
+
+非法的 `limit` 或 `offset` 返回 `400`；存储失败返回 `503`；工作线程或 JSON 序列化失败返回 `500`。
+
 ### `GET /skills/stats`
 
 没有参数或请求正文。成功时返回 `200` 和 `SkillStats`：
 
 - `total_skills`、`total_skills_all`、`total_analyses`、`evolution_candidates`、`total_selections`、`total_uses`、`total_applied`、`total_completions`、`total_fallbacks: number`；
+- `total_classes: number` — 按 `/skills/classes` 相同逻辑计算的技能类数；`scored_skills: number` — 使用次数大于零的技能记录数（`MAX(total_selections, invoked events) > 0`）；
 - `by_category`、`by_origin`、`by_trust_state: Record<string,number>`；
 - `total_listed_events`、`total_discovered_events`、`total_invoked_events`、`total_applied_events`、`total_completed_events`、`total_fallback_events: number`；
 - `average_score: number`、`skills_with_activity: number`、`skills_with_recent_analysis: number`；
@@ -196,6 +221,9 @@ ID 不存在时返回 `404` 和技能未知错误；存储失败时返回 `503`�
 没有查询参数或请求正文。成功时返回 `200` 和 `{items: WorkflowSummary[], count: number}`。每项摘要包含：
 
 - `id`、`path`、`task_id`、`task_name`、`instruction`、`status: string`；
+- `recorded_status: string|null` — 原始 `metadata.execution_outcome.status`（未记录 outcome 时为 `null`）；
+- `statistics_measured: boolean` — 仅当按轨迹测量了步骤统计时为 true；
+- `step_statistics: {available: boolean, total_steps: number, success_count: number, success_rate: number|null}` — 测量得到的步骤统计；`available` 为 false 时计数为 `0`，`success_rate` 为 `null`。`success_rate` 与 `WorkflowSummary.success_rate` 一样使用 `0..1` 范围。顶层的 `status`、`total_steps`、`success_count` 和 `success_rate` 为兼容性保留；
 - `log_root`、`log_root_label`、`log_folder`、`log_folder_label`、`log_relative_path`、`recording_task_id`、`benchmark_task_id`、`benchmark_task_run_id`、`benchmark_run_name`、`instruction_source: string|null`；
 - `iterations`、`execution_time`、`total_steps`、`success_count`、`success_rate`、`agent_action_count`、`screenshot_count: number`；
 - `start_time`、`end_time`、`video_url: string|null`；

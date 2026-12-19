@@ -35,6 +35,7 @@ No body required. Tests the effective curator connection and returns `200` with 
 No query parameters or request body. Returns `200` with:
 
 - `status: string` — `"ok"` when the store opens.
+- `checked_at: string` — UTC ISO-8601 timestamp of this check (for example `2026-12-19T12:00:00.000000Z`).
 - `project_root: string` — configured project root.
 - `db_path: string`, `evidence_db_path: string` — store paths.
 - `db_exists: boolean`, `evidence_db_exists: boolean` — file existence flags.
@@ -62,10 +63,10 @@ No request body. Returns `200` with `{ results: SearchResult[], count: number, q
 
 No parameters or body. Returns `200` with `OverviewResponse`:
 
-- `health: object` — `status: string`, `db_path: string`, `evidence_db_path: string`, `workflow_count: number`, `frontend_dist_exists: boolean`.
+- `health: object` — `status: string`, `checked_at: string`, `db_path: string`, `evidence_db_path: string`, `workflow_count: number`, `frontend_dist_exists: boolean`.
 - `pipeline: PipelineStage[]` — each item contains `id`, `title`, and `description` strings.
 - `skills: object` — `summary: SkillStats`, `average_score: number`, `top: Skill[]`, `recent: Skill[]`.
-- `workflows: object` — `total: number`, `average_success_rate: number`, `recent: WorkflowSummary[]`.
+- `workflows: object` — `total: number`, `average_success_rate: number`, `measured_count: number`, `average_step_success_rate: number|null` (mean of `step_statistics.success_rate` over measured runs, in `0..1`; `null` when `measured_count` is `0`), `recent: WorkflowSummary[]`.
 
 Returns `503` if the legacy store cannot be read; `500` on worker or serialization failure.
 
@@ -93,11 +94,35 @@ No body. Returns `200` with `{ items: Skill[], count: number, active_only: boole
 
 Returns `503` on store failure; `500` on worker or JSON serialization failure.
 
+### `GET /skills/classes`
+
+Query parameters:
+
+- `query: string` — default empty; trimmed and matched case-insensitively against skill name, ID, description, or tags. A class matches when at least one of its versions matches; metrics still cover every version of the class.
+- `sort: string` — default `score`; `score` orders by `best_score` descending, then `total_selections` descending, then lowercased representative name ascending; `updated` orders by `latest_updated` descending; `name` orders by lowercased representative name ascending.
+- `limit: integer` — default `50`, clamped to `1..=200`. Non-integer values return `400`.
+- `offset: integer` — default `0`, negative values clamp to `0`. Non-integer values return `400`.
+
+Classes are the undirected connected components of `skill_lineage_parents` over all `skill_records` rows; edges to missing skill IDs are ignored. No body. Returns `200` with `{ items: SkillClass[], count: number, total: number, limit: number, offset: number }`; `count` is the number of returned items and `total` the number of classes matching `query` before pagination. Each `SkillClass` contains:
+
+- `class_id: string` — the representative's `skill_id`;
+- `representative: Skill` — full `Skill` object for the representative, chosen as active first, then higher `generation`, higher `score`, later `last_updated`;
+- `version_count: number`, `active_count: number` — total versions and active versions in the class;
+- `best_score: number`, `average_score: number` — maximum and mean `score` over all versions;
+- `latest_updated: string` — maximum `last_updated` over all versions;
+- `origins: string[]` — sorted unique `lineage_origin` values;
+- `tags: string[]` — sorted unique tags of all versions;
+- `total_selections: number` — sum over all versions;
+- `trust_uniform: boolean` — whether every version has the representative's `trust_state`.
+
+Invalid `limit` or `offset` returns `400`; store failures return `503`; worker or JSON serialization failure returns `500`.
+
 ### `GET /skills/stats`
 
 No parameters or body. Returns `200` with `SkillStats`:
 
 - `total_skills`, `total_skills_all`, `total_analyses`, `evolution_candidates`, `total_selections`, `total_uses`, `total_applied`, `total_completions`, `total_fallbacks: number`;
+- `total_classes: number` — number of skill classes using the same logic as `/skills/classes`; `scored_skills: number` — number of skill records with uses greater than zero (`MAX(total_selections, invoked events) > 0`);
 - `by_category`, `by_origin`, `by_trust_state: Record<string,number>`;
 - `total_listed_events`, `total_discovered_events`, `total_invoked_events`, `total_applied_events`, `total_completed_events`, `total_fallback_events: number`;
 - `average_score: number`, `skills_with_activity: number`, `skills_with_recent_analysis: number`;
@@ -196,6 +221,9 @@ Path parameter `ref_id: string`. Query parameter `max_chars: integer` defaults t
 No query parameters or body. Returns `200` with `{items: WorkflowSummary[], count: number}`. Each summary contains:
 
 - `id`, `path`, `task_id`, `task_name`, `instruction`, `status: string`;
+- `recorded_status: string|null` — the raw `metadata.execution_outcome.status` (`null` when no outcome was recorded);
+- `statistics_measured: boolean` — true only when step statistics were measured from a trajectory;
+- `step_statistics: {available: boolean, total_steps: number, success_count: number, success_rate: number|null}` — measured step statistics; when `available` is false, counts are `0` and `success_rate` is `null`. `success_rate` is in `0..1`, like `WorkflowSummary.success_rate`. The top-level `status`, `total_steps`, `success_count`, and `success_rate` remain for compatibility;
 - `log_root`, `log_root_label`, `log_folder`, `log_folder_label`, `log_relative_path`, `recording_task_id`, `benchmark_task_id`, `benchmark_task_run_id`, `benchmark_run_name`, `instruction_source: string|null`;
 - `iterations`, `execution_time`, `total_steps`, `success_count`, `success_rate`, `agent_action_count`, `screenshot_count: number`;
 - `start_time`, `end_time`, `video_url: string|null`;

@@ -35,6 +35,7 @@
 Параметры запроса и тело отсутствуют. Возвращает `200` со следующими данными:
 
 - `status: string` — `"ok"`, если хранилище открыто.
+- `checked_at: string` — метка времени проверки в формате UTC ISO-8601 (например, `2026-12-19T12:00:00.000000Z`).
 - `project_root: string` — настроенный корень проекта.
 - `db_path: string`, `evidence_db_path: string` — пути к хранилищам.
 - `db_exists: boolean`, `evidence_db_exists: boolean` — признаки наличия файлов.
@@ -62,10 +63,10 @@
 
 Параметры и тело отсутствуют. Возвращает `200` с `OverviewResponse`:
 
-- `health: object` — `status: string`, `db_path: string`, `evidence_db_path: string`, `workflow_count: number`, `frontend_dist_exists: boolean`.
+- `health: object` — `status: string`, `checked_at: string`, `db_path: string`, `evidence_db_path: string`, `workflow_count: number`, `frontend_dist_exists: boolean`.
 - `pipeline: PipelineStage[]` — каждый элемент содержит строки `id`, `title` и `description`.
 - `skills: object` — `summary: SkillStats`, `average_score: number`, `top: Skill[]`, `recent: Skill[]`.
-- `workflows: object` — `total: number`, `average_success_rate: number`, `recent: WorkflowSummary[]`.
+- `workflows: object` — `total: number`, `average_success_rate: number`, `measured_count: number`, `average_step_success_rate: number|null` (среднее `step_statistics.success_rate` по измеренным запускам в шкале `0..1`; `null`, когда `measured_count` равен `0`), `recent: WorkflowSummary[]`.
 
 Возвращает `503`, если не удаётся прочитать legacy-хранилище; `500` — при сбое рабочего процесса или сериализации.
 
@@ -93,11 +94,35 @@
 
 Возвращает `503` при сбое хранилища; `500` при сбое рабочего процесса или сериализации JSON.
 
+### `GET /skills/classes`
+
+Параметры запроса:
+
+- `query: string` — по умолчанию пустая строка; значение обрезается по краям и сопоставляется без учёта регистра с именем навыка, ID, описанием или тегами. Класс подходит, если совпадает хотя бы одна его версия; метрики при этом считаются по всем версиям класса.
+- `sort: string` — по умолчанию `score`; `score` сортирует по `best_score` по убыванию, затем по `total_selections` по убыванию, затем по имени представителя в нижнем регистре по возрастанию; `updated` — по `latest_updated` по убыванию; `name` — по имени представителя в нижнем регистре по возрастанию.
+- `limit: integer` — по умолчанию `50`, ограничивается диапазоном `1..=200`. Нечисловые значения возвращают `400`.
+- `offset: integer` — по умолчанию `0`, отрицательные значения приводятся к `0`. Нечисловые значения возвращают `400`.
+
+Классы — неориентированные связные компоненты `skill_lineage_parents` по всем строкам `skill_records`; рёбра на отсутствующие skill ID игнорируются. Тело отсутствует. Возвращает `200` с `{ items: SkillClass[], count: number, total: number, limit: number, offset: number }`; `count` — число элементов страницы, `total` — число классов, подходящих под `query`, до пагинации. Каждый `SkillClass` содержит:
+
+- `class_id: string` — `skill_id` представителя;
+- `representative: Skill` — полный объект `Skill` представителя, выбранного так: активные раньше неактивных, затем большее `generation`, больший `score`, более поздний `last_updated`;
+- `version_count: number`, `active_count: number` — общее число версий и число активных версий класса;
+- `best_score: number`, `average_score: number` — максимум и среднее `score` по всем версиям;
+- `latest_updated: string` — максимальный `last_updated` по всем версиям;
+- `origins: string[]` — отсортированные уникальные значения `lineage_origin`;
+- `tags: string[]` — отсортированные уникальные теги всех версий;
+- `total_selections: number` — сумма по всем версиям;
+- `trust_uniform: boolean` — все ли версии имеют `trust_state` представителя.
+
+Нечисловые `limit` или `offset` возвращают `400`; сбой хранилища — `503`; сбой рабочего процесса или сериализации JSON — `500`.
+
 ### `GET /skills/stats`
 
 Параметры и тело отсутствуют. Возвращает `200` с `SkillStats`:
 
 - `total_skills`, `total_skills_all`, `total_analyses`, `evolution_candidates`, `total_selections`, `total_uses`, `total_applied`, `total_completions`, `total_fallbacks: number`;
+- `total_classes: number` — число классов навыков по той же логике, что и `/skills/classes`; `scored_skills: number` — число записей навыков с использованием больше нуля (`MAX(total_selections, invoked events) > 0`);
 - `by_category`, `by_origin`, `by_trust_state: Record<string,number>`;
 - `total_listed_events`, `total_discovered_events`, `total_invoked_events`, `total_applied_events`, `total_completed_events`, `total_fallback_events: number`;
 - `average_score: number`, `skills_with_activity: number`, `skills_with_recent_analysis: number`;
@@ -196,6 +221,9 @@
 Параметры запроса и тело отсутствуют. Возвращает `200` с `{items: WorkflowSummary[], count: number}`. Каждая сводка содержит:
 
 - `id`, `path`, `task_id`, `task_name`, `instruction`, `status: string`;
+- `recorded_status: string|null` — сырой `metadata.execution_outcome.status` (`null`, если outcome не записан);
+- `statistics_measured: boolean` — true, только когда пошаговая статистика измерена по траектории;
+- `step_statistics: {available: boolean, total_steps: number, success_count: number, success_rate: number|null}` — измеренная пошаговая статистика; при `available=false` счётчики равны `0`, а `success_rate` равен `null`. `success_rate` в шкале `0..1`, как `WorkflowSummary.success_rate`. Поля верхнего уровня `status`, `total_steps`, `success_count` и `success_rate` оставлены для совместимости;
 - `log_root`, `log_root_label`, `log_folder`, `log_folder_label`, `log_relative_path`, `recording_task_id`, `benchmark_task_id`, `benchmark_task_run_id`, `benchmark_run_name`, `instruction_source: string|null`;
 - `iterations`, `execution_time`, `total_steps`, `success_count`, `success_rate`, `agent_action_count`, `screenshot_count: number`;
 - `start_time`, `end_time`, `video_url: string|null`;

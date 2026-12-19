@@ -38,7 +38,7 @@ use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OpenFlags, ToSql};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::path::{Path as FsPath, PathBuf};
 use std::sync::{Arc, OnceLock};
@@ -76,6 +76,7 @@ pub fn router(cfg: Config, db_path: PathBuf) -> Router {
         .route("/search", get(api_search))
         .route("/overview", get(overview))
         .route("/skills", get(list_skills))
+        .route("/skills/classes", get(skill_classes))
         .route("/skills/stats", get(skill_stats))
         .route("/skills/{skill_id}", get(skill_detail))
         .route("/skills/{skill_id}/lineage", get(skill_lineage))
@@ -390,6 +391,22 @@ fn int_arg(query: &HashMap<String, String>, name: &str, default: i64) -> i64 {
 
 fn limit_arg(query: &HashMap<String, String>, name: &str, default: i64) -> i64 {
     int_arg(query, name, default).clamp(1, 500)
+}
+
+/// Query integer that rejects non-numeric input with `400` instead of falling
+/// back to the default.
+fn strict_int_arg(
+    query: &HashMap<String, String>,
+    name: &str,
+    default: i64,
+) -> Result<i64, ApiError> {
+    match query.get(name) {
+        None => Ok(default),
+        Some(raw) => raw
+            .trim()
+            .parse::<i64>()
+            .map_err(|_| ApiError::new(StatusCode::BAD_REQUEST, format!("invalid {name}: {raw}"))),
+    }
 }
 
 fn str_arg(query: &HashMap<String, String>, name: &str, default: &str) -> String {
@@ -1182,18 +1199,9 @@ fn list_skill_query(
     if active_only {
         clauses.push("sr.is_active=1".to_string());
     }
-    if !needle.is_empty() {
-        let pattern = format!("%{}%", escape_like(needle));
-        clauses.push(
-            "(lower(sr.name) LIKE ? ESCAPE '\\' OR lower(sr.skill_id) LIKE ? ESCAPE '\\' \
-             OR lower(sr.description) LIKE ? ESCAPE '\\' \
-             OR EXISTS (SELECT 1 FROM skill_tags t WHERE t.skill_id = sr.skill_id \
-                        AND lower(t.tag) LIKE ? ESCAPE '\\'))"
-                .to_string(),
-        );
-        for _ in 0..4 {
-            values.push(rusqlite::types::Value::Text(pattern.clone()));
-        }
+    if let Some((clause, match_values)) = skill_match_condition(needle) {
+        clauses.push(clause);
+        values.extend(match_values);
     }
     let where_sql = if clauses.is_empty() {
         String::new()
@@ -1206,6 +1214,222 @@ fn list_skill_query(
         _ => score_order(),
     };
     (where_sql, order, values)
+}
+
+/// Case-insensitive name / id / description / tag match against `sr`.
+fn skill_match_condition(needle: &str) -> Option<(String, Vec<rusqlite::types::Value>)> {
+    if needle.is_empty() {
+        return None;
+    }
+    let pattern = format!("%{}%", escape_like(needle));
+    let clause = "(lower(sr.name) LIKE ? ESCAPE '\\' OR lower(sr.skill_id) LIKE ? ESCAPE '\\' \
+         OR lower(sr.description) LIKE ? ESCAPE '\\' \
+         OR EXISTS (SELECT 1 FROM skill_tags t WHERE t.skill_id = sr.skill_id \
+                    AND lower(t.tag) LIKE ? ESCAPE '\\'))"
+        .to_string();
+    let values = (0..4)
+        .map(|_| rusqlite::types::Value::Text(pattern.clone()))
+        .collect();
+    Some((clause, values))
+}
+
+/// Compact `skill_records` row for class aggregation (no lineage blobs).
+struct SkillClassVersion {
+    skill_id: String,
+    name: String,
+    is_active: bool,
+    generation: i64,
+    origin: String,
+    trust_state: String,
+    selections: i64,
+    last_updated: String,
+    score: f64,
+}
+
+struct SkillClass {
+    representative_id: String,
+    representative_name: String,
+    member_ids: Vec<String>,
+    version_count: usize,
+    active_count: usize,
+    best_score: f64,
+    average_score: f64,
+    latest_updated: String,
+    origins: Vec<String>,
+    tags: Vec<String>,
+    total_selections: i64,
+    trust_uniform: bool,
+}
+
+fn iso_order(text: &str) -> (i64, &str) {
+    (ts_micros(text).unwrap_or(0), text)
+}
+
+/// Ordering where greater means a better representative: active, newer
+/// generation, higher score, newer timestamp, then smaller skill id.
+fn representative_order(left: &SkillClassVersion, right: &SkillClassVersion) -> std::cmp::Ordering {
+    left.is_active
+        .cmp(&right.is_active)
+        .then_with(|| left.generation.cmp(&right.generation))
+        .then_with(|| left.score.total_cmp(&right.score))
+        .then_with(|| iso_order(&left.last_updated).cmp(&iso_order(&right.last_updated)))
+        .then_with(|| right.skill_id.cmp(&left.skill_id))
+}
+
+fn union_find(parent: &mut [usize], mut index: usize) -> usize {
+    while parent[index] != index {
+        parent[index] = parent[parent[index]];
+        index = parent[index];
+    }
+    index
+}
+
+fn union(parent: &mut [usize], left: usize, right: usize) {
+    let left_root = union_find(parent, left);
+    let right_root = union_find(parent, right);
+    if left_root != right_root {
+        parent[right_root] = left_root;
+    }
+}
+
+/// Undirected connected components of `skill_lineage_parents`, computed from
+/// the compact columns plus tags/parents only; lineage blobs stay in the
+/// database until a page's representative is rendered.
+fn build_skill_classes(conn: &Connection) -> Result<Vec<SkillClass>, ApiError> {
+    let rows = query_maps(
+        conn,
+        &format!(
+            "SELECT sr.skill_id, sr.name, sr.is_active, sr.lineage_generation, \
+                    sr.lineage_origin, sr.trust_state, sr.total_selections, sr.last_updated, \
+                    {SKILL_SCORE_SQL} AS score \
+             FROM skill_records sr ORDER BY sr.skill_id"
+        ),
+        &[],
+    )?;
+    if rows.is_empty() {
+        return Ok(Vec::new());
+    }
+    let versions: Vec<SkillClassVersion> = rows
+        .iter()
+        .map(|row| SkillClassVersion {
+            skill_id: as_str(row, "skill_id"),
+            name: as_str(row, "name"),
+            is_active: as_bool(row, "is_active"),
+            generation: as_i64(row, "lineage_generation"),
+            origin: as_str(row, "lineage_origin"),
+            trust_state: as_str(row, "trust_state"),
+            selections: as_i64(row, "total_selections"),
+            last_updated: as_str(row, "last_updated"),
+            score: row.get("score").and_then(Value::as_f64).unwrap_or(0.0),
+        })
+        .collect();
+    let index_by_id: HashMap<&str, usize> = versions
+        .iter()
+        .enumerate()
+        .map(|(index, version)| (version.skill_id.as_str(), index))
+        .collect();
+    let mut parent: Vec<usize> = (0..versions.len()).collect();
+    for row in query_maps(
+        conn,
+        "SELECT skill_id, parent_skill_id FROM skill_lineage_parents",
+        &[],
+    )? {
+        let child = index_by_id.get(as_str(&row, "skill_id").as_str());
+        let parent_id = index_by_id.get(as_str(&row, "parent_skill_id").as_str());
+        if let (Some(&child), Some(&parent_index)) = (child, parent_id) {
+            union(&mut parent, child, parent_index);
+        }
+    }
+    let mut tags_by_skill: HashMap<String, Vec<String>> = HashMap::new();
+    for row in query_maps(conn, "SELECT skill_id, tag FROM skill_tags", &[])? {
+        tags_by_skill
+            .entry(as_str(&row, "skill_id"))
+            .or_default()
+            .push(as_str(&row, "tag"));
+    }
+    let mut groups: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for index in 0..versions.len() {
+        let root = union_find(&mut parent, index);
+        groups.entry(root).or_default().push(index);
+    }
+    let mut classes = Vec::with_capacity(groups.len());
+    for members in groups.into_values() {
+        let representative = members
+            .iter()
+            .map(|&index| &versions[index])
+            .max_by(|left, right| representative_order(left, right))
+            .expect("a class has at least one version");
+        let mut origins = std::collections::BTreeSet::new();
+        let mut tags = std::collections::BTreeSet::new();
+        let mut active_count = 0usize;
+        let mut best_score = f64::NEG_INFINITY;
+        let mut sum_score = 0.0f64;
+        let mut total_selections = 0i64;
+        let mut latest_updated = "";
+        let mut trust_uniform = true;
+        let mut member_ids = Vec::with_capacity(members.len());
+        for &index in &members {
+            let version = &versions[index];
+            member_ids.push(version.skill_id.clone());
+            origins.insert(version.origin.clone());
+            if let Some(skill_tags) = tags_by_skill.get(&version.skill_id) {
+                tags.extend(skill_tags.iter().cloned());
+            }
+            if version.is_active {
+                active_count += 1;
+            }
+            best_score = best_score.max(version.score);
+            sum_score += version.score;
+            total_selections += version.selections;
+            if latest_updated.is_empty()
+                || iso_order(&version.last_updated) > iso_order(latest_updated)
+            {
+                latest_updated = &version.last_updated;
+            }
+            if version.trust_state != representative.trust_state {
+                trust_uniform = false;
+            }
+        }
+        classes.push(SkillClass {
+            representative_id: representative.skill_id.clone(),
+            representative_name: representative.name.clone(),
+            member_ids,
+            version_count: members.len(),
+            active_count,
+            best_score,
+            average_score: round_to(sum_score / members.len() as f64, 4),
+            latest_updated: latest_updated.to_string(),
+            origins: origins.into_iter().collect(),
+            tags: tags.into_iter().collect(),
+            total_selections,
+            trust_uniform,
+        });
+    }
+    Ok(classes)
+}
+
+fn sort_skill_classes(classes: &mut [SkillClass], sort_key: &str) {
+    let lower_name = |class: &SkillClass| class.representative_name.to_lowercase();
+    match sort_key {
+        "updated" => classes.sort_by(|left, right| {
+            iso_order(&right.latest_updated)
+                .cmp(&iso_order(&left.latest_updated))
+                .then_with(|| left.representative_id.cmp(&right.representative_id))
+        }),
+        "name" => classes.sort_by(|left, right| {
+            lower_name(left)
+                .cmp(&lower_name(right))
+                .then_with(|| left.representative_id.cmp(&right.representative_id))
+        }),
+        _ => classes.sort_by(|left, right| {
+            right
+                .best_score
+                .total_cmp(&left.best_score)
+                .then_with(|| right.total_selections.cmp(&left.total_selections))
+                .then_with(|| lower_name(left).cmp(&lower_name(right)))
+                .then_with(|| left.representative_id.cmp(&right.representative_id))
+        }),
+    }
 }
 
 fn scalar_i64(conn: &Connection, sql: &str) -> Result<i64, ApiError> {
@@ -1254,6 +1478,11 @@ fn skill_summary(conn: &Connection) -> Result<Value, ApiError> {
     }
 
     let total_skills = scalar_i64(conn, "SELECT COUNT(*) FROM skill_records")?;
+    let total_classes = build_skill_classes(conn)?.len();
+    let scored_skills = scalar_i64(
+        conn,
+        &format!("SELECT COUNT(*) FROM skill_records sr WHERE {SKILL_USES_SQL} > 0"),
+    )?;
     let total_analyses = scalar_i64(conn, "SELECT COUNT(*) FROM execution_analyses")?;
     let evolution_candidates = scalar_i64(
         conn,
@@ -1327,6 +1556,8 @@ fn skill_summary(conn: &Connection) -> Result<Value, ApiError> {
     Ok(json!({
         "total_skills": total_skills,
         "total_skills_all": total_skills,
+        "total_classes": total_classes,
+        "scored_skills": scored_skills,
         "by_category": by_category,
         "by_origin": by_origin,
         "by_trust_state": by_trust_state,
@@ -1388,6 +1619,100 @@ async fn list_skills(
         })?;
         out.extend_from_slice(
             format!("],\"count\":{count},\"active_only\":{active_only}}}").as_bytes(),
+        );
+        Ok(out)
+    })
+    .await?;
+    Response::builder()
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(bytes))
+        .map_err(|err| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()))
+}
+
+async fn skill_classes(
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Result<Response, ApiError> {
+    let legacy = state.legacy_path()?;
+    let needle = str_arg(&query, "query", "").trim().to_lowercase();
+    let sort_key = str_arg(&query, "sort", "score").to_lowercase();
+    let limit = strict_int_arg(&query, "limit", 50)?.clamp(1, 200);
+    let offset = strict_int_arg(&query, "offset", 0)?.max(0);
+    let bytes = blocking(move || {
+        let conn = open_ro(&legacy)?;
+        let mut classes = build_skill_classes(&conn)?;
+        if !needle.is_empty() {
+            let (clause, values) = skill_match_condition(&needle).expect("needle is non-empty");
+            let rows = query_maps_values(
+                &conn,
+                &format!("SELECT sr.skill_id AS id FROM skill_records sr WHERE {clause}"),
+                values,
+            )?;
+            let matching: HashSet<String> = rows.iter().map(|row| as_str(row, "id")).collect();
+            classes.retain(|class| class.member_ids.iter().any(|id| matching.contains(id)));
+        }
+        sort_skill_classes(&mut classes, &sort_key);
+        let total = classes.len();
+        let page: Vec<&SkillClass> = classes
+            .iter()
+            .skip(offset as usize)
+            .take(limit as usize)
+            .collect();
+        let rep_ids: Vec<String> = page
+            .iter()
+            .map(|class| class.representative_id.clone())
+            .collect();
+        let mut representatives: HashMap<String, SkillMeta> = HashMap::new();
+        if !rep_ids.is_empty() {
+            let marks = placeholders(rep_ids.len());
+            let values = rep_ids
+                .iter()
+                .map(|id| rusqlite::types::Value::Text(id.clone()))
+                .collect::<Vec<_>>();
+            for row in query_maps_values(
+                &conn,
+                &format!(
+                    "SELECT {SKILL_COLUMNS} FROM skill_records sr WHERE sr.skill_id IN ({marks})"
+                ),
+                values,
+            )? {
+                let meta = SkillMeta::from_row(&row);
+                representatives.insert(meta.skill_id.clone(), meta);
+            }
+        }
+        let aux = SkillAux::load(&conn, &rep_ids)?;
+        let mut out: Vec<u8> = Vec::new();
+        out.extend_from_slice(b"{\"items\":[");
+        let mut count = 0usize;
+        for class in &page {
+            let Some(meta) = representatives.get(&class.representative_id) else {
+                continue;
+            };
+            let representative = skill_value(&conn, &aux, meta)?;
+            let item = json!({
+                "class_id": class.representative_id,
+                "representative": representative,
+                "version_count": class.version_count,
+                "active_count": class.active_count,
+                "best_score": class.best_score,
+                "average_score": class.average_score,
+                "latest_updated": class.latest_updated,
+                "origins": class.origins,
+                "tags": class.tags,
+                "total_selections": class.total_selections,
+                "trust_uniform": class.trust_uniform,
+            });
+            if count > 0 {
+                out.push(b',');
+            }
+            write_json(&mut out, &item)?;
+            count += 1;
+        }
+        out.extend_from_slice(
+            format!(
+                "],\"count\":{count},\"total\":{total},\"limit\":{limit},\"offset\":{offset}}}"
+            )
+            .as_bytes(),
         );
         Ok(out)
     })
@@ -1660,6 +1985,7 @@ async fn health(State(state): State<Arc<AppState>>) -> Result<Json<Value>, ApiEr
         let workflows = discover_workflows(&roots);
         Ok(json!({
             "status": "ok",
+            "checked_at": format!("{}Z", utc_now_string()),
             "project_root": project_root.display().to_string(),
             "db_path": legacy.display().to_string(),
             "evidence_db_path": evidence.display().to_string(),
@@ -1761,6 +2087,25 @@ async fn overview(State(state): State<Arc<AppState>>) -> Result<Response, ApiErr
                 .sum();
             round_to(sum / summaries.len() as f64 * 100.0, 1)
         };
+        let step_rates: Vec<f64> = summaries
+            .iter()
+            .filter_map(|summary| {
+                let step = summary.get("step_statistics")?;
+                if step.get("available").and_then(Value::as_bool) != Some(true) {
+                    return None;
+                }
+                step.get("success_rate").and_then(Value::as_f64)
+            })
+            .collect();
+        let measured_count = step_rates.len();
+        let average_step_success_rate = if step_rates.is_empty() {
+            None
+        } else {
+            Some(round_to(
+                step_rates.iter().sum::<f64>() / step_rates.len() as f64,
+                4,
+            ))
+        };
 
         let mut out: Vec<u8> = Vec::with_capacity(8 << 20);
         out.extend_from_slice(b"{\"health\":");
@@ -1768,6 +2113,7 @@ async fn overview(State(state): State<Arc<AppState>>) -> Result<Response, ApiErr
             &mut out,
             &json!({
                 "status": "ok",
+                "checked_at": format!("{}Z", utc_now_string()),
                 "db_path": legacy.display().to_string(),
                 "evidence_db_path": evidence.display().to_string(),
                 "workflow_count": summaries.len(),
@@ -1798,6 +2144,10 @@ async fn overview(State(state): State<Arc<AppState>>) -> Result<Response, ApiErr
         write_json(&mut out, &json!(summaries.len()))?;
         out.extend_from_slice(b",\"average_success_rate\":");
         write_json(&mut out, &json!(average_success))?;
+        out.extend_from_slice(b",\"measured_count\":");
+        write_json(&mut out, &json!(measured_count))?;
+        out.extend_from_slice(b",\"average_step_success_rate\":");
+        write_json(&mut out, &json!(average_step_success_rate))?;
         out.extend_from_slice(b",\"recent\":");
         write_json(
             &mut out,
@@ -4053,6 +4403,32 @@ fn summary_value(
         .and_then(Value::as_i64)
         .filter(|value| *value != 0)
         .unwrap_or(session.trajectory.len() as i64);
+    let recorded_status = outcome
+        .get("status")
+        .map(value_text)
+        .filter(|status| !status.is_empty())
+        .map(Value::String)
+        .unwrap_or(Value::Null);
+    let statistics_measured = total_steps > 0;
+    let step_statistics = if statistics_measured {
+        let rate = statistics
+            .get("success_rate")
+            .and_then(Value::as_f64)
+            .unwrap_or_else(|| ratio(success_count, total_steps));
+        json!({
+            "available": true,
+            "total_steps": total_steps,
+            "success_count": success_count,
+            "success_rate": rate,
+        })
+    } else {
+        json!({
+            "available": false,
+            "total_steps": 0,
+            "success_count": 0,
+            "success_rate": Value::Null,
+        })
+    };
 
     json!({
         "id": id,
@@ -4071,6 +4447,9 @@ fn summary_value(
         "instruction_source": identity.instruction_source,
         "instruction": identity.instruction,
         "status": status,
+        "recorded_status": recorded_status,
+        "statistics_measured": statistics_measured,
+        "step_statistics": step_statistics,
         "iterations": iterations,
         "execution_time": execution_time,
         "start_time": if start_time.is_empty() { Value::Null } else { json!(start_time) },
@@ -6743,6 +7122,553 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body["ok"], false, "{body}");
         assert!(body["error"].is_string(), "{body}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn insert_test_skill(
+        conn: &Connection,
+        id: &str,
+        name: &str,
+        active: i64,
+        generation: i64,
+        origin: &str,
+        trust: &str,
+        selections: i64,
+        completions: i64,
+        updated: &str,
+    ) {
+        conn.execute(
+            "INSERT INTO skill_records \
+             (skill_id, name, description, is_active, lineage_origin, lineage_generation, \
+              trust_state, total_selections, total_completions, lineage_created_at, \
+              first_seen, last_updated) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10, ?10)",
+            rusqlite::params![
+                id,
+                name,
+                format!("description for {name}"),
+                active,
+                origin,
+                generation,
+                trust,
+                selections,
+                completions,
+                updated
+            ],
+        )
+        .unwrap();
+    }
+
+    fn add_test_tag(conn: &Connection, skill_id: &str, tag: &str) {
+        conn.execute(
+            "INSERT INTO skill_tags (skill_id, tag) VALUES (?1, ?2)",
+            rusqlite::params![skill_id, tag],
+        )
+        .unwrap();
+    }
+
+    fn add_test_parent(conn: &Connection, skill_id: &str, parent_skill_id: &str) {
+        conn.execute(
+            "INSERT INTO skill_lineage_parents (skill_id, parent_skill_id) VALUES (?1, ?2)",
+            rusqlite::params![skill_id, parent_skill_id],
+        )
+        .unwrap();
+    }
+
+    async fn get_json(app: &Router, uri: &str) -> (StatusCode, Value) {
+        let request = Request::builder().uri(uri).body(Body::empty()).unwrap();
+        let response = app.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let value = serde_json::from_slice(&bytes)
+            .unwrap_or_else(|_| json!({"raw": String::from_utf8_lossy(&bytes).into_owned()}));
+        (status, value)
+    }
+
+    fn class_test_app() -> (std::path::PathBuf, Router) {
+        let dir = std::env::temp_dir().join(crate::store::mint_id("skill_classes", "route"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let legacy = dir.join("store.db");
+        crate::schema::init_store(&legacy).unwrap();
+        {
+            let conn = Connection::open(&legacy).unwrap();
+            insert_test_skill(
+                &conn,
+                "s-root",
+                "alpha root",
+                0,
+                0,
+                "imported",
+                "trusted",
+                10,
+                5,
+                "2026-01-01T00:00:00",
+            );
+            insert_test_skill(
+                &conn,
+                "s-child",
+                "Beta Child",
+                1,
+                1,
+                "evolved",
+                "provisional",
+                20,
+                15,
+                "2026-02-01T00:00:00",
+            );
+            insert_test_skill(
+                &conn,
+                "s-grand",
+                "Gamma Grand",
+                1,
+                2,
+                "evolved",
+                "trusted",
+                4,
+                4,
+                "2026-03-01T00:00:00",
+            );
+            add_test_parent(&conn, "s-child", "s-root");
+            add_test_parent(&conn, "s-grand", "s-child");
+            // Parent node missing from skill_records: ignored.
+            add_test_parent(&conn, "s-root", "ghost");
+            add_test_tag(&conn, "s-root", "shared");
+            add_test_tag(&conn, "s-root", "root-tag");
+            add_test_tag(&conn, "s-child", "shared");
+            add_test_tag(&conn, "s-child", "child-tag");
+            add_test_tag(&conn, "s-grand", "grand-tag");
+
+            insert_test_skill(
+                &conn,
+                "p-one",
+                "zeta one",
+                0,
+                0,
+                "imported",
+                "trusted",
+                5,
+                5,
+                "2026-04-01T00:00:00",
+            );
+            insert_test_skill(
+                &conn,
+                "p-two",
+                "zeta two",
+                1,
+                1,
+                "evolved",
+                "trusted",
+                10,
+                5,
+                "2026-02-20T00:00:00",
+            );
+            add_test_parent(&conn, "p-two", "p-one");
+            add_test_tag(&conn, "p-one", "t");
+            add_test_tag(&conn, "p-two", "t2");
+
+            insert_test_skill(
+                &conn,
+                "solo",
+                "Solo Skill",
+                1,
+                0,
+                "imported",
+                "trusted",
+                5,
+                1,
+                "2026-02-15T00:00:00",
+            );
+        }
+        let db = dir.join("index.db");
+        crate::index::open(&db).unwrap();
+        let mut cfg = Config::from_env();
+        cfg.legacy_store = Some(legacy);
+        (dir.clone(), router(cfg, db))
+    }
+
+    #[tokio::test]
+    async fn skill_classes_components_metrics_query_sort_and_pagination() {
+        let (dir, app) = class_test_app();
+
+        let (status, body) = get_json(&app, "/api/v1/skills/classes").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let items = body["items"].as_array().unwrap();
+        assert_eq!(body["count"], 3, "{body}");
+        assert_eq!(body["total"], 3, "{body}");
+        assert_eq!(body["limit"], 50, "{body}");
+        assert_eq!(body["offset"], 0, "{body}");
+        let ids: Vec<&str> = items
+            .iter()
+            .map(|item| item["class_id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, vec!["s-grand", "p-two", "solo"], "{body}");
+
+        let chain = &items[0];
+        assert_eq!(chain["representative"]["skill_id"], "s-grand");
+        assert_eq!(
+            chain["representative"]["parent_skill_ids"],
+            json!(["s-child"])
+        );
+        assert_eq!(chain["representative"]["score"], 100.0);
+        assert_eq!(chain["representative"]["trust_state"], "trusted");
+        assert_eq!(chain["version_count"], 3);
+        assert_eq!(chain["active_count"], 2);
+        assert_eq!(chain["best_score"], 100.0);
+        assert_eq!(chain["average_score"], 75.0);
+        assert_eq!(chain["latest_updated"], "2026-03-01T00:00:00");
+        assert_eq!(chain["origins"], json!(["evolved", "imported"]));
+        assert_eq!(
+            chain["tags"],
+            json!(["child-tag", "grand-tag", "root-tag", "shared"])
+        );
+        assert_eq!(chain["total_selections"], 34);
+        assert_eq!(chain["trust_uniform"], false);
+
+        let pair = &items[1];
+        assert_eq!(pair["class_id"], "p-two");
+        assert_eq!(pair["version_count"], 2);
+        assert_eq!(pair["active_count"], 1);
+        assert_eq!(pair["best_score"], 100.0);
+        assert_eq!(pair["average_score"], 75.0);
+        assert_eq!(pair["latest_updated"], "2026-04-01T00:00:00");
+        assert_eq!(pair["origins"], json!(["evolved", "imported"]));
+        assert_eq!(pair["tags"], json!(["t", "t2"]));
+        assert_eq!(pair["total_selections"], 15);
+        assert_eq!(pair["trust_uniform"], true);
+
+        // Query matches one child version and returns the whole class.
+        let (status, body) = get_json(&app, "/api/v1/skills/classes?query=CHILD").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["total"], 1, "{body}");
+        let items = body["items"].as_array().unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0]["class_id"], "s-grand");
+        assert_eq!(items[0]["version_count"], 3);
+        assert_eq!(items[0]["best_score"], 100.0);
+        assert_eq!(items[0]["total_selections"], 34);
+
+        // Query by tag of the root returns the class too.
+        let (status, body) = get_json(&app, "/api/v1/skills/classes?query=root-tag").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["total"], 1, "{body}");
+        assert_eq!(body["items"][0]["class_id"], "s-grand");
+
+        let (status, body) = get_json(&app, "/api/v1/skills/classes?query=no-such-skill").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["items"], json!([]));
+        assert_eq!(body["count"], 0);
+        assert_eq!(body["total"], 0);
+
+        // Sort orders.
+        let (_, body) = get_json(&app, "/api/v1/skills/classes?sort=updated").await;
+        let ids: Vec<&str> = body["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["class_id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, vec!["p-two", "s-grand", "solo"], "{body}");
+
+        let (_, body) = get_json(&app, "/api/v1/skills/classes?sort=name").await;
+        let ids: Vec<&str> = body["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["class_id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, vec!["s-grand", "solo", "p-two"], "{body}");
+
+        // Pagination: total counts all filtered classes, count the page.
+        let (status, body) = get_json(&app, "/api/v1/skills/classes?limit=1&offset=1").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["count"], 1, "{body}");
+        assert_eq!(body["total"], 3, "{body}");
+        assert_eq!(body["limit"], 1, "{body}");
+        assert_eq!(body["offset"], 1, "{body}");
+        assert_eq!(body["items"][0]["class_id"], "p-two");
+
+        // Out-of-range values clamp; non-numeric values are 400.
+        let (status, body) = get_json(&app, "/api/v1/skills/classes?limit=0&offset=-3").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["limit"], 1, "{body}");
+        assert_eq!(body["offset"], 0, "{body}");
+        let (status, body) = get_json(&app, "/api/v1/skills/classes?limit=9999").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["limit"], 200, "{body}");
+        let (status, body) = get_json(&app, "/api/v1/skills/classes?limit=abc").await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert!(body["error"].is_string(), "{body}");
+        let (status, body) = get_json(&app, "/api/v1/skills/classes?offset=nope").await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert!(body["error"].is_string(), "{body}");
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn skill_stats_reports_total_classes_and_scored_skills() {
+        let dir = std::env::temp_dir().join(crate::store::mint_id("skills_stats", "route"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let legacy = dir.join("store.db");
+        crate::schema::init_store(&legacy).unwrap();
+        {
+            let conn = Connection::open(&legacy).unwrap();
+            insert_test_skill(
+                &conn,
+                "one",
+                "one",
+                1,
+                0,
+                "imported",
+                "trusted",
+                5,
+                2,
+                "2026-01-01T00:00:00",
+            );
+            insert_test_skill(
+                &conn,
+                "two",
+                "two",
+                1,
+                1,
+                "evolved",
+                "trusted",
+                0,
+                0,
+                "2026-01-02T00:00:00",
+            );
+            add_test_parent(&conn, "two", "one");
+            insert_test_skill(
+                &conn,
+                "idle",
+                "idle",
+                1,
+                0,
+                "imported",
+                "trusted",
+                0,
+                0,
+                "2026-01-03T00:00:00",
+            );
+        }
+        let db = dir.join("index.db");
+        crate::index::open(&db).unwrap();
+        let mut cfg = Config::from_env();
+        cfg.legacy_store = Some(legacy);
+        let app = router(cfg, db);
+
+        let (status, body) = get_json(&app, "/api/v1/skills/stats").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["total_skills"], 3, "{body}");
+        assert_eq!(body["total_classes"], 2, "{body}");
+        assert_eq!(body["scored_skills"], 1, "{body}");
+        // Existing keys remain.
+        assert!(body["average_score"].is_number(), "{body}");
+        assert!(body["top_by_effective_rate"].is_array(), "{body}");
+        assert!(body["by_origin"].is_object(), "{body}");
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    fn write_workflow_fixture(dir: &FsPath, metadata: Value, trajectory: Option<&[Value]>) {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join("metadata.json"), metadata.to_string()).unwrap();
+        if let Some(steps) = trajectory {
+            let mut text = String::new();
+            for step in steps {
+                text.push_str(&step.to_string());
+                text.push('\n');
+            }
+            std::fs::write(dir.join("traj.jsonl"), text).unwrap();
+        }
+    }
+
+    #[test]
+    fn workflow_summary_separates_recorded_status_and_measured_step_statistics() {
+        let dir = std::env::temp_dir().join(crate::store::mint_id("wf_stats", "summary"));
+        let root = dir.join("root");
+        let recorded = root.join("recorded_only");
+        write_workflow_fixture(
+            &recorded,
+            json!({
+                "task_id": "task_recorded",
+                "task_name": "recorded only",
+                "execution_outcome": {"status": "success"},
+                "start_time": "2026-12-01T10:00:00",
+                "end_time": "2026-12-01T10:01:00",
+            }),
+            None,
+        );
+        let session = load_session(&recorded);
+        let summary = summary_value(&recorded, std::slice::from_ref(&root), &dir, &session);
+        assert_eq!(summary["status"], "success");
+        assert_eq!(summary["recorded_status"], "success");
+        assert_eq!(summary["statistics_measured"], false);
+        assert_eq!(
+            summary["step_statistics"],
+            json!({
+                "available": false,
+                "total_steps": 0,
+                "success_count": 0,
+                "success_rate": null,
+            })
+        );
+        assert_eq!(summary["total_steps"], 0);
+        assert_eq!(summary["success_count"], 0);
+
+        let measured = root.join("measured");
+        let steps = vec![
+            json!({"tool": "bash", "backend": "local", "result": {"status": "success"}}),
+            json!({"tool": "bash", "backend": "local", "result": {"status": "success"}}),
+            json!({"tool": "read", "backend": "local", "result": {"status": "success"}}),
+            json!({"tool": "read", "backend": "local", "result": {"status": "error"}}),
+        ];
+        write_workflow_fixture(
+            &measured,
+            json!({
+                "task_id": "task_measured",
+                "task_name": "measured",
+                "execution_outcome": {"status": "partial"},
+            }),
+            Some(&steps),
+        );
+        let session = load_session(&measured);
+        let summary = summary_value(&measured, std::slice::from_ref(&root), &dir, &session);
+        assert_eq!(summary["recorded_status"], "partial");
+        assert_eq!(summary["statistics_measured"], true);
+        assert_eq!(summary["step_statistics"]["available"], true);
+        assert_eq!(summary["step_statistics"]["total_steps"], 4);
+        assert_eq!(summary["step_statistics"]["success_count"], 3);
+        assert_eq!(summary["step_statistics"]["success_rate"], 0.75);
+        // Existing derived fields stay in place for compatibility.
+        assert_eq!(summary["status"], "partial");
+        assert_eq!(summary["total_steps"], 4);
+        assert_eq!(summary["success_count"], 3);
+        assert_eq!(summary["success_rate"], 0.75);
+
+        // No recorded outcome at all: recorded_status is null, not the derived one.
+        let unknown = root.join("no_outcome");
+        write_workflow_fixture(&unknown, json!({"task_id": "task_unknown"}), None);
+        let session = load_session(&unknown);
+        let summary = summary_value(&unknown, std::slice::from_ref(&root), &dir, &session);
+        assert_eq!(summary["recorded_status"], Value::Null);
+        assert_eq!(summary["statistics_measured"], false);
+        assert_eq!(summary["status"], "unknown");
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn health_and_overview_report_checked_at_and_measured_workflow_stats() {
+        let dir = std::env::temp_dir().join(crate::store::mint_id("wf_overview", "stats"));
+        let root = dir.join("root");
+        let unmeasured = root.join("unmeasured");
+        write_workflow_fixture(
+            &unmeasured,
+            json!({
+                "task_id": "task_unmeasured",
+                "task_name": "unmeasured",
+                "execution_outcome": {"status": "success"},
+            }),
+            None,
+        );
+        let measured = root.join("measured");
+        write_workflow_fixture(
+            &measured,
+            json!({
+                "task_id": "task_measured",
+                "task_name": "measured",
+                "execution_outcome": {"status": "success"},
+            }),
+            Some(&[
+                json!({"result": {"status": "success"}}),
+                json!({"result": {"status": "success"}}),
+                json!({"result": {"status": "success"}}),
+                json!({"result": {"status": "error"}}),
+            ]),
+        );
+        let legacy = dir.join("store.db");
+        crate::schema::init_store(&legacy).unwrap();
+        let db = dir.join("index.db");
+        crate::index::open(&db).unwrap();
+        let mut cfg = Config::from_env();
+        cfg.legacy_store = Some(legacy.clone());
+        let state = Arc::new(AppState {
+            legacy: Some(legacy),
+            evidence: dir.join("evidence.db"),
+            dist: None,
+            roots: vec![root],
+            project_root: dir.clone(),
+            index_db: db,
+            cfg,
+            auth: None,
+        });
+
+        let Json(health_body) = health(State(state.clone())).await.ok().unwrap();
+        let checked_at = health_body["checked_at"].as_str().unwrap();
+        assert!(checked_at.ends_with('Z'), "{health_body}");
+        assert!(ts_micros(checked_at).is_some(), "{health_body}");
+        assert_eq!(health_body["status"], "ok");
+
+        let response = overview(State(state.clone())).await.ok().unwrap();
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        let checked_at = body["health"]["checked_at"].as_str().unwrap();
+        assert!(checked_at.ends_with('Z'), "{body}");
+        assert!(ts_micros(checked_at).is_some(), "{body}");
+        assert_eq!(body["workflows"]["measured_count"], 1, "{body}");
+        assert_eq!(
+            body["workflows"]["average_step_success_rate"], 0.75,
+            "{body}"
+        );
+        assert_eq!(body["workflows"]["average_success_rate"], 37.5, "{body}");
+        let recent = body["workflows"]["recent"].as_array().unwrap();
+        let measured_item = recent
+            .iter()
+            .find(|item| item["task_id"] == "task_measured")
+            .unwrap();
+        assert_eq!(measured_item["statistics_measured"], true);
+        assert_eq!(measured_item["step_statistics"]["success_rate"], 0.75);
+        let unmeasured_item = recent
+            .iter()
+            .find(|item| item["task_id"] == "task_unmeasured")
+            .unwrap();
+        assert_eq!(unmeasured_item["recorded_status"], "success");
+        assert_eq!(unmeasured_item["statistics_measured"], false);
+        assert_eq!(unmeasured_item["step_statistics"]["available"], false);
+        assert_eq!(
+            unmeasured_item["step_statistics"]["success_rate"],
+            Value::Null
+        );
+
+        // No measured runs: average is null, not 0.
+        let empty_state = Arc::new(AppState {
+            legacy: state.legacy.clone(),
+            evidence: state.evidence.clone(),
+            dist: None,
+            roots: Vec::new(),
+            project_root: dir.clone(),
+            index_db: state.index_db.clone(),
+            cfg: state.cfg.clone(),
+            auth: None,
+        });
+        let response = overview(State(empty_state)).await.ok().unwrap();
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["workflows"]["measured_count"], 0, "{body}");
+        assert_eq!(
+            body["workflows"]["average_step_success_rate"],
+            Value::Null,
+            "{body}"
+        );
+
         std::fs::remove_dir_all(&dir).ok();
     }
 }
