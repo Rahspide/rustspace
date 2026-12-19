@@ -36,7 +36,9 @@ export default function MainLayout() {
       <footer className="app-footer"><span className="font-mono">RustSpace / MCP</span><button type="button" onClick={() => about.current?.showModal()}>{t('shell.about')}</button></footer>
       <dialog ref={about} className="modal" aria-labelledby="about-title" onClick={event => { if (event.target === event.currentTarget) about.current?.close(); }}>
         <div className="flex items-center justify-between gap-4 mb-5"><h2 id="about-title">{t('shell.about')}</h2><button type="button" className="btn-outline" onClick={() => about.current?.close()}>{t('common.close')}</button></div>
-        <p>{t('shell.aboutText')}</p><p className="text-muted mt-4">{t('shell.credit')}</p>
+        <section className="space-y-3"><h3>{t('help.howToWork')}</h3><ol className="list-decimal pl-5 space-y-2">{['find', 'check', 'decide'].map(key => <li key={key}>{t(`help.${key}`)}</li>)}</ol></section>
+        <dl className="about-definitions mt-5">{['classes', 'score', 'trust', 'admission', 'signalOnly'].map(key => <div key={key}><dt className="font-semibold">{t(`help.${key}Title`)}</dt><dd className="text-muted">{t(`help.${key}`)}</dd></div>)}</dl>
+        <hr className="my-5 border-[color:var(--color-border)]" /><p>{t('shell.aboutText')}</p><p className="text-muted mt-4">{t('shell.credit')}</p>
       </dialog>
     </div>
   );
