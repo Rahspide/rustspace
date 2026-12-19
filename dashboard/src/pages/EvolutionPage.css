@@ -1,0 +1,20 @@
+.evolution-summary { display: grid; gap: 8px; }
+.evolution-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 0; border-top: 1px solid var(--color-border); }
+.evolution-row > div:first-child { flex: 1; min-width: 0; }
+.evolution-row h3 { font-size: 1rem; line-height: 1.5; }
+.evolution-row p { overflow-wrap: anywhere; }
+.evolution-signal-group { display: grid; gap: 8px; padding: 16px 0; border-top: 1px solid var(--color-border); }
+.evolution-signal-group > button { justify-self: start; }
+.evolution-page summary { cursor: pointer; min-height: 40px; padding: 8px 0; }
+.evolution-page .evolution-settings > div > section { border: 0; padding: 0; }
+.evolution-back { display: none; }
+.about-definitions { display: grid; gap: 16px; }
+@media (max-width: 999px) {
+  .evolution-layout:not(.is-detail) > .evolution-inspector { display: none; }
+  .evolution-layout.is-detail > .evolution-list, .mobile-detail-active > .page-heading, .mobile-detail-active > .evolution-summary, .mobile-detail-active > .evolution-settings { display: none; }
+  .evolution-back { display: inline-flex; margin-bottom: 16px; }
+}
+@media (max-width: 640px) {
+  .evolution-page summary { min-height: 44px; }
+  .curator-key-toggle { white-space: normal; }
+}

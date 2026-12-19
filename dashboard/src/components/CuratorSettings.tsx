@@ -1,4 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { useBlocker } from 'react-router-dom';
 import { isAxiosError } from 'axios';
 import { useTranslation } from 'react-i18next';
 import { curatorApi, type CuratorSettings as Settings, type CuratorField } from '../api/curator';
@@ -33,7 +35,7 @@ function normalize(value: Partial<Settings>): Settings {
   };
 }
 
-export default function CuratorSettings() {
+export default function CuratorSettings({ onSummary }: { onSummary?: (value: string) => void }) {
   const { t } = useTranslation();
   const [settings, setSettings] = useState<Settings | null>(null);
   const [baseline, setBaseline] = useState<Settings | null>(null);
@@ -44,6 +46,20 @@ export default function CuratorSettings() {
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState<{ key: string; latency?: number } | null>(null);
   const dirty = JSON.stringify(settings) !== JSON.stringify(baseline) || key.length > 0 || clearKey || Object.values(resets).some(Boolean);
+  const warning = useRef<HTMLDialogElement>(null);
+  const blocker = useBlocker(({ currentLocation, nextLocation }) => dirty && currentLocation.pathname !== nextLocation.pathname);
+  const cancel = () => {
+    setSettings(baseline); setResets({}); setKey(''); setClearKey(false); setStatus(null); setError(null);
+  };
+  useEffect(() => {
+    const beforeUnload = (event: BeforeUnloadEvent) => { if (dirty) { event.preventDefault(); event.returnValue = ''; } };
+    window.addEventListener('beforeunload', beforeUnload);
+    return () => window.removeEventListener('beforeunload', beforeUnload);
+  }, [dirty]);
+  useEffect(() => {
+    if (blocker.state === 'blocked') warning.current?.showModal();
+    else warning.current?.close();
+  }, [blocker.state]);
   const urlChanged = !!resets.url || settings?.url !== baseline?.url;
   const needsKey = urlChanged && !key.trim() && !clearKey;
 
@@ -58,7 +74,8 @@ export default function CuratorSettings() {
     try {
       const next = normalize(await curatorApi.get());
       setSettings(next); setBaseline(next);
-    } catch (err) { failure(err, 'curator.loadError'); }
+      onSummary?.(`${next.provider || t('curator.fromEnv')} · ${next.model || t('common.none')}`);
+    } catch (err) { failure(err, 'curator.loadError'); onSummary?.(t('curator.loadError')); }
     finally { setBusy(null); }
   };
   useEffect(() => { void load(); }, []);
@@ -89,6 +106,7 @@ export default function CuratorSettings() {
       setResets({});
       setSettings(next); setBaseline(next); setKey(''); setClearKey(false);
       setStatus({ key: 'curator.saved' });
+      onSummary?.(`${next.provider || t('curator.fromEnv')} · ${next.model || t('common.none')}`);
     } catch (err) { failure(err, 'curator.saveError'); }
     finally { setBusy(null); }
   };
@@ -96,13 +114,18 @@ export default function CuratorSettings() {
     setBusy('test'); setError(null); setStatus(null);
     try {
       const result = await curatorApi.test();
-      if (result.ok) setStatus({ key: 'curator.testSuccess', latency: result.latency_ms });
-      else setError(result.error || t('curator.testError'));
-    } catch (err) { failure(err, 'curator.testError'); }
+      if (result.ok) { setStatus({ key: 'curator.testSuccess', latency: result.latency_ms }); onSummary?.(t('curator.testSuccess', { latency: result.latency_ms })); }
+      else { setError(result.error || t('curator.testError')); onSummary?.(t('curator.testError')); }
+    } catch (err) { failure(err, 'curator.testError'); onSummary?.(t('curator.testError')); }
     finally { setBusy(null); }
   };
 
   return (
+    <>
+    {createPortal(<dialog ref={warning} className="modal" aria-labelledby="curator-unsaved" onCancel={() => blocker.state === 'blocked' && blocker.reset()}>
+      <h2 id="curator-unsaved">{t('curator.unsavedChanges')}</h2><p className="mt-3">{t('curator.unsavedHint')}</p>
+      <div className="flex flex-wrap gap-3 mt-6"><button autoFocus type="button" className="btn-primary" onClick={() => blocker.state === 'blocked' && blocker.reset()}>{t('curator.continueEditing')}</button><button type="button" className="btn-outline-ink" onClick={() => { cancel(); if (blocker.state === 'blocked') blocker.proceed(); }}>{t('curator.discardChanges')}</button></div>
+    </dialog>, document.body)}
     <section className="panel-surface p-4 space-y-3" aria-labelledby="curator-title" aria-busy={!!busy}>
       <div><h2 id="curator-title">{t('curator.title')}</h2><p className="text-xs text-muted mt-1">{t('curator.description')}</p></div>
       {!settings ? <div className="text-sm text-muted">{busy ? t('common.loading') : <button className="btn-outline-ink" onClick={() => void load()}>{t('common.retry')}</button>}</div> : (
@@ -143,7 +166,7 @@ export default function CuratorSettings() {
             <div>
               <div className="flex items-baseline justify-between gap-2 mb-1">
                 <label htmlFor="curator-key" className="text-xs text-muted">{t('curator.apiKey')}</label>
-                <button type="button" className="curator-utility" aria-pressed={clearKey} onClick={() => { setClearKey(!clearKey); setKey(''); setStatus(null); setError(null); }}>{t(clearKey ? 'curator.undoClear' : 'curator.clearKey')}</button>
+                <button type="button" className="btn-outline-ink curator-key-toggle" aria-describedby="curator-key-status curator-key-hint" aria-pressed={clearKey} onClick={() => { setClearKey(!clearKey); setKey(''); setStatus(null); setError(null); }}>{t('curator.keyDisabled')}</button>
               </div>
               <div className="control"><input id="curator-key" type="password" autoComplete="new-password" spellCheck={false} disabled={clearKey} value={key} placeholder={t(clearKey ? 'curator.keyPendingPlaceholder' : 'curator.keyPlaceholder')} aria-describedby="curator-key-status curator-key-hint" onChange={event => { setKey(event.target.value); setStatus(null); setError(null); }} /></div>
               <p id="curator-key-status" className={`text-xs mt-1 ${clearKey ? 'text-danger' : 'text-muted'}`}>{t(clearKey ? 'curator.clearPending' : settings.key_configured ? 'curator.keyConfigured' : 'curator.keyUnused')}</p>
@@ -156,8 +179,9 @@ export default function CuratorSettings() {
           {needsKey ? <p className="text-sm text-danger" role="note">{t('curator.newUrlKeyHint')}</p> : null}
           <div className="flex flex-wrap gap-2 items-center">
             <button type="submit" className="btn-primary disabled:opacity-50" disabled={!!busy || !dirty || needsKey}>{t(busy === 'save' ? 'curator.saving' : 'curator.save')}</button>
-            <button type="button" className="btn-outline-ink disabled:opacity-50" disabled={!!busy || dirty} onClick={() => void test()}>{busy === 'test' ? <span className="inline-block h-3 w-3 mr-2 rounded-full border-2 border-current border-t-transparent animate-spin motion-reduce:animate-none" aria-hidden="true" /> : null}{t(busy === 'test' ? 'curator.testing' : 'curator.test')}</button>
-            <span className="basis-full sm:basis-auto text-xs text-muted">{t(dirty ? 'curator.saveFirst' : 'curator.testHint')}</span>
+            <button type="button" className="btn-outline-ink disabled:opacity-50" disabled={!!busy || !dirty} onClick={cancel}>{t('curator.cancelChanges')}</button>
+            <button type="button" className="btn-outline-ink disabled:opacity-50" aria-describedby="curator-test-hint" disabled={!!busy || dirty} onClick={() => void test()}>{busy === 'test' ? <span className="inline-block h-3 w-3 mr-2 rounded-full border-2 border-current border-t-transparent animate-spin motion-reduce:animate-none" aria-hidden="true" /> : null}{t(busy === 'test' ? 'curator.testing' : 'curator.test')}</button>
+            <span id="curator-test-hint" className="basis-full sm:basis-auto text-xs text-muted">{t(dirty ? 'curator.saveFirst' : 'curator.testHint')}</span>
           </div>
         </form>
       )}
@@ -165,5 +189,6 @@ export default function CuratorSettings() {
         {error || (status ? t(status.key, { latency: status.latency ?? '—' }) : '')}
       </div>
     </section>
+    </>
   );
 }

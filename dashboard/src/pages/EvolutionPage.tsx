@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useLocation, useNavigate } from 'react-router-dom';
+import './EvolutionPage.css';
 import { isAxiosError } from 'axios';
 import {
   evolutionApi,
@@ -12,13 +14,11 @@ import {
 } from '../api';
 import CuratorSettings from '../components/CuratorSettings';
 import EmptyState from '../components/EmptyState';
-import MetricCard from '../components/MetricCard';
 import { formatDate, truncate } from '../utils/format';
 
 type JsonRecord = Record<string, unknown>;
 
-const JOB_STATUSES = ['all', 'pending', 'running', 'failed_retryable', 'failed', 'completed'];
-const CANDIDATE_STATUSES = ['pending', 'all', 'promoted', 'rejected', 'superseded'];
+const CLOSED = ['completed', 'rejected', 'closed', 'promoted', 'superseded', 'committed', 'committed_reconciled'];
 
 function statusTone(status: string) {
   if (['completed', 'committed', 'committed_reconciled', 'promoted'].includes(status)) {
@@ -34,16 +34,18 @@ function statusTone(status: string) {
 }
 
 function JsonPreview({ value }: { value: unknown }) {
+  const { t } = useTranslation();
   return (
+    <details><summary>{t('evolution.technicalDetails')}</summary>
     <pre className="field-surface max-h-[320px] overflow-auto p-3 text-xs whitespace-pre-wrap">
       {JSON.stringify(value, null, 2)}
-    </pre>
+    </pre></details>
   );
 }
 
 const INTERVAL_PRESETS = [5, 15, 30, 60, 120, 360, 720, 1440];
 
-function EvolutionIntervalControl() {
+function EvolutionIntervalControl({ onSummary }: { onSummary: (value: string) => void }) {
   const { t } = useTranslation();
   const [minutes, setMinutes] = useState<number | null>(null);
   const [savedMinutes, setSavedMinutes] = useState<number | null>(null);
@@ -62,9 +64,11 @@ function EvolutionIntervalControl() {
       setMinutes(result.minutes);
       setSavedMinutes(result.minutes);
       setSaved(save);
+      onSummary(t('evolution.intervalMinutes', { count: result.minutes }));
     } catch (err) {
       const data = isAxiosError(err) ? err.response?.data : null;
       const message = typeof data?.error === 'string' ? data.error : data?.message;
+      onSummary(t('evolution.intervalLoadError'));
       setError(typeof message === 'string' && message.trim()
         ? message
         : t(save ? 'evolution.intervalSaveError' : 'evolution.intervalLoadError'));
@@ -129,8 +133,33 @@ export default function EvolutionPage() {
   const [candidates, setCandidates] = useState<EvolutionCandidate[]>([]);
   const [reviewItems, setReviewItems] = useState<EvolutionReviewItem[]>([]);
   const [qualitySignals, setQualitySignals] = useState<QualitySignalAuditRow[]>([]);
-  const [jobStatus, setJobStatus] = useState('all');
-  const [candidateStatus, setCandidateStatus] = useState('pending');
+  const jobStatus = 'all';
+  const candidateStatus = 'all';
+  const navigate = useNavigate();
+  const location = useLocation();
+  const mobileDetail = Boolean(location.state?.evolutionDetail);
+  const origin = useRef<{ button: HTMLElement | null; scroll: number }>({ button: null, scroll: 0 });
+  const wasDetail = useRef(false);
+  const [historyLimit, setHistoryLimit] = useState(10);
+  const [groupLimit, setGroupLimit] = useState(10);
+  const [intervalSummary, setIntervalSummary] = useState('');
+  const [curatorSummary, setCuratorSummary] = useState('');
+  const label = (code: string | null | undefined) => code ? t(`evolution.codes.${code}`, { defaultValue: t('evolution.unknownReason') }) : t('common.none');
+  const enterDetail = () => {
+    if (window.innerWidth >= 1000 || mobileDetail) return;
+    origin.current = { button: document.activeElement as HTMLElement, scroll: window.scrollY };
+    navigate(location.pathname + location.search, { state: { ...location.state, evolutionDetail: true } });
+  };
+  useEffect(() => {
+    if (mobileDetail && window.innerWidth < 1000) {
+      document.getElementById('evolution-inspector-title')?.focus();
+      window.scrollTo(0, 0);
+    } else if (wasDetail.current) {
+      origin.current.button?.focus({ preventScroll: true });
+      window.scrollTo(0, origin.current.scroll);
+    }
+    wasDetail.current = mobileDetail;
+  }, [mobileDetail]);
   const [selectedCandidate, setSelectedCandidate] = useState<EvolutionCandidate | null>(null);
   const [selectedReviewItem, setSelectedReviewItem] = useState<EvolutionReviewItem | null>(null);
   const [selectedJob, setSelectedJob] = useState<EvolutionJob | null>(null);
@@ -166,7 +195,6 @@ export default function EvolutionPage() {
     try {
       setQualitySignals(await evolutionApi.listQualitySignals({ limit: 100 }));
     } catch (err) {
-      setQualitySignals([]);
       setQualitySignalError(err instanceof Error ? err.message : t('evolution.failedToLoadSignals'));
     }
   };
@@ -184,6 +212,7 @@ export default function EvolutionPage() {
   }, [candidates, jobs, reviewItems]);
 
   const loadCandidate = async (candidate: EvolutionCandidate) => {
+    enterDetail();
     setDetailLoading(true);
     setDetailError(null);
     setSelectedReviewItem(null);
@@ -237,6 +266,7 @@ export default function EvolutionPage() {
   };
 
   const loadJob = async (job: EvolutionJob) => {
+    enterDetail();
     setDetailLoading(true);
     setDetailError(null);
     setSelectedCandidate(null);
@@ -272,6 +302,7 @@ export default function EvolutionPage() {
     setSelectedAction(null);
     setSelectedRef(null);
     setSelectedReviewItem(item);
+    enterDetail();
     try {
       setSelectedDecision(item.decision_id ? await evolutionApi.getDecision(item.decision_id) : null);
     } catch (err) {
@@ -282,6 +313,7 @@ export default function EvolutionPage() {
   };
 
   const selectQualitySignal = (signal: QualitySignalAuditRow) => {
+    enterDetail();
     setDetailLoading(false);
     setDetailError(null);
     setSelectedCandidate(null);
@@ -292,13 +324,6 @@ export default function EvolutionPage() {
     setSelectedRef(null);
     setSelectedQualitySignal(signal);
   };
-
-  useEffect(() => {
-    if (selectedCandidate || selectedReviewItem || selectedJob || selectedQualitySignal || selectedAction || selectedRef) {
-      const panel = document.getElementById('evolution-inspector');
-      if (window.innerWidth < 1000) panel?.scrollIntoView({ block: 'start', behavior: 'instant' });
-    }
-  }, [selectedCandidate, selectedReviewItem, selectedJob, selectedQualitySignal, selectedAction, selectedRef]);
 
   const rejectCandidate = async (candidate: EvolutionCandidate) => {
     setBusyCandidateId(candidate.candidate_id);
@@ -315,243 +340,87 @@ export default function EvolutionPage() {
     }
   };
 
+  const signalGroups = useMemo(() => {
+    const groups = new Map<string, { key: string; signal: QualitySignalAuditRow; rows: QualitySignalAuditRow[] }>();
+    qualitySignals.forEach(signal => {
+      const key = JSON.stringify([signal.skill_id || signal.subject_id, signal.signal_type, signal.actionability, signal.not_triggerable_reason]);
+      const group = groups.get(key);
+      if (group) group.rows.push(signal); else groups.set(key, { key, signal, rows: [signal] });
+    });
+    const priority = (signal: QualitySignalAuditRow) => signal.actionability === 'trigger_review' && !signal.not_triggerable_reason ? 0 : signal.actionability === 'manual_review' ? 1 : 2;
+    return [...groups.values()].sort((a, b) => priority(a.signal) - priority(b.signal));
+  }, [qualitySignals]);
+  const history = [
+    ...jobs.filter(row => CLOSED.includes(row.status)).map(row => ({ id: row.job_id, status: row.status, title: label(row.reason), date: row.updated_at || row.created_at, open: () => void loadJob(row) })),
+    ...candidates.filter(row => CLOSED.includes(row.status)).map(row => ({ id: row.candidate_id, status: row.status, title: label(row.proposed_action), date: row.updated_at, open: () => void loadCandidate(row) })),
+    ...reviewItems.filter(row => CLOSED.includes(row.status)).map(row => ({ id: row.item_id, status: row.status, title: label(row.item_type), date: row.updated_at, open: () => void loadReviewItem(row) })),
+  ].sort((a, b) => b.date.localeCompare(a.date));
+
   return (
-    <div className="page evolution-page">
+    <div className={`page evolution-page ${mobileDetail ? 'mobile-detail-active' : ''}`}>
       <div className="page-heading">
         <div>
-          <div className="eyebrow">RustSpace / {t('nav.evolution')}</div><h1>{t('evolution.title')}</h1>
+          <h1>{t('evolution.title')}</h1>
         </div>
         <button type="button" className="btn-outline-ink text-sm" onClick={() => void reload()}>
           {t('evolution.refresh')}
         </button>
       </div>
 
-      <EvolutionIntervalControl />
-      <CuratorSettings />
-
-      <section className="metrics-row">
-        <MetricCard label={t('evolution.openJobs')} value={summary.openJobs} hint={t('evolution.visibleJobs', { count: jobs.length })} />
-        <MetricCard label={t('evolution.failedJobs')} value={summary.failedJobs} hint={t('evolution.jobFilter', { status: t(`status.${jobStatus}`, { defaultValue: jobStatus }) })} />
-        <MetricCard label={t('evolution.pendingReviewItems')} value={summary.pendingReviews} hint={t('evolution.reviewQueueHint')} />
-        <MetricCard label={t('evolution.pendingCandidates')} value={summary.pendingCandidates} hint={t('evolution.candidateFilter', { status: t(`status.${candidateStatus}`, { defaultValue: candidateStatus }) })} />
+      <section className="evolution-summary" aria-labelledby="needs-decision">
+        <h2 id="needs-decision">{t('evolution.needsDecision')}</h2>
+        <p>{loading && !jobs.length && !candidates.length ? t('common.loading') : t('evolution.decisionSummary', { candidates: summary.pendingCandidates, jobs: summary.openJobs })}</p>
+        <p className="text-xs text-muted">{t('evolution.sampleScope')}{[jobs, candidates, reviewItems, qualitySignals].some(rows => rows.length >= 100) ? ` · ${t('evolution.sampleTruncated')}` : ''}</p>
       </section>
-
-      <section className="evolution-layout">
-        <div className="space-y-6">
-          <div className="panel-surface p-5 space-y-4">
-            <div>
-              <div className="text-xs uppercase tracking-[0.16em] text-muted">{t('evolution.reviewEntrance')}</div>
-              <h2 className="text-lg font-semibold mt-1">{t('evolution.reviewQueue')}</h2>
-            </div>
-            {!loading && !error && reviewItems.length === 0 ? (
-              <EmptyState title={t('evolution.noReviewItems')} description={t('evolution.noReviewItemsDesc')} />
-            ) : null}
-            <div className="space-y-3">
-              {reviewItems.map((item) => (
-                <article key={item.item_id} className="record-card p-4 space-y-3">
-                  <div className="flex items-start justify-between gap-4">
-                    <button
-                      type="button"
-                      className="min-w-0 flex-1 bg-transparent p-0 text-left"
-                      onClick={() => void loadReviewItem(item)}
-                    >
-                      <div className="font-semibold break-words">{item.title}</div>
-                      <div className="text-xs text-muted font-mono break-all">{item.item_id}</div>
-                    </button>
-                    <div className={`text-sm font-bold status ${statusTone(item.status)}`}>{t(`status.${item.status}`, { defaultValue: item.status })}</div>
-                  </div>
-                  <div className="grid grid-cols-3 gap-3 text-xs text-muted">
-                    <div>{item.item_type}</div>
-                    <div>{item.summary || item.review_note || t('common.none')}</div>
-                    <div>{formatDate(item.updated_at || item.created_at)}</div>
-                  </div>
-                  <div className="flex gap-2">
-                    <button
-                      type="button"
-                      className="btn-outline-ink text-xs"
-                      onClick={() => void loadReviewItem(item)}
-                    >
-                      {t('evolution.inspectReview')}
-                    </button>
-                    <span className="tag px-2 py-1 text-xs text-muted">
-                      {t('evolution.inspectOnly')}
-                    </span>
-                  </div>
-                </article>
-              ))}
-            </div>
-          </div>
-
-          <div className="panel-surface p-5 space-y-4">
-            <div>
-              <div className="text-xs uppercase tracking-[0.16em] text-muted">{t('evolution.qualitySignalAudit')}</div>
-              <h2 className="text-lg font-semibold mt-1">{t('evolution.qualitySignals')}</h2>
-            </div>
-            {qualitySignalError ? <div className="text-sm text-danger">{qualitySignalError}</div> : null}
-            {!loading && !error && !qualitySignalError && qualitySignals.length === 0 ? (
-              <EmptyState title={t('evolution.noQualitySignals')} description={t('evolution.noQualitySignalsDesc')} />
-            ) : null}
-            <div className="space-y-3">
-              {qualitySignals.map((signal) => (
-                <article key={signal.signal_ref || signal.job_id || signal.merge_key} className="record-card p-4 space-y-3">
-                  <div className="flex items-start justify-between gap-4">
-                    <button
-                      type="button"
-                      className="min-w-0 flex-1 bg-transparent p-0 text-left"
-                      onClick={() => selectQualitySignal(signal)}
-                    >
-                      <div className="font-semibold break-words">
-                        {signal.signal_type || signal.actionability || t('evolution.qualitySignalLabel')}
-                      </div>
-                      <div className="text-xs text-muted font-mono break-all">
-                        {signal.signal_ref || signal.job_id || signal.merge_key || t('common.none')}
-                      </div>
-                    </button>
-                    <div className={`text-sm font-bold status ${statusTone(signal.job_status || signal.admission_status)}`}>
-                      {t(`status.${signal.job_status || signal.admission_status}`, { defaultValue: signal.job_status || signal.admission_status || t('evolution.signalOnly') })}
-                    </div>
-                  </div>
-                  <div className="grid grid-cols-3 gap-3 text-xs text-muted">
-                    <div className="break-all">
-                      {signal.subject_type || t('common.unknown')}: {signal.subject_id || signal.tool_key || signal.skill_id || t('common.none')}
-                    </div>
-                    <div className="break-all">
-                      {signal.not_triggerable_reason || t('evolution.triggerable')}
-                    </div>
-                    <div className="break-all">
-                      {t('evolution.admissionShort')} {signal.admission_status || t('common.none')}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    className="btn-outline-ink text-xs"
-                    onClick={() => selectQualitySignal(signal)}
-                  >
-                    {t('evolution.inspectSignal')}
-                  </button>
-                </article>
-              ))}
-            </div>
-          </div>
-
-          <div className="panel-surface p-5 space-y-4">
-            <div className="flex items-start justify-between gap-4">
-              <div>
-                <div className="text-xs uppercase tracking-[0.16em] text-muted">{t('evolution.auditJobs')}</div>
-                <h2 className="text-lg font-semibold mt-1">{t('evolution.triggerJobs')}</h2>
-              </div>
-              <select aria-label={t('evolution.auditJobs')} value={jobStatus} onChange={(event) => setJobStatus(event.target.value)} className="px-3 py-2 text-sm">
-                {JOB_STATUSES.map((status) => (
-                  <option key={status} value={status}>{t(`status.${status}`, { defaultValue: status })}</option>
-                ))}
-              </select>
-            </div>
-            {loading ? <div className="text-sm text-muted">{t('common.loading')}</div> : null}
-            {error ? <div className="text-sm text-danger">{error}</div> : null}
-            {!loading && !error && jobs.length === 0 ? (
-              <EmptyState title={t('evolution.noJobs')} description={t('evolution.noJobsDesc')} />
-            ) : null}
-            <div className="space-y-3">
-              {jobs.map((job) => (
-                <article key={job.job_id} className="record-card p-4 space-y-3">
-                  <div className="flex items-start justify-between gap-4">
-                    <button
-                      type="button"
-                      className="min-w-0 flex-1 bg-transparent p-0 text-left"
-                      onClick={() => void loadJob(job)}
-                    >
-                      <div className="font-semibold break-words">{job.trigger_type} - {job.reason}</div>
-                      <div className="text-xs text-muted font-mono break-all">{job.job_id}</div>
-                    </button>
-                    <div className={`text-sm font-bold status ${statusTone(job.status)}`}>{t(`status.${job.status}`, { defaultValue: job.status })}</div>
-                  </div>
-                  <div className="grid grid-cols-3 gap-3 text-xs text-muted">
-                    <div>{formatDate(job.created_at)}</div>
-                    <div>{t('evolution.packets', { count: job.packet_ids.length })}</div>
-                    <div>{t('evolution.decisions', { count: job.decision_ids.length })}</div>
-                  </div>
-                  {job.action_ids.length > 0 ? (
-                    <div className="flex flex-wrap gap-2 text-xs">
-                      {job.action_ids.map((actionId) => (
-                        <button
-                          key={actionId}
-                          type="button"
-                          className="tag px-2 py-1 hover:border-[color:var(--color-border-dark)]"
-                          onClick={() => void loadAction(actionId)}
-                        >
-                          {truncate(actionId, 32)}
-                        </button>
-                      ))}
-                    </div>
-                  ) : null}
-                  <button
-                    type="button"
-                    className="btn-outline-ink text-xs"
-                    onClick={() => void loadJob(job)}
-                  >
-                    {t('evolution.inspectJob')}
-                  </button>
-                </article>
-              ))}
-            </div>
-          </div>
-
-          <div className="panel-surface p-5 space-y-4">
-            <div className="flex items-start justify-between gap-4">
-              <div>
-                <div className="text-xs uppercase tracking-[0.16em] text-muted">{t('evolution.candidates')}</div>
-                <h2 className="text-lg font-semibold mt-1">{t('evolution.admissionQueue')}</h2>
-              </div>
-              <select aria-label={t('evolution.candidates')} value={candidateStatus} onChange={(event) => setCandidateStatus(event.target.value)} className="px-3 py-2 text-sm">
-                {CANDIDATE_STATUSES.map((status) => (
-                  <option key={status} value={status}>{t(`status.${status}`, { defaultValue: status })}</option>
-                ))}
-              </select>
-            </div>
-            {!loading && !error && candidates.length === 0 ? (
-              <EmptyState title={t('evolution.noCandidates')} description={t('evolution.noCandidatesDesc')} />
-            ) : null}
-            <div className="space-y-3">
-              {candidates.map((candidate) => (
-                <article key={candidate.candidate_id} className="record-card p-4 space-y-3">
-                  <div className="flex items-start justify-between gap-4">
-                    <button
-                      type="button"
-                      className="min-w-0 flex-1 bg-transparent p-0 text-left"
-                      onClick={() => void loadCandidate(candidate)}
-                    >
-                      <div className="font-semibold break-words">{candidate.proposed_action}</div>
-                      <div className="text-xs text-muted font-mono break-all">{candidate.candidate_id}</div>
-                    </button>
-                    <div className={`text-sm font-bold status ${statusTone(candidate.status)}`}>{t(`status.${candidate.status}`, { defaultValue: candidate.status })}</div>
-                  </div>
-                  <div className="grid grid-cols-3 gap-3 text-xs text-muted">
-                    <div>{t('evolution.recurrence', { count: candidate.recurrence_count })}</div>
-                    <div>{t('evolution.targets', { count: candidate.target_skill_ids.length })}</div>
-                    <div>{formatDate(candidate.updated_at)}</div>
-                  </div>
-                  {candidate.status === 'pending' ? (
-                    <div className="flex gap-2">
-                      <button
-                        type="button"
-                        className="btn-outline-ink text-xs"
-                        disabled={busyCandidateId === candidate.candidate_id}
-                        onClick={() => { setRejectTarget(candidate); confirmation.current?.showModal(); }}
-                      >
-                        {t('evolution.reject')}
-                      </button>
-                    </div>
-                  ) : null}
-                </article>
-              ))}
-            </div>
-          </div>
+      <section className={`evolution-layout ${mobileDetail ? 'is-detail' : ''}`}>
+        <div className="evolution-list space-y-6" aria-busy={loading}>
+          {loading ? <p role="status">{t('common.loading')}</p> : null}
+          {error ? <p role="alert" className="text-danger">{error}</p> : null}
+          <section className="panel-surface p-5 space-y-4">
+            <h2>{t('evolution.reviewQueue')}</h2>
+            {reviewItems.filter(item => !CLOSED.includes(item.status)).map(item => <article className="evolution-row" key={item.item_id}>
+              <div><h3>{label(item.item_type)}</h3><p>{label(item.status)}</p><p className="text-xs text-muted">{formatDate(item.updated_at || item.created_at)}</p></div>
+              <button className="btn-outline-ink" onClick={() => void loadReviewItem(item)}>{t('evolution.inspectReview')}</button>
+            </article>)}
+            {candidates.filter(candidate => candidate.status === 'pending').map(candidate => <article className="evolution-row" key={candidate.candidate_id}>
+              <div><h3>{label(candidate.proposed_action)}</h3><p className="font-mono break-words">{candidate.target_skill_ids.join(', ')}</p><p>{label(candidate.status)}</p></div>
+              <div className="flex flex-wrap gap-2"><button className="btn-outline-ink" onClick={() => void loadCandidate(candidate)}>{t('evolution.inspectReview')}</button><button className="btn-outline-ink" disabled={Boolean(busyCandidateId)} onClick={() => { setRejectTarget(candidate); confirmation.current?.showModal(); }}>{t('evolution.reject')}</button></div>
+            </article>)}
+            {!loading && !error && !summary.pendingCandidates && !reviewItems.some(item => !CLOSED.includes(item.status)) ? <EmptyState title={t('evolution.noReviewItems')} description={t('evolution.noReviewItemsDesc')} /> : null}
+          </section>
+          <section className="panel-surface p-5 space-y-4">
+            <h2>{t('evolution.triggerJobs')}</h2>
+            {jobs.filter(job => !CLOSED.includes(job.status)).sort((a, b) => Number(a.status === 'failed') - Number(b.status === 'failed')).map(job => <article className="evolution-row" key={job.job_id}>
+              <div><h3>{label(job.reason)}</h3><p className={statusTone(job.status)}>{label(job.status)}</p>{job.status === 'failed' || job.status === 'failed_needs_review' ? <p className="text-danger">{t('evolution.manualReview')}</p> : null}<p className="text-xs text-muted">{label(job.trigger_type)} · {formatDate(job.created_at)}</p></div>
+              <button className="btn-outline-ink" onClick={() => void loadJob(job)}>{t('evolution.inspectJob')}</button>
+            </article>)}
+            {!loading && !error && !jobs.some(job => !CLOSED.includes(job.status)) ? <p className="text-muted">{t('evolution.noJobs')}</p> : null}
+          </section>
+          <section className="panel-surface p-5 space-y-4">
+            <h2>{t('evolution.signalGroups')}</h2>
+            {qualitySignalError ? <p role="alert" className="text-danger">{qualitySignalError}</p> : null}
+            {signalGroups.slice(0, groupLimit).map(group => <article className="evolution-signal-group" key={group.key}>
+              <h3 className="font-mono break-words">{group.signal.skill_id || group.signal.subject_id || t('evolution.noSkill')}</h3>
+              <p>{label(group.signal.signal_type)}</p>
+              <p className="text-sm">{group.signal.not_triggerable_reason || group.signal.actionability !== 'trigger_review' ? t('evolution.observationOnly') : t('evolution.triggerable')}</p>
+              <p className="text-xs text-muted">{label(group.signal.evidence_status === 'missing_skill_context' ? group.signal.evidence_status : group.signal.not_triggerable_reason || group.signal.actionability)} · {t('evolution.instances', { count: group.rows.length })}</p>
+              <p className="text-xs text-muted">{t('evolution.signalTimeUnavailable')}</p>
+              <button className="btn-outline-ink" onClick={() => selectQualitySignal(group.signal)}>{t('evolution.open')}</button>
+              <details><summary>{t('evolution.instances', { count: group.rows.length })}</summary><div className="space-y-2">{group.rows.map((signal, index) => <div className="evolution-row" key={`${signal.signal_ref}-${index}`}><span className="font-mono text-xs break-all">{signal.signal_ref || signal.merge_key}</span><button className="btn-outline-ink" onClick={() => selectQualitySignal(signal)}>{t('evolution.open')}</button></div>)}</div></details>
+            </article>)}
+            {groupLimit < signalGroups.length ? <button className="btn-outline-ink" onClick={() => setGroupLimit(value => value + 10)}>{t('evolution.showMore')}</button> : null}
+            {!loading && !qualitySignalError && qualitySignals.length === 0 ? <p className="text-muted">{t('evolution.noQualitySignals')}</p> : null}
+          </section>
+          <details className="panel-surface p-5 evolution-history"><summary>{t('evolution.history')} · {history.length} — {t('evolution.sampleScope')}</summary>
+            {history.slice(0, historyLimit).map(row => <div className="evolution-row" key={row.id}><div><p>{row.title}</p><p className="text-xs text-muted">{label(row.status)} · {formatDate(row.date)}</p></div><button className="btn-outline-ink" onClick={row.open}>{t('evolution.open')}</button></div>)}
+            {historyLimit < history.length ? <button className="btn-outline-ink" onClick={() => setHistoryLimit(value => value + 10)}>{t('evolution.showMore')}</button> : null}
+          </details>
         </div>
 
         <aside id="evolution-inspector" tabIndex={-1} aria-label={t('evolution.auditDetail')} className="panel-surface p-5 space-y-5 evolution-inspector">
           <div>
-            <div className="text-xs uppercase tracking-[0.16em] text-muted">{t('evolution.details')}</div>
-            <h2 className="text-lg font-semibold mt-1">{t('evolution.auditDetail')}</h2>
+            <button type="button" className="btn-outline-ink evolution-back" onClick={() => navigate(-1)}>{t('evolution.backToSignals')}</button>
+            <h2 id="evolution-inspector-title" tabIndex={-1} className="font-semibold mt-1">{selectedQualitySignal ? label(selectedQualitySignal.signal_type) : selectedJob ? label(selectedJob.reason) : selectedCandidate ? label(selectedCandidate.proposed_action) : selectedReviewItem ? label(selectedReviewItem.item_type) : t('evolution.auditDetail')}</h2>
           </div>
           {detailLoading ? <div className="text-sm text-muted">{t('common.loading')}</div> : null}
           {detailError ? <div className="text-sm text-danger">{detailError}</div> : null}
@@ -564,26 +433,27 @@ export default function EvolutionPage() {
               <div className="flex items-center justify-between gap-3">
                 <h3 className="font-bold">{t('evolution.selectedQualitySignal')}</h3>
                 <span className={statusTone(selectedQualitySignal.job_status || selectedQualitySignal.admission_status)}>
-                  {t(`status.${selectedQualitySignal.job_status || selectedQualitySignal.admission_status}`, { defaultValue: selectedQualitySignal.job_status || selectedQualitySignal.admission_status || t('evolution.signalOnly') })}
+                  {label(selectedQualitySignal.job_status || selectedQualitySignal.admission_status)}
                 </span>
               </div>
               <div className="font-mono text-xs break-all">
                 {selectedQualitySignal.signal_ref || selectedQualitySignal.job_id || t('common.none')}
               </div>
               <div className="space-y-2">
-                <div><strong>{t('evolution.signalType')}</strong> {selectedQualitySignal.signal_type || t('common.none')}</div>
-                <div><strong>{t('evolution.subject')}</strong> {selectedQualitySignal.subject_type || t('common.unknown')} / <span className="font-mono break-all">{selectedQualitySignal.subject_id || t('common.none')}</span></div>
+                <div><strong>{t('evolution.signalType')}</strong> {label(selectedQualitySignal.signal_type)}</div>
+                <div><strong>{t('evolution.subject')}</strong> {label(selectedQualitySignal.subject_type)} / <span className="font-mono break-all">{selectedQualitySignal.subject_id || t('common.none')}</span></div>
                 <div><strong>{t('evolution.toolKey')}</strong> <span className="font-mono break-all">{selectedQualitySignal.tool_key || t('common.none')}</span></div>
                 <div><strong>{t('evolution.skillId')}</strong> <span className="font-mono break-all">{selectedQualitySignal.skill_id || t('common.none')}</span></div>
-                <div><strong>{t('evolution.actionability')}</strong> {selectedQualitySignal.actionability || t('common.none')} / {selectedQualitySignal.evidence_status || t('common.none')}</div>
-                <div><strong>{t('evolution.notTriggerableReason')}</strong> {selectedQualitySignal.not_triggerable_reason || t('evolution.triggerable')}</div>
-                <div><strong>{t('evolution.job')}</strong> <span className="font-mono break-all">{selectedQualitySignal.job_id || t('common.none')}</span> / {selectedQualitySignal.job_status || t('common.none')}</div>
-                <div><strong>{t('evolution.admission')}</strong> {selectedQualitySignal.admission_status || t('common.none')}</div>
-                <div><strong>{t('evolution.hardFailures')}</strong> {selectedQualitySignal.admission_hard_failures.length ? selectedQualitySignal.admission_hard_failures.join(', ') : t('common.none')}</div>
-                <div><strong>{t('evolution.warnings')}</strong> {selectedQualitySignal.admission_warnings.length ? selectedQualitySignal.admission_warnings.join(', ') : t('common.none')}</div>
+                <div><strong>{t('evolution.actionability')}</strong> {label(selectedQualitySignal.actionability)} / {label(selectedQualitySignal.evidence_status)}</div>
+                <div><strong>{t('evolution.notTriggerableReason')}</strong> {selectedQualitySignal.not_triggerable_reason ? label(selectedQualitySignal.not_triggerable_reason) : t('evolution.triggerable')}</div>
+                <div><strong>{t('evolution.job')}</strong> <span className="font-mono break-all">{selectedQualitySignal.job_id || t('common.none')}</span> / {label(selectedQualitySignal.job_status)}</div>
+                <div><strong>{t('evolution.admission')}</strong> {label(selectedQualitySignal.admission_status)}</div>
+                <div><strong>{t('evolution.hardFailures')}</strong> {selectedQualitySignal.admission_hard_failures.length ? selectedQualitySignal.admission_hard_failures.map(label).join(', ') : t('common.none')}</div>
+                <div><strong>{t('evolution.warnings')}</strong> {selectedQualitySignal.admission_warnings.length ? selectedQualitySignal.admission_warnings.map(label).join(', ') : t('common.none')}</div>
                 <div><strong>{t('evolution.rawBackrefs')}</strong> {selectedQualitySignal.raw_backref_count}</div>
                 <div><strong>{t('evolution.mergeKey')}</strong> <span className="font-mono break-all">{selectedQualitySignal.merge_key || t('common.none')}</span></div>
               </div>
+              <JsonPreview value={selectedQualitySignal} />
             </section>
           ) : null}
 
@@ -591,12 +461,12 @@ export default function EvolutionPage() {
             <section className="space-y-3 text-sm">
               <div className="flex items-center justify-between gap-3">
                 <h3 className="font-bold">{t('evolution.selectedJob')}</h3>
-                <span className={statusTone(selectedJob.status)}>{t(`status.${selectedJob.status}`, { defaultValue: selectedJob.status })}</span>
+                <span className={statusTone(selectedJob.status)}>{label(selectedJob.status)}</span>
               </div>
               <div className="font-mono text-xs break-all">{selectedJob.job_id}</div>
               <div className="space-y-2">
-                <div><strong>{t('evolution.trigger')}</strong> {selectedJob.trigger_type} / {selectedJob.reason}</div>
-                <div><strong>{t('evolution.profile')}</strong> {selectedJob.evidence_profile} / {selectedJob.subprofile}</div>
+                <div><strong>{t('evolution.trigger')}</strong> {label(selectedJob.trigger_type)} · {label(selectedJob.reason)}</div>
+                <div><strong>{t('evolution.profile')}</strong> {label(selectedJob.evidence_profile)} · {label(selectedJob.subprofile)}</div>
                 <div><strong>{t('evolution.watermark')}</strong> {selectedJob.manifest_watermark ?? t('common.none')}</div>
                 <div><strong>{t('evolution.error')}</strong> {selectedJob.error || t('common.none')}</div>
               </div>
@@ -671,16 +541,17 @@ export default function EvolutionPage() {
             <section className="space-y-3 text-sm">
               <div className="flex items-center justify-between gap-3">
                 <h3 className="font-bold">{t('evolution.selectedReviewItem')}</h3>
-                <span className={statusTone(selectedReviewItem.status)}>{t(`status.${selectedReviewItem.status}`, { defaultValue: selectedReviewItem.status })}</span>
+                <span className={statusTone(selectedReviewItem.status)}>{label(selectedReviewItem.status)}</span>
               </div>
               <div className="font-mono text-xs break-all">{selectedReviewItem.item_id}</div>
               <div className="space-y-2">
-                <div><strong>{t('evolution.reviewType')}</strong> {selectedReviewItem.item_type}</div>
-                <div><strong>{t('evolution.reviewSummary')}</strong> {selectedReviewItem.summary || t('common.none')}</div>
+                <div><strong>{t('evolution.reviewType')}</strong> {label(selectedReviewItem.item_type)}</div>
+                <div><strong>{t('evolution.reviewSummary')}</strong> {label(selectedReviewItem.summary)}</div>
                 <div><strong>{t('evolution.approvalState')}</strong> {selectedReviewItem.approval_available ? t('evolution.approvalAvailable') : t('evolution.inspectOnly')}</div>
-                <div><strong>{t('evolution.reviewNote')}</strong> {selectedReviewItem.review_note || t('common.none')}</div>
+                <div><strong>{t('evolution.reviewNote')}</strong> {label(selectedReviewItem.review_note)}</div>
                 <div><strong>{t('evolution.decision')}</strong> <span className="font-mono break-all">{selectedReviewItem.decision_id || t('common.none')}</span></div>
               </div>
+              <JsonPreview value={selectedReviewItem} />
               {selectedDecision ? (
                 <div className="space-y-2">
                   <div className="font-bold">{t('evolution.decisionPayload')}</div>
@@ -694,15 +565,16 @@ export default function EvolutionPage() {
             <section className="space-y-3 text-sm">
               <div className="flex items-center justify-between gap-3">
                 <h3 className="font-bold">{t('evolution.selectedCandidate')}</h3>
-                <span className={statusTone(selectedCandidate.status)}>{t(`status.${selectedCandidate.status}`, { defaultValue: selectedCandidate.status })}</span>
+                <span className={statusTone(selectedCandidate.status)}>{label(selectedCandidate.status)}</span>
               </div>
               <div className="font-mono text-xs break-all">{selectedCandidate.candidate_id}</div>
+              <JsonPreview value={selectedCandidate} />
               <div className="space-y-2">
                 <div><strong>{t('evolution.decision')}</strong> <span className="font-mono break-all">{selectedCandidate.decision_id}</span></div>
-                <div><strong>{t('evolution.action')}</strong> {selectedCandidate.proposed_action}</div>
+                <div><strong>{t('evolution.action')}</strong> {label(selectedCandidate.proposed_action)}</div>
                 <div><strong>{t('evolution.targetsLabel')}</strong> {selectedCandidate.target_skill_ids.length ? selectedCandidate.target_skill_ids.join(', ') : t('common.none')}</div>
-                <div><strong>{t('evolution.blockedReason')}</strong> {selectedCandidate.blocked_reason || t('common.none')}</div>
-                <div><strong>{t('evolution.neededEvidence')}</strong> {selectedCandidate.needed_evidence?.length ? selectedCandidate.needed_evidence.join(', ') : t('common.none')}</div>
+                <div><strong>{t('evolution.blockedReason')}</strong> {label(selectedCandidate.blocked_reason)}</div>
+                <div><strong>{t('evolution.neededEvidence')}</strong> {selectedCandidate.needed_evidence?.length ? selectedCandidate.needed_evidence.map(label).join(', ') : t('common.none')}</div>
               </div>
               {selectedCandidate.evidence_refs.length > 0 ? (
                 <div className="space-y-2">
@@ -740,7 +612,7 @@ export default function EvolutionPage() {
             <section className="space-y-3 text-sm">
               <div className="flex items-center justify-between gap-3">
                 <h3 className="font-bold">{t('evolution.selectedAction')}</h3>
-                <span className={statusTone(selectedAction.commit_status)}>{t(`status.${selectedAction.commit_status}`, { defaultValue: selectedAction.commit_status })}</span>
+                <span className={statusTone(selectedAction.commit_status)}>{label(selectedAction.commit_status)}</span>
               </div>
               <div className="font-mono text-xs break-all">{selectedAction.action_id}</div>
               <div className="space-y-2">
@@ -765,6 +637,7 @@ export default function EvolutionPage() {
           ) : null}
         </aside>
       </section>
+      <details className="panel-surface p-5 evolution-settings"><summary>{t('evolution.checkSettings')}<span className="block text-xs text-muted">{intervalSummary || t('common.loading')} · {curatorSummary || t('common.loading')}</span></summary><div className="space-y-6 mt-4"><EvolutionIntervalControl onSummary={setIntervalSummary} /><CuratorSettings onSummary={setCuratorSummary} /></div></details>
       <dialog ref={confirmation} className="modal" aria-labelledby="reject-title">
         <h2 id="reject-title">{t('evolution.confirmReject')}</h2>
         <p className="text-muted mt-3">{t('evolution.rejectExplanation')}</p>
