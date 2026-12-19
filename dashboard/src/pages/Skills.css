@@ -79,3 +79,4 @@
 }
 
 .skills-page .skills-table .skill-link { margin-right: 0; }
+.graph-empty { padding: 20px; color: var(--color-muted); font-size: 14px; line-height: 21px; }

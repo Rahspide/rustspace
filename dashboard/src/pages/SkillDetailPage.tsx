@@ -24,7 +24,7 @@ export default function SkillDetailPage() {
   const returnToSkills = (event: React.MouseEvent<HTMLAnchorElement>) => {
     const index = location.state?.skillsReturnIndex;
     const current = window.history.state?.idx;
-    if (!event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey && location.state?.skillsReturnKey && Number.isInteger(index) && Number.isInteger(current) && current > index) { event.preventDefault(); navigate(index - current); }
+    if (!event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey && Number.isInteger(index) && Number.isInteger(current) && current > index) { event.preventDefault(); navigate(index - current); }
   };
   const returnTo = typeof location.state?.skillsReturn === 'string' && /^\/skills(?:\?|$)/.test(location.state.skillsReturn) ? location.state.skillsReturn : '/skills';
   const [notFound, setNotFound] = useState(false);
@@ -336,10 +336,6 @@ export default function SkillDetailPage() {
           <div role="alert" className="skills-message text-danger">{drawerError}{!drawerNotFound && <button type="button" className="btn-outline" onClick={() => setDrawerRetry(value => value + 1)}>{t('common.retry')}</button>}<button type="button" className="btn-outline" onClick={closeDrawer}>{t('common.close')}</button></div>
         ) : null}
       </section>
-
-      {lineageGraph && lineageGraph.nodes.length === 0 ? (
-        <EmptyState title={t('skillDetail.noLineageGraph')} description={t('skillDetail.noLineageGraphDesc')} />
-      ) : null}
 
       <div className="version-workspace">
         <section className="panel-surface min-w-0"><div className="panel-heading"><div><h2>{t('drawer.contentDiff')}</h2></div><button type="button" className="btn-outline" onClick={() => openVersion(skillClass.skill_id)}>{t('drawer.openVersion')}</button></div><div className="p-4">

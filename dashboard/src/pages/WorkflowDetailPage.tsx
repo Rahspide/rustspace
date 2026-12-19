@@ -1,5 +1,5 @@
 import './WorkflowPages.css';
-import { stepSuccess } from '../utils/workflowStats';
+import { outcomeOf, stepSuccess } from '../utils/workflowStats';
 import i18n from '../i18n';
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Link, useLocation, useParams } from 'react-router-dom';
@@ -275,6 +275,17 @@ function getStatusChipClasses(status?: string): string {
   }
 }
 
+function getRecordedChipClasses(status: string | null): string {
+  switch (outcomeOf(status)) {
+    case 'success':
+      return '[--workflow-chip-border:var(--color-diff-add)] [--workflow-chip-bg:var(--color-diff-add)] [--workflow-chip-text:var(--color-ink)]';
+    case 'failed':
+      return '[--workflow-chip-border:var(--color-diff-del)] [--workflow-chip-bg:var(--color-diff-del)] [--workflow-chip-text:var(--color-ink)]';
+    default:
+      return '';
+  }
+}
+
 function isLowSignalPreview(value: string): boolean {
   const compact = collapseWhitespace(value);
   return compact.length <= 3 && /^(\/\*\*?|\/\/|#|[{[(])$/.test(compact);
@@ -513,7 +524,7 @@ export default function WorkflowDetailPage() {
                 >
                   {t('workflowDetail.openAgentTrace')}
                 </Link>
-                <WorkflowChip className={getStatusChipClasses(workflow.recorded_status ?? workflow.status)}>{statusLabel}</WorkflowChip>
+                <WorkflowChip className={getRecordedChipClasses(workflow.recorded_status)}>{statusLabel}</WorkflowChip>
                 <WorkflowChip>{selectedSkillLabel}</WorkflowChip>
                 <WorkflowChip>{timelineEventLabel}</WorkflowChip>
               </div>

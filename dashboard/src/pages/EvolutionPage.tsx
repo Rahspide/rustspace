@@ -157,8 +157,14 @@ export default function EvolutionPage() {
       document.getElementById('evolution-inspector-title')?.focus();
       window.scrollTo(0, 0);
     } else if (wasDetail.current) {
-      origin.current.button?.focus({ preventScroll: true });
-      window.scrollTo(0, origin.current.scroll);
+      if (origin.current.button?.isConnected) {
+        origin.current.button.focus({ preventScroll: true });
+        window.scrollTo(0, origin.current.scroll);
+      } else {
+        const heading = document.getElementById('evolution-signals-title');
+        heading?.scrollIntoView({ block: 'start' });
+        heading?.focus({ preventScroll: true });
+      }
     }
     wasDetail.current = mobileDetail;
   }, [mobileDetail]);
@@ -415,7 +421,7 @@ export default function EvolutionPage() {
             {!loading && !error && !jobs.some(job => !CLOSED.includes(job.status)) ? <p className="text-muted">{t('evolution.noJobs')}</p> : null}
           </section>
           <section className="panel-surface p-5 space-y-4">
-            <h2>{t('evolution.signalGroups')}</h2>
+            <h2 id="evolution-signals-title" tabIndex={-1}>{t('evolution.signalGroups')}</h2>
             {qualitySignalError ? <p role="alert" className="text-danger">{qualitySignalError}</p> : null}
             {signalGroups.slice(0, groupLimit).map(group => <article className="evolution-signal-group" key={group.key}>
               <h3 className="font-mono break-words">{group.signal.skill_id || group.signal.subject_id || t('evolution.noSkill')}</h3>
@@ -424,7 +430,7 @@ export default function EvolutionPage() {
               <p className="text-xs text-muted">{label(group.signal.evidence_status === 'missing_skill_context' ? group.signal.evidence_status : group.signal.not_triggerable_reason || group.signal.actionability)} · {t('evolution.instances', { count: group.rows.length })}</p>
               <p className="text-xs text-muted">{t('evolution.signalTimeUnavailable')}</p>
               <button className="btn-outline-ink" onClick={() => selectQualitySignal(group.signal)}>{t('evolution.open')}</button>
-              <details><summary>{t('evolution.instances', { count: group.rows.length })}</summary><div className="space-y-2">{group.rows.map((signal, index) => <div className="evolution-row" key={`${signal.signal_ref}-${index}`}><span className="font-mono text-xs break-all">{signal.signal_ref || signal.merge_key}</span><button className="btn-outline-ink" onClick={() => selectQualitySignal(signal)}>{t('evolution.open')}</button></div>)}</div></details>
+              <details><summary>{t('evolution.instances', { count: group.rows.length })}</summary><div className="space-y-2">{group.rows.map((signal, index) => <div className="evolution-row" key={`${signal.signal_ref}-${index}`}><span className="font-mono text-xs break-all">{signal.signal_ref || t('common.none')}</span><button className="btn-outline-ink" onClick={() => selectQualitySignal(signal)}>{t('evolution.open')}</button></div>)}</div></details>
             </article>)}
             {groupLimit < signalGroups.length ? <button className="btn-outline-ink" onClick={() => setGroupLimit(value => value + 10)}>{t('evolution.showMore')}</button> : null}
             {!loading && !qualitySignalError && qualitySignals.length === 0 ? <p className="text-muted">{t('evolution.noQualitySignals')}</p> : null}
