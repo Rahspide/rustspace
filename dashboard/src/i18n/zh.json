@@ -378,7 +378,9 @@
     "unknownLogFolder": "未知日志目录",
     "agentCount": "智能体：{{count}}",
     "sourceData": "原始数据",
-    "copyOriginal": "复制原始内容"
+    "copyOriginal": "复制原始内容",
+    "copied": "已复制",
+    "copyFailed": "无法复制"
   },
   "drawer": {
     "openAsMainShort": "打开页面",
@@ -638,7 +640,8 @@
     "generation": "代次",
     "status": "状态",
     "usage": "选择次数",
-    "root": "根节点"
+    "root": "根节点",
+    "noVersions": "暂无可显示的版本"
   },
   "diffViewer": {
     "noFiles": "Diff 中无文件",
@@ -676,7 +679,8 @@
     "committed": "已提交",
     "committed_reconciled": "已提交并核对",
     "failed_needs_review": "失败 · 需要审核",
-    "committing": "提交中"
+    "committing": "提交中",
+    "partial": "部分完成"
   },
   "pipeline": {
     "initialize": "初始化",
