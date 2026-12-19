@@ -1,3 +1,4 @@
+import './WorkflowPages.css';
 import i18n from '../i18n';
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
@@ -81,55 +82,28 @@ function datumText(item: WorkflowTraceDatum): string {
 }
 
 function comparableText(value: string): string {
-  return collapseWhitespace(value).toLowerCase();
+  let normalized = value.trim();
+  try { const parsed: unknown = JSON.parse(normalized); normalized = typeof parsed === 'string' ? parsed : JSON.stringify(parsed); } catch { /* Plain text stays intact. */ }
+  if ((normalized.startsWith('"') && normalized.endsWith('"')) || (normalized.startsWith("'") && normalized.endsWith("'"))) normalized = normalized.slice(1, -1);
+  return collapseWhitespace(normalized);
 }
 
 function TraceDatumCard({ item }: { item: WorkflowTraceDatum }) {
   const { t } = useTranslation();
   const value = datumText(item);
-  const isStructured = item.kind === 'json' || typeof item.value === 'object';
   const preview = item.preview?.trim() ?? '';
-  const hasPreview = preview.length > 0;
-  const valueLabel = isStructured ? 'JSON' : item.kind;
-  const shouldCollapseValue = hasPreview && comparableText(preview) !== comparableText(value);
-  const shouldShowValueOnly = !hasPreview || comparableText(preview) === comparableText(value);
-
-  return (
-    <div className="trace-io-card">
-      <div className="flex items-center justify-between gap-2">
-        <div className="trace-io-label">{item.label}</div>
-        <TraceChip>{valueLabel}</TraceChip>
-      </div>
-      {hasPreview ? (
-        <div className="trace-io-preview mt-2 text-sm leading-6 text-ink">{preview}</div>
-      ) : null}
-      {shouldShowValueOnly ? (
-        isStructured ? (
-          <pre className="trace-io-value mt-2 whitespace-pre-wrap break-words text-xs leading-6 text-muted">
-            {value}
-          </pre>
-        ) : (
-          <div className="trace-io-value mt-2 whitespace-pre-wrap break-words text-sm leading-6 text-muted">
-            {value.length > 0 ? value : '-'}
-          </div>
-        )
-      ) : null}
-      {shouldCollapseValue ? (
-        <details className="trace-inline-details mt-3">
-          <summary>{isStructured ? t('agentTrace.showFullJson') : t('agentTrace.showFullValue')}</summary>
-          {isStructured ? (
-            <pre className="trace-io-value mt-2 whitespace-pre-wrap break-words text-xs leading-6 text-muted">
-              {value}
-            </pre>
-          ) : (
-            <div className="trace-io-value mt-2 whitespace-pre-wrap break-words text-sm leading-6 text-muted">
-              {value.length > 0 ? value : '-'}
-            </div>
-          )}
-        </details>
-      ) : null}
-    </div>
-  );
+  const equal = comparableText(preview) === comparableText(value);
+  const structured = item.kind === 'json' || typeof item.value === 'object';
+  const technical = /(^|[_\s-])(id|uuid)($|[_\s-])/i.test(item.label) || /^(task|recording).*id$/i.test(item.label);
+  return <div className="trace-io-card">
+    <div className="trace-io-label">{item.label}</div>
+    {!technical && !structured && <div className="trace-io-preview mt-2">{preview || value || '—'}</div>}
+    <details className="trace-inline-details mt-3">
+      <summary>{technical || structured ? t('agentTrace.sourceData') : equal || !preview ? t('agentTrace.sourceData') : t('agentTrace.showFullValue')}</summary>
+      <pre className="trace-io-value mt-2 whitespace-pre-wrap break-words">{value}</pre>
+      <button className="btn-outline" type="button" onClick={() => navigator.clipboard.writeText(value)}>{t('agentTrace.copyOriginal')}</button>
+    </details>
+  </div>;
 }
 
 function TraceFact({ label, value }: { label: string; value: ReactNode }) {
@@ -403,7 +377,7 @@ export default function AgentTracePage() {
                 </Link>
               </div>
               <div>
-                <div className="trace-kicker">{workflow.task_id}</div>
+                <details><summary>{t('agentTrace.sourceData')}</summary><code>{workflow.task_id}</code></details>
                 <h1 className="mt-2 max-w-5xl text-3xl font-semibold font-mono leading-tight text-ink">
                   {workflow.task_name}
                 </h1>
@@ -415,7 +389,7 @@ export default function AgentTracePage() {
             <div className="trace-panel w-full xl:max-w-md p-4">
               <div className="grid grid-cols-2 gap-4">
                 <TraceMetric label={t('agentTrace.started')} value={<time className="trace-start-date" dateTime={workflow.start_time ?? undefined}>{formatDate(workflow.start_time)}</time>} hint={workflow.end_time && formatDate(workflow.end_time) !== formatDate(workflow.start_time) ? t('workflowDetail.ended', { date: formatDate(workflow.end_time) }) : undefined} />
-                <TraceMetric label={t('agentTrace.status')} value={t(`status.${workflow.status}`, { defaultValue: workflow.status })} hint={t('common.steps', { count: workflow.total_steps })} />
+                <TraceMetric label={t('workflows.recordedOutcome')} value={workflow.recorded_status ? t(`status.${workflow.recorded_status}`, { defaultValue: t('common.unknown') }) : t('common.unknown')} hint={workflow.step_statistics?.available ? t('common.steps', { count: workflow.step_statistics.total_steps }) : t('workflows.noData')} />
                 <TraceMetric label={t('agentTrace.events')} value={trace.summary.total_events} hint={t('workflowDetail.iteration', { count: trace.summary.iterations.length })} />
                 <TraceMetric label={t('agentTrace.tools')} value={trace.summary.tools.length} hint={t('agentTrace.agentCount', { count: trace.summary.agents.length })} />
               </div>
@@ -596,7 +570,7 @@ export default function AgentTracePage() {
                   </details>
 
                   <details className="trace-details-block">
-                    <summary>{t('agentTrace.raw')}</summary>
+                    <summary>{t('agentTrace.sourceData')}</summary>
                     <pre className="trace-json mt-3 whitespace-pre-wrap break-words text-xs leading-6 text-muted">
                       {stringify(selectedEvent.raw)}
                     </pre>

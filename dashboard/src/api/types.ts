@@ -1,5 +1,6 @@
 export interface OverviewResponse {
   health: {
+    checked_at: string;
     status: string;
     db_path: string;
     evidence_db_path: string;
@@ -16,6 +17,8 @@ export interface OverviewResponse {
   workflows: {
     total: number;
     average_success_rate: number;
+    measured_count: number;
+    average_step_success_rate: number | null;
     recent: WorkflowSummary[];
   };
 }
@@ -157,6 +160,9 @@ export interface SkillStats {
   by_trust_state?: Record<string, number>;
   total_skills: number;
   total_skills_all: number;
+  skills_scored: number;
+  total_classes: number;
+  total_uses: number;
   by_category: Record<string, number>;
   by_origin: Record<string, number>;
   total_analyses: number;
@@ -320,6 +326,9 @@ export interface WorkflowSummary {
   instruction_source?: string | null;
   instruction: string;
   status: string;
+  recorded_status: string | null;
+  statistics_measured: boolean;
+  step_statistics: { available: boolean; total_steps: number; success_count: number; success_rate: number | null };
   iterations: number;
   execution_time: number;
   start_time: string | null;

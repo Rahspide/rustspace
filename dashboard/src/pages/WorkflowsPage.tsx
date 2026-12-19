@@ -1,80 +1,74 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { workflowsApi, type WorkflowSummary } from '../api';
-import MetricCard from '../components/MetricCard';
 import EmptyState from '../components/EmptyState';
 import { formatDate, formatInstruction } from '../utils/format';
+import { recordedOutcome, stepSuccess } from '../utils/workflowStats';
+import './WorkflowPages.css';
+
+function validDate(value: string | null): string {
+  if (!value || !/^\d{4}-\d{2}-\d{2}$/.test(value) || !Number.isFinite(Date.parse(value))) return '';
+  return new Date(value).toISOString().slice(0, 10) === value ? value : '';
+}
 
 export default function WorkflowsPage() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const [params, setParams] = useSearchParams();
   const [workflows, setWorkflows] = useState<WorkflowSummary[]>([]);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [query, setQuery] = useState('');
-
+  const [error, setError] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const query = params.get('q') ?? '';
+  const outcome = ['success', 'failed', 'unknown'].includes(params.get('outcome') ?? '') ? params.get('outcome')! : 'all';
+  const from = validDate(params.get('from'));
+  const to = validDate(params.get('to'));
+  const [draft, setDraft] = useState(query);
+  useEffect(() => setDraft(query), [query]);
+  useEffect(() => {
+    if (draft === query) return;
+    const timer = window.setTimeout(() => {
+      setParams(current => { const next = new URLSearchParams(current); draft ? next.set('q', draft) : next.delete('q'); return next; }, { replace: true });
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [draft, query, setParams]);
+  function update(values: Record<string, string>) {
+    setParams(current => { const next = new URLSearchParams(current); Object.entries(values).forEach(([key, value]) => value && value !== 'all' ? next.set(key, value) : next.delete(key)); return next; });
+  }
   useEffect(() => {
     let cancelled = false;
-    const load = async () => {
-      setLoading(true);
-      setError(null);
-      try {
-        const items = await workflowsApi.listWorkflows();
-        if (!cancelled) {
-          setWorkflows(items);
-        }
-      } catch (err) {
-        if (!cancelled) {
-          setError(err instanceof Error ? err.message : t('workflows.failedToLoad'));
-        }
-      } finally {
-        if (!cancelled) {
-          setLoading(false);
-        }
-      }
-    };
-    void load();
-    return () => {
-      cancelled = true;
-    };
-  }, [t]);
-
-  const filtered = useMemo(() => {
-    const normalized = query.trim().toLowerCase();
-    const list = normalized
-      ? workflows.filter((workflow) =>
-          workflow.task_name.toLowerCase().includes(normalized) ||
-          workflow.task_id.toLowerCase().includes(normalized) ||
-          workflow.instruction.toLowerCase().includes(normalized),
-        )
-      : [...workflows];
-    return list.sort((a, b) => new Date(b.start_time ?? 0).getTime() - new Date(a.start_time ?? 0).getTime());
-  }, [query, workflows]);
-
-  const averageSuccess = workflows.length > 0
-    ? ((workflows.reduce((sum, item) => sum + item.success_rate, 0) / workflows.length) * 100).toFixed(1)
-    : '0.0';
-
-  return (
-    <div className="page">
-      <div className="page-heading"><div><div className="eyebrow">RustSpace / {t('nav.workflows')}</div><h1>{t('workflows.title')}</h1></div></div>
-      <section className="metrics-row run-metrics">
-        <MetricCard label={t('workflows.workflowSessions')} value={workflows.length} hint={t('workflows.scannedFrom')} />
-        <MetricCard label={t('workflows.averageSuccess')} value={`${averageSuccess}%`} hint={t('workflows.meanSuccessRate')} />
-      </section>
-      <label className="control search">{t('workflows.searchLabel')}<input type="search" value={query} onChange={event => setQuery(event.target.value)} placeholder={t('workflows.searchPlaceholder')} /></label>
-      {loading ? <div className="text-sm text-muted">{t('workflows.loadingWorkflows')}</div> : null}
-      {error ? <div className="text-sm text-danger">{error}</div> : null}
-
-      {!loading && !error && filtered.length === 0 ? (
-        <EmptyState title={t('workflows.noSessions')} description={t('workflows.noSessionsDesc')} />
-      ) : null}
-
-      {!loading && !error && filtered.length > 0 ? (
-        <section className="panel-surface"><div className="panel-heading"><h2>{t('workflows.recordedRuns')}</h2><span className="text-xs text-muted">{t('workflows.filteredCount', { count: filtered.length })}</span></div><div className="table-scroll"><table className="data-table"><thead><tr><th>{t('dashboard.run')}</th><th>{t('agentTrace.status')}</th><th className="secondary-column">{t('workflowDetail.started')}</th><th className="secondary-column">{t('workflowDetail.stepsLabel')}</th><th className="number">{t('common.success')}</th></tr></thead><tbody>
-          {filtered.map(workflow => <tr key={workflow.id}><td><Link className="skill-link" to={`/workflows/${encodeURIComponent(workflow.id)}`}>{workflow.task_name}</Link>{workflow.instruction.trim().replace(/\s+/g, ' ').toLocaleLowerCase() !== workflow.task_name.trim().replace(/\s+/g, ' ').toLocaleLowerCase() && <p className="table-description">{formatInstruction(workflow.instruction, 220, t('format.noInstruction'))}</p>}<div className="flex flex-wrap gap-1 mt-2">{workflow.selected_skills.slice(0,3).map((id,index) => <Link key={`${id}-${index}`} to={`/skills/${encodeURIComponent(id)}`} className="tag font-mono break-all">{id}</Link>)}{workflow.selected_skills.length > 3 && <span className="tag">{t('workflows.more', { count: workflow.selected_skills.length - 3 })}</span>}</div></td><td><span className="status">{t(`status.${workflow.status}`, { defaultValue: workflow.status })}</span></td><td className="secondary-column font-mono text-xs">{formatDate(workflow.start_time)}</td><td className="secondary-column font-mono">{workflow.total_steps}</td><td className="number text-primary">{(workflow.success_rate * 100).toFixed(1)}%</td></tr>)}
-        </tbody></table></div></section>
-      ) : null}
-    </div>
-  );
+    setLoading(true); setError(false);
+    workflowsApi.listWorkflows().then(items => { if (!cancelled) setWorkflows(items); }).catch(() => { if (!cancelled) setError(true); }).finally(() => { if (!cancelled) setLoading(false); });
+    return () => { cancelled = true; };
+  }, [attempt]);
+  const filtered = useMemo(() => workflows.filter(run => {
+    const date = run.start_time ? new Date(run.start_time).getTime() : NaN;
+    return [run.task_name, run.task_id, run.instruction].some(value => value.toLowerCase().includes(query.trim().toLowerCase()))
+      && (outcome === 'all' || recordedOutcome(run) === outcome)
+      && (!from || date >= Date.parse(`${from}T00:00:00`))
+      && (!to || date < Date.parse(`${to}T00:00:00`) + 86400000);
+  }).sort((a, b) => Date.parse(b.start_time ?? '') - Date.parse(a.start_time ?? '')), [workflows, query, outcome, from, to]);
+  const result = (run: WorkflowSummary) => run.recorded_status ? t(`status.${run.recorded_status}`, { defaultValue: t('common.unknown') }) : t('common.unknown');
+  const success = (run: WorkflowSummary) => stepSuccess(run, t, i18n.language);
+  const runLink = (run: WorkflowSummary) => <Link className="skill-link workflows-title" state={{ workflowsSearch: params.toString() }} to={`/workflows/${encodeURIComponent(run.id)}`}>{run.task_name}</Link>;
+  return <div className="page workflows-page">
+    <div className="page-heading"><h1>{t('workflows.title')}</h1></div>
+    {!loading && !error && <p className="text-muted">{t('workflows.scope', { count: workflows.length })}</p>}
+    <section className="workflows-filters" aria-label={t('workflows.filters')}>
+      <label className="control">{t('workflows.searchLabel')}<input type="search" value={draft} onChange={event => setDraft(event.target.value)} placeholder={t('workflows.searchPlaceholder')} /></label>
+      <label className="control">{t('workflows.outcomeFilter')}<select value={outcome} onChange={event => update({ outcome: event.target.value })}>{['all', 'success', 'failed', 'unknown'].map(value => <option key={value} value={value}>{t(`workflows.outcome.${value}`)}</option>)}</select></label>
+      <label className="control">{t('workflows.period')}<select value="custom" onChange={event => { if (event.target.value === 'all') update({ from: '', to: '' }); else { const date = new Date(); date.setDate(date.getDate() - Number(event.target.value)); update({ from: date.toISOString().slice(0, 10), to: new Date().toISOString().slice(0, 10) }); } }}><option value="custom">{from || to ? t('workflows.dateRange') : t('workflows.allTime')}</option><option value="all">{t('workflows.allTime')}</option><option value="7">{t('workflows.days', { count: 7 })}</option><option value="30">{t('workflows.days', { count: 30 })}</option></select></label>
+      <label className="control">{t('workflows.from')}<input type="date" value={from} max={to || undefined} onChange={event => update({ from: event.target.value })} /></label>
+      <label className="control">{t('workflows.to')}<input type="date" value={to} min={from || undefined} onChange={event => update({ to: event.target.value })} /></label>
+      <button className="btn-outline" onClick={() => { setDraft(''); setParams({}); }}>{t('workflows.resetFilters')}</button>
+    </section>
+    {loading && <p role="status">{t('workflows.loadingWorkflows')}</p>}
+    {error && <div role="alert"><p>{t('workflows.failedToLoad')}</p><button className="btn-outline" onClick={() => setAttempt(value => value + 1)}>{t('common.retry')}</button></div>}
+    {!loading && !error && <section className="panel-surface"><div className="panel-heading"><h2>{t('workflows.recordedRuns')}</h2><span role="status">{t('workflows.filteredCount', { count: filtered.length })}</span></div>
+      {!filtered.length ? <EmptyState title={t('workflows.noSessions')} description={t('workflows.emptyFilters')} /> : <>
+        <div className="table-scroll workflows-desktop"><table className="data-table workflows-table"><thead><tr><th>{t('dashboard.run')}</th><th>{t('workflows.recordedOutcome')}</th><th>{t('workflowDetail.started')}</th><th>{t('workflowDetail.stepsLabel')}</th><th>{t('workflows.stepSuccess')}</th></tr></thead><tbody>{filtered.map(run => <tr key={run.id}><td>{runLink(run)}<p className="workflows-preview">{formatInstruction(run.instruction, 180, t('format.noInstruction'))}</p></td><td>{result(run)}</td><td>{formatDate(run.start_time)}</td><td>{run.step_statistics?.available ? run.step_statistics.total_steps : t('workflows.noData')}</td><td>{success(run)}</td></tr>)}</tbody></table></div>
+        <div className="workflows-mobile">{filtered.map(run => <article className="workflows-card" key={run.id}>{runLink(run)}<p className="workflows-preview">{formatInstruction(run.instruction, 180, t('format.noInstruction'))}</p><dl><div><dt>{t('workflows.recordedOutcome')}</dt><dd>{result(run)}</dd></div><div><dt>{t('workflowDetail.started')}</dt><dd>{formatDate(run.start_time)}</dd></div><div><dt>{t('workflowDetail.stepsLabel')}</dt><dd>{run.step_statistics?.available ? run.step_statistics.total_steps : t('workflows.noData')}</dd></div><div><dt>{t('workflows.stepSuccess')}</dt><dd>{success(run)}</dd></div></dl></article>)}</div>
+      </>}
+    </section>}
+  </div>;
 }
