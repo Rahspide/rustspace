@@ -1,6 +1,6 @@
 [package]
 name = "rustspace"
-version = "0.8.3"
+version = "0.9.0"
 edition = "2024"
 description = "MCP skill router with hybrid search and staged skill evolution"
 license = "MIT"
